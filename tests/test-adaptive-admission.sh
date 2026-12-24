@@ -177,11 +177,19 @@ TMO="$(sed -n "/read -r -d '' _TMO_PL <<'PLEOF'/,/^PLEOF\$/p" "$TALOS_ROOT/scrip
 mkdir -p "$SANDBOX/waited"
 TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer sleep 3 >/dev/null 2>&1
 assert_eq "124" "$?" "AC4 a stage with no wait times out as before"
-TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer bash -c \
-  'printf "5 held\n" > "$TALOS_ADMISSION_WAIT_DIR/00000000000000000001-1"; sleep 3' >/dev/null 2>&1
+# 3 s, so a child that is slow to start on a loaded runner still records in time.
+TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 3 developer bash -c \
+  'printf "5 held\n" > "$TALOS_ADMISSION_WAIT_DIR/00000000000000000001-1"; sleep 5' >/dev/null 2>&1
 assert_eq "0" "$?" "AC4 a slot wait is added to the stage timeout"
 TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer sleep 3 >/dev/null 2>&1
 assert_eq "124" "$?" "AC4 an earlier attempt's wait is not credited again"
+# The supervisor held back after its fork: the child records its wait first.
+LATE="$(printf '%s\n' "$TMO" | sed 's/^setpgrp(\$pid, \$pid);$/& select(undef, undef, undef, 0.5);/')"
+rm -rf "${SANDBOX:?}/waited"; mkdir -p "$SANDBOX/waited"
+TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$LATE" 1 developer bash -c \
+  'printf "5 held\n" > "$TALOS_ADMISSION_WAIT_DIR/00000000000000000001-1"; sleep 3' >/dev/null 2>&1
+assert_eq "0 1" "$? $(printf '%s\n' "$LATE" | grep -c 'select(undef, undef, undef, 0.5)')" \
+  "AC4 a wait recorded before the supervisor first looks is still added"
 assert_eq "unset" "$(TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" python3 -I "$ADM" run --slots 1 -- bash -c 'echo "${TALOS_ADMISSION_WAIT_DIR-unset}"')" \
   "AC4 the test command cannot write a wait record"
 
