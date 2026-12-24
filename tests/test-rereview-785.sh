@@ -353,6 +353,22 @@ render_rr reviewer
 is_full 'AC35 two different markers at one sha' ambiguous-evidence
 assert_eq 2 "$(previous_of)" 'AC35 ambiguous evidence: every previous comment is in the prompt'
 
+# A re-stamp posts its findings under the header plus ` — re-stamp`: the next
+# review has them as the previous findings. No other trailing text counts.
+SHA_B="$(g rev-parse "$HEAD_SHA^1")"
+fixture
+approval_body "$SANDBOX/ap.a" adversarial "$SHA_A"
+findings_body "$SANDBOX/f.b" adversarial "$SHA_B"
+sed '1s/$/ — re-stamp/' "$SANDBOX/f.b" > "$SANDBOX/rs.b"
+comments "owner1:$SANDBOX/ap.a" "owner1:$SANDBOX/rs.b"
+render adversarial --issue 468 --pr 77
+is_delta "AC35 findings a re-stamp posted" "$SHA_B"
+assert_eq 1 "$(section PREVIOUS "$PF" | grep -c 'adversarial-prev-finding-needle')" "AC35 a re-stamp's findings are the previous findings"
+sed '1s/$/ — re-stamp notes/' "$SANDBOX/f.b" > "$SANDBOX/rs.x"
+comments "owner1:$SANDBOX/ap.a" "owner1:$SANDBOX/rs.x"
+render adversarial --issue 468 --pr 77
+is_delta "AC35 a header with other trailing text is not taken" "$SHA_A"
+
 # A re-stamp's scope is the driver's call, from the same evidence.
 fixture
 approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"
@@ -545,15 +561,31 @@ eval "$(sed -n "/^_TALOS_COMMENT_PY='/,/^'\$/p; /^_TALOS_AREA_PY=/,/^'\$/p" "$TA
 notes_body() {  # FILE IMPORTANT-PATH NOTE-PATH: one Important finding, an outside line and a Nit
   printf '**Agent:** reviewer (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] %s:1 — a real defect\n\n**Outside this PR:**\n%s:3 — elsewhere\n\n**Non-blocking notes:**\n- [Nit] %s:9 — naming\n' "$2" "$3" "$3" > "$1"
 }
+# Every call of an embedded program checks its exit status: a crash prints nothing,
+# which an assertion on empty output would take for a pass.
+program() {  # <program> <argv...>: its output on read-comments 77, else `rc=<n>`
+  local _o
+  _o="$(python3 -I -c "$@" < "$STUB_DIR/read-comments.77")" || { echo "rc=$?"; return; }
+  printf '%s\n' "$_o"
+}
+area() { program "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" "$TALOS_ROOT/scripts" | head -n 1; }
 fixture
 notes_body "$SANDBOX/n.1" x.sh n.sh
 notes_body "$SANDBOX/n.2" y.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.2"
-assert_eq "" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77")" "AC17 a file cited only outside the PR or as a Nit in two rounds asks nothing"
+assert_eq "" "$(area)" "AC17 a file cited only outside the PR or as a Nit in two rounds asks nothing"
 notes_body "$SANDBOX/n.3" x.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.3"
-area() { python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" "$TALOS_ROOT/scripts" < "$STUB_DIR/read-comments.77" | head -n 1; }
 assert_eq "ask x.sh" "$(area)" "AC17 the Important finding's file, cited in two rounds, is the area"
+# A re-stamp's findings comment is a findings round, and reaches the fix round.
+sed '1s/$/ — re-stamp/' "$SANDBOX/n.1" > "$SANDBOX/rs.1"
+comments "owner1:$SANDBOX/rs.1" "owner1:$SANDBOX/n.3"
+assert_eq "ask x.sh" "$(area)" "AC35 a re-stamp's findings are a round of the same-area stop"
+eval "$(sed -n "/^_TALOS_DATA_PY='/,/^'\$/p; /^_TALOS_FINDING_RE=/p; /^_TALOS_BLOCKED_PY=/,/^'\$/p" "$TALOS_ROOT/scripts/talos.sh")"
+comments "owner1:$SANDBOX/rs.1"
+: > "$GOT"
+assert_eq reviewer "$(program "$_TALOS_BLOCKED_PY" "**Agent:** {role} (talos)" 0 "" blocked "$GOT" "$_TALOS_FINDING_RE")" "AC35 the resumed fix round takes a re-stamp's findings"
+assert_contains "$(cat "$GOT")" '[Important] x.sh:1 — a real defect' 'AC35 the developer is given them'
 # Evidence lines name no finding, however often they cite the same files.
 evidence_body() {  # FILE IMPORTANT-PATH
   { printf '**Agent:** reviewer (talos)\n\n**Blocked** — 1 finding\n\n'
