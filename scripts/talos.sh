@@ -8809,8 +8809,8 @@ _talos_handoff_proven() (
   # or the blocking policies, as the merge gate does; github refuses.
   _err="$(_vcs pr-checks-required "$2" --no-requeue 2>&1 >/dev/null)"
   case "$?:$_err" in
-    *"pr-checks-required: unread:"*) exit 1 ;; # exit 2 too, but nothing was read
-    0:* | 2:*) ;;                              # green, or pending or missing
+    *"pr-checks-required: unread:"*) exit 1 ;; # nothing was read
+    0:* | 2:*"pr-checks-required: pending or missing:"*) ;; # exit 2 alone is not proof
     1:*"merge.required_checks is empty"*) [ -z "$(cfg merge.required_checks)" ] || exit 1 ;;
     *) exit 1 ;;
   esac
