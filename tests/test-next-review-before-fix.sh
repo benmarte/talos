@@ -172,8 +172,8 @@ attempts_at qa
 assert_contains "$(gate)" "verdict=review-first" "AC5 the count is at another stage (qa at its cap): the review top-up runs" "$(cat "$ERR")"
 attempts_at security
 assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the count is at this stage (security at its cap): the gate blocks" "$(cat "$ERR")"
-# One short of the cap: the attempt record-attempt would record next is the capped one, so no review runs.
+# One short of the cap: a cap of 3 allows 3 rounds (#1688), so the review top-up runs.
 printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=security count=2 total=3 -->"}]' > "$LEG/attempts.json"
-assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the next attempt at this stage reaches the cap: the gate blocks, no review runs" "$(cat "$ERR")"
+assert_contains "$(gate)" "verdict=review-first" "AC5 the next attempt at this stage is the last the cap allows: the review top-up runs" "$(cat "$ERR")"
 
 finish
