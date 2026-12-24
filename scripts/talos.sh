@@ -8669,8 +8669,6 @@ _talos_next() {
   # protection across the processes it starts, for the collect cache's window. A
   # verb run on its own exports nothing, and reads live as it always did.
   TALOS_REPO_CACHE=1; export TALOS_REPO_CACHE
-  # For the throughput record (#1727), the collect marks the heads that are clean.
-  [ "$(cfg events.enabled)" = false ] || { TALOS_HANDOFFS=1; export TALOS_HANDOFFS; }
 
   # --issue <N> reads only issue N and its own PR (#1038): the issue-side answer
   # below depends on nothing else. Without it the walk needs every PR's stage.
@@ -8779,7 +8777,7 @@ _talos_next() {
 # QA's own stage is evidence only where QA waits on CI. A head is read from the
 # provider until it is recorded, so a recorded one costs nothing more.
 _talos_record_handoffs() {
-  local _args _new _pr _n _st _skip=""
+  local _args _new _pr _n _skip=""
   grep -Eq '"stage": *"(ready|ci|human-merge|merge|qa)"' "$_CFG_CACHE_DIR/state.json" 2>/dev/null || return 0
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   _args=("$_CFG_CACHE_DIR/state.json" --leased "$1")
@@ -8790,23 +8788,29 @@ _talos_record_handoffs() {
   fi
   _new="$(bash "$SCRIPT_DIR/pipeline-hooks.sh" handoffs "${_args[@]}" --list 2>/dev/null)" || return 0
   [ -n "$_new" ] || return 0
-  while read -r _pr _n _st; do
-    _talos_handoff_proven "$_n" "$_pr" "$_st" </dev/null || _skip="$_skip,$_pr"
+  while read -r _pr _n; do
+    _talos_handoff_proven "$_n" "$_pr" </dev/null || _skip="$_skip,$_pr"
   done <<< "$_new"
   bash "$SCRIPT_DIR/pipeline-hooks.sh" handoffs "${_args[@]}" --skip "$_skip" >/dev/null 2>&1 || :
 }
 
-# _talos_handoff_proven <issue> <pr> <stage> (#1727): what the collected state
-# does not show. The PR's spec stamp is not older than the spec, and at the `qa`
-# stage, where the router read no checks, no required check is red. A subshell: a
-# failed or rate-limited read only leaves the head for later, it never ends the
-# verb.
+# _talos_handoff_proven <issue> <pr> (#1727): the one proof that a head the router
+# nominated needs no more engineering work, the same at every stage. The provider
+# says it merges cleanly, its required checks were read and none is red (pending
+# or missing is CI's work), and its spec stamp is not older than the spec. A
+# subshell: unknown is not proof, so a failed or rate-limited read only leaves the
+# head for later and never ends the verb.
 _talos_handoff_proven() (
   _talos_rate_wait() { exit 1; }
   _talos_isnum "$1" && _talos_isnum "$2" || exit 1
-  if [ "$3" = qa ] && [ -n "$(cfg merge.required_checks)" ]; then
-    _vcs pr-checks-required "$2" >/dev/null 2>&1
-    case "$?" in 0 | 2) ;; *) exit 1 ;; esac # 2 is pending; 1 is red
+  _vcs pr-mergeable "$2" >/dev/null 2>&1 || exit 1
+  if [ -n "$(cfg merge.required_checks)" ]; then
+    _err="$(_vcs pr-checks-required "$2" 2>&1 >/dev/null)"
+    case "$?:$_err" in
+      *"pr-checks-required: unread:"*) exit 1 ;; # exit 2 too, but nothing was read
+      0:* | 2:*) ;;                              # green, or pending or missing
+      *) exit 1 ;;
+    esac
   fi
   _talos_spec_state "$1" "$2" >/dev/null 2>&1
   # A marker-only change on a PR QA passed goes back to QA.

@@ -120,7 +120,7 @@ prs, comments = [], {}
 for n in range(101, 111):
     sha = '%040x' % n
     labels = [ROLES[i][1] for i in range(HELD.get(n, 0))]
-    prs.append({'number': n, 'title': 'PR %d' % n, 'draft': n == 106,
+    prs.append({'number': n, 'title': 'PR %d' % n, 'draft': n == 106, 'mergeable': True,
                 'head': {'ref': 'fix/issue-%d-x' % (n - 100), 'sha': sha, 'repo': {'full_name': 'acme/widget'}},
                 'base': {'ref': 'main', 'repo': {'full_name': 'acme/widget'}},
                 'labels': [{'name': l} for l in labels], 'body': 'Closes #%d' % (n - 100)})
@@ -142,6 +142,11 @@ reset_calls
 OUT="$(bash "$TALOS" next 2>"$SANDBOX/err")"
 printf '  info  one next over 10 open PRs made %s REST calls\n' "$(wc -l < "$GH_CALLS" | tr -d ' ')"
 assert_eq "action=dispatch stage=qa pr=101 issue=1" "$OUT" "AC1 the unscoped next answers" "$(cat "$SANDBOX/err")"
+# The pass that first records a head's handoff (#1727; PR 105) asks its
+# mergeability afresh, once. A recorded head costs nothing more.
+assert_eq "2" "$(grep -c '^GET repos/acme/widget/pulls/105$' "$GH_CALLS")" "AC1 the recording pass reads PR 105 once more"
+reset_calls
+bash "$TALOS" next >/dev/null 2>&1
 assert_eq "1" "$(dup_max '^GET repos/acme/widget/pulls/[0-9]+$')" "AC1 each pulls/<n> is read at most once in one next over 10 PRs"
 assert_eq "1" "$(dup_max '^GET user$')" "AC1 /user is read at most once in one next"
 reset_calls

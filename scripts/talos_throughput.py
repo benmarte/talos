@@ -10,8 +10,8 @@ merge. Nothing else (a PR, a ready flag, a stage exit) is proof.
         --log LOG [--log LOG2 ...]
 
 `handoffs` prints the new records for a collect state (pipeline-hooks.sh appends
-them), with `--list` only each candidate's `<pr> <issue> <stage>`, so the driver can
-check it and `--skip` the unproven ones; `report` prints one JSON object and
+them), with `--list` only each candidate's `<pr> <issue>`, so the driver can
+prove it and `--skip` the unproven ones; `report` prints one JSON object and
 writes nothing. Beside the events
 log's own records, `report` reads two kinds an operator may supply: `ci_timing`
 (queued_at, started_at, completed_at) and `trial_backlog` (eligible_since), both
@@ -94,17 +94,17 @@ def standing(log, repo):
 
 
 def handoffs(state, log, repo, leased=(), qa_after_ci=False):
-    """A new record per PR whose routed stage shows no work is left on it: a
-    `clean` head (no red check, no conflict) that is not owner-held or failed, of
-    an issue no run has leased (work in flight), with no role still `open` except
-    QA that waits on CI. One record per head. The driver still proves each one
-    (talos.sh `_talos_handoff_proven`)."""
+    """A candidate record per PR the router nominates: a stage with no work left
+    in it, not owner-held or failed, of an issue no run has leased (work in
+    flight), with no role still `open` except QA that waits on CI. One record per
+    head. The router reads no proof; the driver proves each candidate before it
+    appends one (talos.sh `_talos_handoff_proven`)."""
     last, failed = standing(log, repo)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for pr in state.get("prs") or []:
         issue, number, sha = pr.get("issue"), pr.get("n"), pr.get("head")
         still = pr.get("open") or (["qa"] if pr.get("stage") == "qa" else [])
-        if (pr.get("stage") not in EVIDENCE + ("qa",) or not pr.get("clean") or pr.get("owner") or str(issue) in leased
+        if (pr.get("stage") not in EVIDENCE + ("qa",) or pr.get("owner") or str(issue) in leased
                 or last.get(str(issue)) == (number, sha) or failed.get(str(issue), (None,))[0] == sha):
             continue
         if still and (not qa_after_ci or still != ["qa"]):
@@ -213,10 +213,12 @@ def report(paths, since, until, as_of):
         green = latest(row["standing"], completed)
         qa.append(span(green, row["qa_pass"]))
         merge.append(span(latest(green, row["qa_pass"]), row["merged"]))
-    # Unfinished at the window's end; what happens after it changes neither list.
-    unfinished = {k: r for k, r in rows.items()
-                  if not (before(r["handoff"]) or before(r["merged"]) or r["rejected"])}
-    waits = [r for r in unfinished.values() if before(r["backlog"])]
+    # Unfinished at the window's end, a handoff that failed and was not repaired
+    # included; what happens after it changes neither list.
+    at_end = {"%s#%s" % key: follow([row for row in records if row[0] < until]) for key, records in issues.items()}
+    unfinished = {k: r for k, r in at_end.items()
+                  if not (r["standing"] is not None or r["merged"] is not None or r["rejected"])}
+    waits = [r for k, r in rows.items() if k in unfinished and before(r["backlog"])]
     seen = any(r["backlog"] is not None for r in rows.values())
     # Only a run that ends records its stop; a slept-out wait leaves nothing, so
     # no record is unknown (null), not zero. An untargeted run names no issue.
@@ -277,7 +279,7 @@ def main(argv):
             return 1
         for rec in handoffs(state, args.log, args.repo, set(args.leased.split(",")), args.qa_after_ci):
             if str(rec["pr"]) not in args.skip.split(","):
-                print("%s %s %s" % (rec["pr"], rec["issue"], rec["stage"]) if args.list else json.dumps(rec))
+                print("%s %s" % (rec["pr"], rec["issue"]) if args.list else json.dumps(rec))
         return 0
     since, until = stamp(args.since), stamp(args.until)
     as_of = stamp(args.as_of) if args.as_of else until

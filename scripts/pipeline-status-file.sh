@@ -229,4 +229,4 @@ python3 -I "$SCRIPT_DIR/pipeline-next.py" collect \
   --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --me "$me" \
   --merge-auto "$auto" --required-checks "$checks" --pr-draft "$draft" --ready-gate "$ready_gate" --queue-ci "$queue_ci" \
   --talos-labels "$talos_labels" --branch-prefixes "${TALOS_BRANCH_PREFIX_CSV:-}" --base-branch "$BASE_BRANCH" \
-  --meta "$SCRIPT_DIR/pipeline-meta.sh" --repo "$sf_repo" ${TALOS_HANDOFFS:+--handoffs yes} </dev/null
+  --meta "$SCRIPT_DIR/pipeline-meta.sh" --repo "$sf_repo" </dev/null

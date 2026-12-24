@@ -312,6 +312,11 @@
 #                                             ready_for_review run replaces it.
 #                                             It never passes, so a persistent
 #                                             skip ends exit 2 at the deadline.
+#                                             A GitHub read that fails is exit 2
+#                                             too, never a pass, with a
+#                                             `pr-checks-required: unread:` stderr
+#                                             line that tells it from pending
+#                                             (#1727).
 #              <n> --wait <seconds>           ...poll (30, 60, then 120 s steps) until not 2 or
 #                                             <seconds> (digits, <= 3600, read in
 #                                             base 10: 08 and 09 are valid, 0010
@@ -537,7 +542,7 @@
 #                                             on stdout when either cannot be read.
 #                                             github, github-api, gitlab, azure; file
 #                                             mode has no PR.
-#   pr-mergeable <n> [--cached]               Print MERGEABLE / CONFLICTING / UNKNOWN
+#   pr-mergeable <n>                          Print MERGEABLE / CONFLICTING / UNKNOWN
 #                                             for the PR's mergeability with its base
 #                                             (#214). Exit 0/1/2 respectively. UNKNOWN
 #                                             is retried up to 4 times (GitHub computes
@@ -550,10 +555,7 @@
 #                                             concept). Used before dispatching QA and
 #                                             before QA's CI wait, since GitHub
 #                                             schedules no `pull_request` run for a
-#                                             CONFLICTING PR. --cached (github,
-#                                             #1727): answer from the PR object the
-#                                             current pass already read, with no
-#                                             retry; other providers ignore it.
+#                                             CONFLICTING PR.
 #   pr-behind <n>                             Is PR <n> behind its base (#1060)? Exit 0
 #                                             (prints `current`): the base head is an
 #                                             ancestor of the PR head, read from git
@@ -7888,14 +7890,15 @@ print(json.dumps({"body": sys.stdin.read(), "event": "APPROVE"}))')" >/dev/null 
       # Scoped to merge.required_checks (#205): an unrelated optional check stuck
       # pending must not burn the wait, and a required check GitHub has not
       # scheduled yet is pending, never an absent "pass". A read that fails reads
-      # as "nothing reported": exit 2, never a pass.
+      # as "nothing reported": exit 2, never a pass, and says `unread:` (#1727).
       local _n="${1:-}" _required _tbl
       _gh_num "$verb" PR "$_n"
       _required="$(cfg merge.required_checks)"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$_n; GET $_GH_API/commits/<sha>/check-runs; evaluate against merge.required_checks"; return 0; }
       # Empty config never passes vacuously and needs no CI data to say so.
       [ -z "$_required" ] && { printf '' | _eval_required_checks "$_required"; return; }
-      _tbl="$(_gh_check_table "$_n" "$_required")" || _tbl=""
+      _tbl="$(_gh_check_table "$_n" "$_required")" \
+        || { _tbl=""; echo "pr-checks-required: unread: could not read the checks of PR #$_n" >&2; }
       printf '%s\n' "$_tbl" | awk -F'\t' 'NF >= 2 { s = ($2 == "pass") ? "pass" : (($2 == "pending" || $2 == "skipping") ? "pending" : "fail"); print $1 "\t" s }' \
         | _eval_required_checks "$_required"
       ;;
@@ -8572,15 +8575,6 @@ sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       local n="${1:-}"
       _gh_num "$verb" PR "$n"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.mergeable)"; return 0; }
-      # --cached (#1727): one look at the PR this pass already fetched, no retries.
-      if [ "${2:-}" = --cached ]; then
-        case "$(_gh_pull_cached "$n" | _gh_field mergeable)" in
-          True)  echo MERGEABLE; exit 0 ;;
-          False) echo CONFLICTING; exit 1 ;;
-        esac
-        echo UNKNOWN
-        exit 2
-      fi
       _github_fetch_mergeable() {
         case "$(_gh_req GET "$_GH_API/pulls/$n" | _gh_field mergeable)" in
           True)  echo MERGEABLE ;;

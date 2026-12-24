@@ -74,12 +74,12 @@
 # stage_start.
 #
 # handoffs STATE_FILE [--leased CSV] [--qa-after-ci] [--list | --skip CSV]
-# (#1727) appends one `engineering_handoff` event (role `orchestrator`) per PR of
-# the collect state whose head needs nothing more than CI, CI-dependent QA or the
-# merge, once per head (talos_throughput.py says which); `--skip` leaves out the
-# PRs the caller could not prove, and `--list` appends nothing and prints each
-# candidate's `<pr> <issue> <stage>`. The evidence the throughput report counts; same
-# only-appends and never-block contract as stage_start.
+# (#1727) appends one `engineering_handoff` event (role `orchestrator`) per
+# candidate PR of the collect state, once per head (talos_throughput.py says
+# which); `--skip` leaves out the PRs the caller could not prove, and `--list`
+# appends nothing and prints each candidate's `<pr> <issue>`. The evidence the
+# throughput report counts; same only-appends and never-block contract as
+# stage_start.
 #
 # score_event (#1352) appends one advisory `scorer` event from a sampled
 # LLM-as-judge run (scripts/pipeline-score.sh is its caller): role
