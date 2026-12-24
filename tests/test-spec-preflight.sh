@@ -29,12 +29,6 @@ if verb in ('label-issue', 'label-pr'):
     pairs = list(zip(args[1::2], args[2::2]))
     label(args[0] if verb == 'label-issue' else 'pr',
           [v for f, v in pairs if f == '--add'], [v for f, v in pairs if f == '--remove'])
-elif verb == 'mark-needs-owner':
-    label('pr', ['pipeline:needs-owner'], [])
-    if os.path.exists('replied'):
-        os.remove('replied')
-    asked = {'author': {'login': 'tester'}, 'body': open(args[-1]).read() + '\n<!-- talos:needs-owner -->'}
-    json.dump({'comments': [asked, {'author': {'login': 'tester'}, 'body': 'corrected'}]}, open('comments', 'w'))
 elif verb == 'pr-state':
     print('\n'.join(['open'] + names(pr)))
 elif verb == 'list-needs-owner' and pr and 'pipeline:needs-owner' in names(pr):
@@ -48,7 +42,7 @@ else:
 TALOS_Rb6yKd2mQs9W
 cat > gs/pipeline-vcs.sh <<'TALOS_Ja3tUv6xkgpQ82'
 echo "$*" >> "$FX/log"
-[ ! -f "$FX/live" ] || case "$1" in list-* | label-* | mark-needs-owner | pr-state) exec python3 -I "$FX/live.py" "$@" ;; esac
+[ ! -f "$FX/live" ] || case "$1" in list-* | label-* | pr-state) exec python3 -I "$FX/live.py" "$@" ;; esac
 # The real spec read and author filter, for the cases about who is trusted.
 if [ -f "$FX/real" ]; then case "$*" in current-user | 'view-issue '*' --spec') exec bash "$REAL_VCS" "$@" ;; esac; fi
 case "$1" in
@@ -63,7 +57,7 @@ case "$1" in
   comment-issue) cat "$4" > "$FX/comment" ;;
   list-*) echo '[]' ;;
   view-pr) cat "$FX/pr" 2>/dev/null ;;
-  pr-head) printf '%040d\n' 0 ;;
+  pr-head) printf '%040d\n' "$(cat "$FX/head" 2>/dev/null || echo 0)" ;;
   batch-members) cat "$FX/members" 2>/dev/null ;;
   label-issue) [ ! -f "$FX/nolabel" ] || exit 1
     [ ! -f "$FX/undev" ] || [ "$*" != "label-issue 9 --remove pipeline:dev" ] || cp "$FX/undev" "$FX/9"
@@ -73,6 +67,9 @@ esac
 TALOS_Ja3tUv6xkgpQ82
 cat > gs/pipeline-agent.sh <<'TALOS_Hn4wPz8cVbT1'
 cat > "$FX/prompt"; cat "$FX/prompt" >> "$FX/prompts"
+# A first PM run posts its spec; a developer told the owner's answer pushes.
+[ ! -f "$FX/posts" ] || mv "$FX/posts" "$FX/9"
+[ ! -f "$FX/push" ] || ! grep -q 'The owner answered' "$FX/prompt" || echo 1 > "$FX/head"
 # The PM asked for a repair posts the corrected spec.
 if grep -q 'Correct only the Tests' "$FX/prompt" && [ -f "$FX/fixed" ]; then
   cp "$FX/fixed" "$FX/9"
@@ -125,7 +122,7 @@ rm -f .git/talos-lease.ledger; : > log; touch full
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
 assert_contains "$(cat prompt 2>/dev/null)" '4 test criteria' 'AC53 PM receives exact fault'
 assert_eq 1 "$(grep -c '^record-attempt 9 pm' log)" 'AC53 one failed correction consumes one attempt'
-assert_contains "$(cat log)" 'label-issue 9 --add pipeline:blocked' 'AC53 ceiling parks only offender'
+assert_contains "$(cat log)" 'label-issue 9 --add pipeline:blocked --add pipeline:spec-unusable' 'AC53 ceiling parks only offender'
 state '' 10; issue pipeline:ready "$good" '' 10; nx
 assert_contains "$out" 'stage=developer issue=10' 'AC53 valid sibling still runs'
 state; issue pipeline:dev "$bad"
@@ -184,20 +181,53 @@ assert_eq 0 "$(parks)" 'AC53 a second run does not park it again'
 assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and still runs the sibling'
 issue pipeline:ready,pipeline:blocked "$bad"; nx
 assert_contains "$out" 'action=wait reason=owner' 'AC53 any other block still holds the queue'
-# An answered owner PR: a new question holds it, and the sibling runs.
+# An answered owner PR whose spec is unusable waits with its parked issue: one
+# comment there, no new question, and the first reply reaches the next round.
 pull() { printf '{"state":"open","body":"Closes #9","headRefName":"fix/issue-9-x","baseRefName":"main","isCrossRepository":false,"isDraft":false,"headRefOid":"%040d","labels":[{"name":"pipeline:needs-owner"}],"comments":[]}' 0 > pr; }
-issue pipeline:review "$bad"; issue pipeline:ready "$good" '' 10; pull; touch replied
+asked() { python3 -I -c 'import json,sys
+finding="**Agent:** reviewer (talos)\n\n**Blocked** — 1 blocking\n\n- [Important] greet.sh:1 `echo` drops the name"
+print(json.dumps(dict(comments=[dict(author=dict(login="tester"),body=b) for b in (finding, sys.argv[1]+"\n<!-- talos:needs-owner -->", sys.argv[2])])))' "$1" "$2" > comments; }
+cp "$PIPELINE_CONFIG" config.qa
+for role in reviewer qa; do
+  cp config.qa "$PIPELINE_CONFIG"
+  case $role in
+    reviewer) sed 's/"developer","qa"/"developer","reviewer","qa"/' config.qa > "$PIPELINE_CONFIG"
+      asked 'Design decision needed: reviewer blocked PR #12 on greet.sh.' 'use option B' ;;
+    qa) asked $'Design decision needed: qa blocked PR #12 on a flaky test.\n\nAC1 FAIL flaky greet' 're-run' ;;
+  esac
+  issue pipeline:review "$bad"; issue pipeline:ready "$good" '' 10; pull; touch replied push; rm -f head
+  again
+  assert_eq '0 1' "$(grep -c '^mark-needs-owner' log) $(grep -c '^comment-issue 9 ' log)" "AC53 $role: the park is one comment on the issue"
+  assert_contains "$(cat prompts 2>/dev/null)" '#10' "AC53 $role: and the sibling runs in the same pass"
+  issue pipeline:ready "$good" '' 10
+  again
+  assert_eq '0 0 0' "$(grep -c '^mark-needs-owner' log) $(grep -c '^comment-issue 9 ' log) $(grep -c '^record-attempt 9 ' log)" "AC52 $role: a second run repeats nothing"
+  rm 10; issue pipeline:review,pipeline:spec-unusable "$good" # corrected and unblocked
+  again
+  if [ "$role" = reviewer ]; then
+    assert_contains "$(cat prompts 2>/dev/null)" 'use option B' 'AC52 the developer gets the original answer'
+    assert_contains "$(cat prompts 2>/dev/null)" 'You are the Reviewer.' 'AC52 and the PR goes on to review'
+  else
+    assert_eq '0 1' "$(grep -c '^record-attempt 9 developer' log) $(grep -c '^label-pr 12 --remove pipeline:needs-owner' log)" 'AC52 a re-run reply still sends the PR back to QA'
+    assert_contains "$(cat prompts 2>/dev/null)" 'You are QA.' 'AC52 and QA runs'
+  fi
+done
+rm -f pr replied push head; cp config.stubbed "$PIPELINE_CONFIG"
+# A usable spec drops the park label, so a block added by hand holds the queue.
+printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","issues":{"claim":false},"roles":{"validator":false},"pipeline":{"stages":["developer","qa"]}}' > "$PIPELINE_CONFIG"
+echo '{"comments":[]}' > comments
+issue pipeline:dev,pipeline:spec-unusable "$good"; issue pipeline:ready "$good" '' 10; nx
+bash gs/pipeline-vcs.sh label-issue 9 --add pipeline:blocked; nx
+assert_contains "$out" 'action=wait reason=owner' 'AC53 a later hand-added block holds the queue'
+# The PM's attempt limit, reached inside `done pm`, parks that issue only.
+sed 's/"developer","qa"/"pm","developer","qa"/' "$PIPELINE_CONFIG" > config.pm; cp config.pm "$PIPELINE_CONFIG"
+issue pipeline:confirmed 'Greet politely.'; issue pipeline:confirmed 'Greet politely.' "$bad" posts
+issue pipeline:ready "$good" '' 10; echo 1 > max
 again
-assert_eq '1 0' "$(grep -c '^mark-needs-owner 12 ' log) $(grep -c '^comment-issue 9 ' log)" 'AC53 the park is one question, on the PR'
-assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and the sibling runs in the same pass'
-again
-assert_eq 0 "$(grep -c '^mark-needs-owner' log)" 'AC53 the question is not repeated'
-assert_eq 0 "$(grep -c '^record-attempt 9 developer' log)" 'AC52 and the PR is not dispatched'
-issue pipeline:review,pipeline:blocked,pipeline:spec-unusable "$good"; touch replied; rm -f .git/talos-lease.ledger prompts; : > log
-out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
-assert_contains "$(cat log)" 'record-attempt 9 developer' 'AC52 a new reply and a corrected spec start the developer round'
-assert_contains "$(cat prompts 2>/dev/null)" 'spec was corrected' 'AC53 and the round is told to read the corrected spec'
-rm live replied pr 10; cp config.stubbed "$PIPELINE_CONFIG"; cp status.stubbed gs/pipeline-status-file.sh
+assert_eq 2 "$(grep -c '^record-attempt 9 pm' log)" 'AC53 the PM runs up to the limit'
+assert_contains "$(cat log)" 'label-issue 9 --add pipeline:blocked --add pipeline:spec-unusable' 'AC53 which parks the offender'
+assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and the sibling runs'
+rm live max 10; cp config.stubbed "$PIPELINE_CONFIG"; cp status.stubbed gs/pipeline-status-file.sh
 # A review finding on a PR whose mapping broke: repair, then the same fix round.
 cfg true true; state '{"n":12,"issue":9,"stage":"blocked","head":"abc","owner":false}'
 printf '%s' '{"comments":[{"author":{"login":"tester"},"body":"**Agent:** reviewer (talos)\n\n**Blocked** — 1 blocking\n\n- [Important] greet.sh:1 `echo` drops the name\n\nBlocked by: greet.sh:1 `echo` (explicit)"}]}' > comments
