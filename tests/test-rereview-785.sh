@@ -399,6 +399,17 @@ comments "owner1:$SANDBOX/ap.security" "owner1:$SANDBOX/rs.x"
 assert_contains "$(verdicts)" "verdict role=security kind=approval sha=$SHA_A" 'AC35 a findings header with other trailing text is not listed'
 assert_contains "$(gate)" 'verdict=review-first' 'AC35 and the gate still sends that review first'
 
+# With every approval current, the reader writes nothing on stderr in any mode (#1722).
+approval_body "$SANDBOX/cur.security" security "$HEAD_SHA"
+comments "owner1:$SANDBOX/cur.security"
+for mode in '' --stale-list --verdict-list; do
+  (cd "$REPO" && PIPELINE_CONFIG="$SANDBOX/reader.json" STUB_PR_HEAD_SHA="$HEAD_SHA" \
+    STUB_PR_LABELS_JSON='[{"name": "security:approved"}]' \
+    STUB_PR_COMMENTS_JSON="$(python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["comments"]))' < "$STUB_DIR/read-comments.77")" \
+    bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" check-approval-sha 77 ${mode:+"$mode"} >"$OUT" 2>"$ERR")
+  assert_eq "0:" "$?:$(cat "$ERR")" "AC35 check-approval-sha ${mode:-plain}: current approvals, nothing on stderr"
+done
+
 # A re-stamp's scope is the driver's call, from the same evidence.
 fixture
 approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"
