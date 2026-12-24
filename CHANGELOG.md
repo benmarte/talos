@@ -5,6 +5,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 ## [Unreleased]
 - fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused (not while any of its processes lives), work no stage came back for is kept under `refs/talos/kept/` when its issue merges, `no-free-lane` says how to free each lane, no run starts in a checkout another run or its agent is using (`checkout-in-use`), and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).
 - feat(review): require head-specific coverage, group matching fixes across reviewers, and report repeat findings and cost per successful issue.
+- fix(run): removing a profile’s quota entry wakes the interrupted run without waiting on other profiles or runners (#1736).
 - perf(verify): `admission.verify_slots` (opt-in) limits how many test runs go at once on one machine; a wait for a slot costs no stage timeout and blocks no PR. `admission.mode: adaptive` lowers the limit under sustained load.
 - feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
 - fix(limits): a cap now allows one round more than before (N means N), a refused round is not recorded, and merge-conflict rounds have their own cap, `limits.max_conflict_rounds` (default 3). (#1688)

@@ -563,12 +563,14 @@
 #                                             CONFLICTING PR.
 #   pr-behind <n>                             Is PR <n> behind its base (#1060)? Exit 0
 #                                             (prints `current`): the base head is an
-#                                             ancestor of the PR head, read from git
-#                                             after a fetch of the base and of
-#                                             refs/pull/<n>/head, else from the compare
-#                                             API's behind_by. Exit 1 (prints
-#                                             `behind`): it is not. Exit 2: cannot be
-#                                             read. Conflicts are not looked at (see
+#                                             ancestor of the PR head, the commit the
+#                                             API names as pr-head does (#1742; never
+#                                             what a late refs/pull/<n>/head holds),
+#                                             read from git after a fetch, else from
+#                                             the compare API's behind_by. Exit 1
+#                                             (prints `behind`): it is not. Exit 2:
+#                                             cannot be read, the head included.
+#                                             Conflicts are not looked at (see
 #                                             conflict-files). github and github-api
 #                                             only; the merge gate's stale-base step
 #                                             reads it under merge.require_current_base.
@@ -621,10 +623,13 @@
 #                                             github, gitlab and azure (#766), backed
 #                                             by one shared implementation (same
 #                                             pattern as has-spec/post-approval): the
-#                                             head comes from refs/pull/<n>/head,
-#                                             refs/merge-requests/<n>/head, or the
-#                                             PR's source branch on azure. `file`
-#                                             exits 1 (no PRs).
+#                                             head is the commit pr-head names (#1742),
+#                                             fetched through refs/pull/<n>/head or
+#                                             refs/merge-requests/<n>/head, else by its
+#                                             sha; exit 2 when it cannot be fetched. A
+#                                             ref that holds another commit is never
+#                                             judged. On azure it is the PR's source
+#                                             branch. `file` exits 1 (no PRs).
 #                                             Used by the Step 3c mergeability gate to
 #                                             decide whether a CONFLICTING PR qualifies
 #                                             for pipeline-mergebase.sh's mechanical
@@ -5792,17 +5797,25 @@ _vcs_shared_pr_mergeable() {
   return 2
 }
 
+# _vcs_fetch_commit <sha> <ref> (#1742): 0 when commit <sha> is in this clone,
+#   fetched from origin when it is not: through <ref>, the provider's per-PR ref,
+#   else by the sha itself. That ref can lag behind the PR's head, so it is only
+#   a way to get the commit and what it points at is never the answer.
+_vcs_fetch_commit() {
+  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  git fetch -q origin "$2" 2>/dev/null && git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  git fetch -q origin "$1" 2>/dev/null && git cat-file -e "$1^{commit}" 2>/dev/null
+}
+
 # _vcs_shared_conflict_files <pr-number> <base-branch> [<head-ref>]
 #   (#256) Provider-agnostic conflict detection for the Step 3c mergeability
 #   gate: is a CONFLICTING PR's only conflict something mechanical (e.g.
 #   CHANGELOG.md) that pipeline-mergebase.sh can resolve without a developer
-#   dispatch? <pr-number>'s head is fetched via GitHub's own
-#   `refs/pull/<n>/head` ref -- a plain git ref exposed for every PR
-#   regardless of gh-CLI vs REST auth, so this needs no adapter-specific API
-#   call; `_github` calls this directly with just the PR number and its
-#   resolved base branch. <head-ref> (#766) is the ref to fetch the head from
-#   when it is not GitHub's: gitlab passes `refs/merge-requests/<iid>/head`,
-#   azure `refs/heads/<source branch>`.
+#   dispatch? The head judged is the commit `pr-head` names, read past the pass
+#   cache (#1742); <head-ref> is the per-PR ref it is fetched through: GitHub's
+#   `refs/pull/<n>/head` by default, gitlab passes
+#   `refs/merge-requests/<iid>/head` (#766). A `refs/heads/<source branch>`
+#   (azure, which has no per-PR ref) is the head itself.
 #
 #   The actual merge attempt runs in a throwaway DETACHED worktree created
 #   OUTSIDE the caller's own checkout (mktemp -d under ${TMPDIR:-/tmp}) --
@@ -5823,9 +5836,9 @@ _vcs_shared_pr_mergeable() {
 #   stdout: one conflicting path per line (git diff --diff-filter=U against
 #           the aborted merge attempt); nothing when the merge is clean.
 #   exit:   0 -- merge attempt completed (0 or more conflicts printed).
-#           2 -- could not determine: missing args, fetch failure, or the
-#               merge/worktree machinery itself failed for a reason other
-#               than a content conflict.
+#           2 -- could not determine: missing args, no readable PR head, fetch
+#               failure, or the merge/worktree machinery itself failed for a
+#               reason other than a content conflict.
 _vcs_shared_conflict_files() {
   local pr_n="$1" base="$2" head_ref="${3:-refs/pull/$1/head}"
   if [ -z "$pr_n" ] || [ -z "$base" ]; then
@@ -5844,12 +5857,25 @@ _vcs_shared_conflict_files() {
     echo "pipeline-vcs: conflict-files: origin/$base does not resolve after fetch" >&2
     return 2
   fi
-  if ! git fetch -q origin "$head_ref" 2>/dev/null; then
-    echo "pipeline-vcs: conflict-files: git fetch origin $head_ref failed" >&2
-    return 2
-  fi
-  local pr_head
-  pr_head="$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)"
+  local pr_head=""
+  case "$head_ref" in
+    refs/heads/*)
+      if ! git fetch -q origin "$head_ref" 2>/dev/null; then
+        echo "pipeline-vcs: conflict-files: git fetch origin $head_ref failed" >&2
+        return 2
+      fi
+      pr_head="$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)"
+      ;;
+    *)
+      # The verb's own stderr goes through: a rate limit there is the caller's wait.
+      pr_head="$(TALOS_PASS_CACHE="" bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$pr_n" ${REPO:+--repo "$REPO"} </dev/null)"
+      _vcs_ref_is_sha "$pr_head" || pr_head=""
+      if [ -n "$pr_head" ] && ! _vcs_fetch_commit "$pr_head" "$head_ref"; then
+        echo "pipeline-vcs: conflict-files: could not determine: PR #$pr_n head $pr_head cannot be fetched from origin" >&2
+        return 2
+      fi
+      ;;
+  esac
   if [ -z "$pr_head" ]; then
     echo "pipeline-vcs: conflict-files: could not resolve PR #$pr_n head" >&2
     return 2
@@ -8380,19 +8406,22 @@ print((d.get("merged_at") and d.get("merge_commit_sha")) or "")' 2>/dev/null)" |
       # pr-behind <n> (#1060): is the PR behind its base? Exit 0: the PR head contains
       # the base head (prints `current`). Exit 1: it does not (prints `behind`; the PR
       # may or may not conflict, conflict-files answers that). Exit 2: cannot be read.
-      # Read from git after a fetch of the base and of refs/pull/<n>/head (the base
-      # head must be an ancestor of the PR head); when git cannot answer, from the
-      # compare API's behind_by. Nothing is trusted on a failure: never exit 0 then.
+      # The PR head is the API's, read once and past the pass cache (#1742):
+      # refs/pull/<n>/head can lag behind it and only serves to fetch that commit.
+      # Read from git after a fetch of the base (the base head must be an ancestor
+      # of the PR head); when git cannot answer, from the compare API's behind_by for
+      # the same head. Nothing is trusted on a failure: never exit 0 then.
       local n="${1:-}" _pb_base _pb_base_sha _pb_head _pb_rc _pb_by
       _gh_num "$verb" PR "$n"
       _pb_base="$BASE_BRANCH"
       [ -z "$_pb_base" ] && _pb_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
       [ -z "$_pb_base" ] && _pb_base="main"
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] git fetch origin $_pb_base refs/pull/$n/head; git merge-base --is-ancestor <base> <head> (fallback GET $_GH_API/compare/$_pb_base...<head>)"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.head.sha); git fetch origin $_pb_base refs/pull/$n/head; git merge-base --is-ancestor <base> <head> (fallback GET $_GH_API/compare/$_pb_base...<head>)"; return 0; }
+      _pb_head="$(_gh_try GET "$_GH_API/pulls/$n" | _gh_field head.sha)"
+      _vcs_ref_is_sha "$_pb_head" || { echo "pipeline-vcs: pr-behind: could not determine whether PR #$n is behind $_pb_base (no head SHA)" >&2; exit 2; }
       if git fetch -q origin "$_pb_base" 2>/dev/null \
          && _pb_base_sha="$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)" && [ -n "$_pb_base_sha" ] \
-         && git fetch -q origin "refs/pull/$n/head" 2>/dev/null \
-         && _pb_head="$(git rev-parse -q --verify FETCH_HEAD 2>/dev/null)" && [ -n "$_pb_head" ]; then
+         && _vcs_fetch_commit "$_pb_head" "refs/pull/$n/head"; then
         _pb_rc=0
         git merge-base --is-ancestor "$_pb_base_sha" "$_pb_head" 2>/dev/null || _pb_rc=$?
         case "$_pb_rc" in
@@ -8401,10 +8430,8 @@ print((d.get("merged_at") and d.get("merge_commit_sha")) or "")' 2>/dev/null)" |
         esac
       fi
       # git could not answer (fetch failure, a shallow clone without the history):
-      # the provider's compare of the base with the PR's current head.
-      _pb_head="$(_gh_try GET "$_GH_API/pulls/$n" | _gh_field head.sha)"
-      _pb_by=""
-      [ -n "$_pb_head" ] && _pb_by="$(_gh_try GET "$_GH_API/compare/$(_gh_urlenc "$_pb_base" /)...$_pb_head" | _gh_field behind_by)"
+      # the provider's compare of the base with that head.
+      _pb_by="$(_gh_try GET "$_GH_API/compare/$(_gh_urlenc "$_pb_base" /)...$_pb_head" | _gh_field behind_by)"
       case "$_pb_by" in
         ''|*[!0-9]*) echo "pipeline-vcs: pr-behind: could not determine whether PR #$n is behind $_pb_base" >&2; exit 2 ;;
         0) echo current; return 0 ;;
@@ -15745,8 +15772,9 @@ if [ "$VERB" = "conflict-files" ]; then
   fi
   [ -z "$_cf_base" ] && _cf_base="main"
 
-  # The ref the PR head is fetched from. azure has no per-PR ref: it is the
-  # source branch, resolved as azure diff-pr does (exit 2 when it is not).
+  # The ref the PR head is fetched through; which commit it is, pr-head says
+  # (#1742). azure has no per-PR ref: the head is the source branch, resolved as
+  # azure diff-pr does (exit 2 when it is not).
   case "$PROVIDER" in
     gitlab) _cf_ref="refs/merge-requests/$_cf_n/head" ;;
     azure)

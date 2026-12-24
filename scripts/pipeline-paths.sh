@@ -3,6 +3,12 @@
 #
 # Source this file to import _resolve_talos_dir().
 #
+# _talos_provider_key <variable> <profile> <runner>: shared by failover and
+# quota waits. The writer stores bare:<runner> as <runner> with scope=bare.
+_talos_provider_key() {
+  printf -v "$1" '%s:%s' "${2:+profile:}${2:-bare}" "$3"
+}
+
 # _resolve_talos_dir [probe_file]
 #   Prints the resolved Talos scripts directory to stdout.
 #   Probe order (first directory containing probe_file wins):

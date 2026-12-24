@@ -10558,11 +10558,15 @@ _talos_run_prov_file() {
   printf '%s/.talos/providers.json' "$(cd "$(dirname "$_cd")" 2>/dev/null && pwd)"
 }
 
-# _talos_run_mark_left [<runner>]: `<seconds left> <runner>` of the first (or that
-# runner's) unexpired `provider-quota` row of providers.json, or nothing. A
+# _talos_run_mark_left [<key>]: `<seconds left> <key>` for the interrupted
+# connection, or the active default before routing. Never wait on a sibling. A
 # missing, unreadable or corrupt file reads as "nothing is down". `down_until` is
 # compared on the same wall clock _prov_down uses.
 _talos_run_mark_left() {
+  local _key="${1:-}" _path
+  _path="$(_talos_run_prov_file)"
+  [ -f "$_path" ] || return 0
+  [ -n "$_key" ] || _talos_provider_key _key "$(cfg_src profile)" "$(cfg agents.runner)"
   python3 -I -c 'import datetime, json, math, sys
 try:
     with open(sys.argv[1]) as f:
@@ -10572,17 +10576,16 @@ try:
 except Exception:
     sys.exit(0)
 now = datetime.datetime.now(datetime.timezone.utc)
-for name, ent in data.items():
+name = sys.argv[2]
+ent = data.get(name)
+if isinstance(ent, dict) and ent.get("reason") == "provider-quota":
     try:
-        if ent.get("reason") != "provider-quota" or sys.argv[2] not in ("", name):
-            continue
         until = datetime.datetime.strptime(ent["down_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    except Exception:
-        continue
+    except (KeyError, TypeError, ValueError):
+        sys.exit(0)
     if until > now:
         print(math.ceil((until - now).total_seconds()), name)
-        break
-' "$(_talos_run_prov_file)" "${1:-}" 2>/dev/null
+' "$_path" "${_key#bare:}" 2>/dev/null
 }
 
 # _talos_run_keep_lease <issue>: renew this run's lease, or take it again if it
@@ -10591,22 +10594,24 @@ _talos_run_keep_lease() {
   _talos_lease renew "$1" >/dev/null 2>&1 || _talos_lease acquire "$1" >/dev/null 2>&1 || :
 }
 
-# _talos_run_ticks <seconds> <issue or empty> [<runner>]: sleep in this process,
+# _talos_run_ticks <seconds> <issue or empty> [<key> <file>]: sleep in this process,
 # in ticks of TALOS_RETRY_SLEEP_SCALE seconds, until <seconds> have passed on the
 # clock (a suspended machine does not add to them). Every tick honours `run
 # --stop`; the lease of <issue> is renewed at half its TTL. With <runner> it also
 # ends when that runner's row is taken out of providers.json before it expires.
 _talos_run_ticks() {
   local _s="$1" _n="$2" _r="${3:-}" _t=0 _t0=$SECONDS _last=$SECONDS _scale="${TALOS_RETRY_SLEEP_SCALE:-1}" _ivl="${TALOS_LEASE_RENEW_S:-}"
-  local _file="" _seen="" _cur _row=""
+  local _file="${4:-}" _seen="" _cur _row=""
   [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
   case "$_ivl" in
     '' | *[!0-9]*) _ivl="$(_talos_lease_ttl_s)"; _ivl=$((${_ivl:-1800} / 2)) ;;
   esac
   [ -z "$_n" ] || _talos_run_keep_lease "$_n"
-  if [ -n "$_r" ] && _row="$(_talos_run_mark_left "$_r")" && [ -n "$_row" ]; then
-    _file="$(_talos_run_prov_file)"
+  if [ -n "$_file" ]; then
+    # Snapshot first so a removal between announcing and watching cannot be missed.
     IFS= read -r -d '' _seen 2>/dev/null < "$_file" || :
+    _row="$(_talos_run_mark_left "$_r")"
+    [ -n "$_row" ] || return 0
   fi
   while [ "$_t" -lt "$_s" ] && [ $((SECONDS - _t0)) -le "$_s" ]; do
     _talos_run_stop_check
@@ -10629,16 +10634,19 @@ _talos_run_ticks() {
   _talos_run_stop_check
 }
 
-# _talos_run_quota_sleep <seconds> <issue or empty> <runner> [<note>]: the wait for
+# _talos_run_quota_sleep <seconds> <issue or empty> <key> [<note>]: the wait for
 # a usage limit: one stderr line that says who waits, until when and which file
 # ends it sooner, then the sleep. A limit on one model has no row in the file.
 _talos_run_quota_sleep() {
   local _u _file=""
   _u="$(python3 -I -c 'import datetime, sys
 print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1" 2>/dev/null)"
-  [ -z "$(_talos_run_mark_left "$3")" ] || _file="$(_talos_run_prov_file)"
-  echo "wait-retry sleep=$1 reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1)) runner=$3 until=$_u${4:+ $4}${_file:+ file=$_file}" >&2
-  _talos_run_ticks "$1" "$2" "$3"
+  case "${4:-}" in
+    model=*) ;;
+    *) [ -z "$(_talos_run_mark_left "$3")" ] || _file="$(_talos_run_prov_file)" ;;
+  esac
+  echo "wait-retry sleep=$1 reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1)) runner=${3##*:} until=$_u${4:+ $4}${_file:+ file=$_file}" >&2
+  _talos_run_ticks "$1" "$2" "$3" "$_file"
 }
 
 # _talos_run_mark_wait <issue or empty>: sleep for as long as a runner is marked
@@ -10828,7 +10836,10 @@ _talos_run_quota_stage() {
   # <retry_after_s> counts from the end of the stage, so what the reads above
   # slept is part of it.
   _s=$((_s - _RUN_READ_S)); [ "$_s" -ge 1 ] || _s=1
-  _talos_run_quota_sleep "$_s" "$_k" "${_r:-unknown}" "$_m"
+  local _profile="" _quota_key
+  if [[ "$_q" =~ " profile="([A-Za-z0-9_-]+) ]]; then _profile="${BASH_REMATCH[1]}"; fi
+  _talos_provider_key _quota_key "$_profile" "${_r:-unknown}"
+  _talos_run_quota_sleep "$_s" "$_k" "$_quota_key" "$_m"
   # Scratch goes with the exec, so the record crosses it in the state directory.
   if [ -n "$_file" ]; then
     _to="$(_talos_state_dir)/resume-$$.json"

@@ -244,7 +244,7 @@
 #   message names (`resets <H|H:MM><am|pm>` or `resets <Mon> <D> at
 #   <H|H:MM><am|pm>`, each with an optional `(<zone>)`; else 900 s). A limit
 #   that names one model (#1681) marks no runner down. It ends with two stderr
-#   lines, `pipeline-agent: note reason=quota-limit runner=<r> [model=<m>]
+#   lines, `pipeline-agent: note reason=quota-limit runner=<r> [profile=<p>] [model=<m>]
 #   reset=<read|unread>` and `pipeline-agent: provider-quota-exhausted
 #   retry_after_s=<s>`; `talos.sh run` turns them into a wait, not a stop. Under
 #   `talos.sh run` a quota end with no other runner that can start makes no
@@ -2712,7 +2712,7 @@ esac
 # `git fetch`) reads as a push: the failover is refused, never forced.
 _FO_FINAL="" _FO_PRIMARY="$RUNNER" _FO_CMD="" _FO_MODEL_NOW="$_PRIMARY_MODEL"
 _FO_PROFILE="${_ROLE_REF:-$(cfg_src profile)}"
-if [ -n "$_FO_PROFILE" ]; then _FO_HEALTH="profile:$_FO_PROFILE:$RUNNER"; else _FO_HEALTH="bare:$RUNNER"; fi
+_talos_provider_key _FO_HEALTH "$_FO_PROFILE" "$RUNNER"
 _fo_event() {  # <from> <to> <reason>
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   bash "$SCRIPT_DIR/pipeline-hooks.sh" post_stage failover orchestrator "$TALOS_ISSUE_NUMBER" \
@@ -2741,10 +2741,8 @@ _fo_entry() {
   elif [ -n "$(cfg_prof "$1" usable)" ]; then
     _E_PROFILE="$1"
     _E_RUNNER="$(_pf_role "$1" runner)"
-    _E_HEALTH="profile:$_E_PROFILE:$_E_RUNNER"
-  else
-    _E_HEALTH="bare:$_E_RUNNER"
   fi
+  [ -z "$1" ] || _talos_provider_key _E_HEALTH "$_E_PROFILE" "$_E_RUNNER"
 }
 # _fo_skip <entry>: for a profile entry, why it cannot be attempted here (the
 # loader's reason: harness mode, runner CLI); nothing when it can.
@@ -3189,7 +3187,10 @@ if [ "$RC" -ne 0 ] && [ "$RC" -ne 78 ] && [ "$CLASS" = "provider" ] && [ "$CLASS
   read -r _PQ_S _PQ_HOW _ <<<"${_QUOTA_RESET_S:-900 unread}"
   # #1681: a limit on one model says nothing about the runner's other models.
   [ -n "$_PQ_M" ] || _prov_mark_down "$_FO_HEALTH" "provider-quota" "$_PQ_S"
-  echo "pipeline-agent: note reason=quota-limit runner=$_PQ_R${_PQ_M:+ model=$_PQ_M} reset=$_PQ_HOW" >&2
+  # The final connection may be a borrowed profile or a fallback.
+  _PQ_PROFILE=""
+  case "$_FO_HEALTH" in profile:*) _PQ_PROFILE="${_FO_HEALTH#profile:}"; _PQ_PROFILE="${_PQ_PROFILE%:*}" ;; esac
+  echo "pipeline-agent: note reason=quota-limit runner=$_PQ_R${_PQ_PROFILE:+ profile=$_PQ_PROFILE}${_PQ_M:+ model=$_PQ_M} reset=$_PQ_HOW" >&2
   echo "pipeline-agent: provider-quota-exhausted retry_after_s=$_PQ_S" >&2
 fi
 exit "$RC"

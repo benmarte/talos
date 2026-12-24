@@ -2,9 +2,10 @@
 # test-conflict-files-gitlab-azure-766.sh -- `conflict-files` on gitlab and
 # azure (#766, slice 7 of #753). Same contract as github (tests/test-conflict-
 # files.sh): paths one per line, exit 0 clean or conflicting, 2 when the PR
-# head cannot be determined, 1 for bad arguments. gitlab fetches the head from
-# refs/merge-requests/<iid>/head; azure resolves the source branch with the az
-# stub's `repos pr show --query sourceRefName` and fetches refs/heads/<it>.
+# head cannot be determined, 1 for bad arguments. gitlab judges the sha `mr view`
+# gives, fetched through refs/merge-requests/<iid>/head, which may lag (#1742);
+# azure resolves the source branch with the az stub's `repos pr show --query
+# sourceRefName` and fetches refs/heads/<it>.
 # A local bare repo is origin (no network); the merge is a real git merge.
 # Tests are named by the spec's criterion id.
 set -u
@@ -48,7 +49,27 @@ git checkout -q main
 printf 'main side\n' > shared.txt
 git commit -aqm "base: edit shared.txt"
 git push -q origin main
+CONFLICT_SHA="$(git rev-parse head-conflict)"
+CLEAN_SHA="$(git rev-parse head-clean)"
 git branch -D head-conflict head-clean >/dev/null 2>&1 || true
+
+# MRs 44 and 45 (#1742): the merge request ref is late. The newer heads are made in
+# a second clone, so this one holds neither until the verb fetches it.
+OTHER="$UPSTREAM_PARENT/other"
+git clone -q "$UPSTREAM" "$OTHER"
+git -C "$OTHER" config user.email "test@talos.invalid"
+git -C "$OTHER" config user.name "talos-test"
+git -C "$OTHER" checkout -q -b late-clean "$CONFLICT_SHA"
+git -C "$OTHER" merge -q -X ours --no-edit origin/main
+LATE_CLEAN_SHA="$(git -C "$OTHER" rev-parse HEAD)"
+git -C "$OTHER" push -q origin late-clean "$CONFLICT_SHA:refs/merge-requests/44/head"
+git -C "$OTHER" checkout -q -b late-conflict "$CLEAN_SHA"
+printf 'later head side\n' > "$OTHER/shared.txt"
+git -C "$OTHER" commit -aqm "head: a later, conflicting shared.txt"
+LATE_CONFLICT_SHA="$(git -C "$OTHER" rev-parse HEAD)"
+git -C "$OTHER" push -q origin late-conflict "$CLEAN_SHA:refs/merge-requests/45/head"
+
+mr() { printf '{"iid":%s,"title":"fix: guard","state":"opened","sha":"%s"}' "$1" "$2"; }  # <iid> <head sha>
 
 use_provider() {
   case "$1" in
@@ -65,14 +86,24 @@ TALOS_cf766azure
 
 # ── AC1: gitlab ──────────────────────────────────────────────────────────────
 use_provider gitlab
-out="$(bash "$VCS" conflict-files 42 2>/dev/null)"; rc=$?
+out="$(STUB_GITLAB_MR_VIEW="$(mr 42 "$CONFLICT_SHA")" bash "$VCS" conflict-files 42 2>/dev/null)"; rc=$?
 assert_eq "0" "$rc" "AC1 gitlab conflict-files exits 0 for a conflicting MR"
 assert_eq "shared.txt" "$out" "AC1 gitlab conflict-files prints the conflicting path"
-out="$(bash "$VCS" conflict-files 43 2>/dev/null)"; rc=$?
+out="$(STUB_GITLAB_MR_VIEW="$(mr 43 "$CLEAN_SHA")" bash "$VCS" conflict-files 43 2>/dev/null)"; rc=$?
 assert_eq "0" "$rc" "AC1 gitlab conflict-files exits 0 for a clean MR"
 assert_eq "" "$out" "AC1 gitlab conflict-files prints nothing for a clean MR"
 out="$(bash "$VCS" --dry-run conflict-files 42 2>&1)"
 assert_contains "$out" "refs/merge-requests/42/head" "AC1 gitlab dry-run names the merge-request ref"
+
+# ── #1742 AC6: a late merge request ref is not the answer ────────────────────
+out="$(STUB_GITLAB_MR_VIEW="$(mr 44 "$LATE_CLEAN_SHA")" bash "$VCS" conflict-files 44 2>/dev/null)"; rc=$?
+assert_eq "0|" "$rc|$out" "#1742 AC6 gitlab: a late ref that conflicts, a head that merges cleanly: no path"
+out="$(STUB_GITLAB_MR_VIEW="$(mr 45 "$LATE_CONFLICT_SHA")" bash "$VCS" conflict-files 45 2>/dev/null)"; rc=$?
+assert_eq "0|shared.txt" "$rc|$out" "#1742 AC6 gitlab: a late ref that merges cleanly, a head that conflicts: its path"
+out="$(STUB_GITLAB_MR_VIEW="$(mr 44 0123456789abcdef0123456789abcdef01234567)" bash "$VCS" conflict-files 44 2>/dev/null)"; rc=$?
+assert_eq "2|" "$rc|$out" "#1742 AC6 gitlab: a head that cannot be fetched: exit 2, no path"
+out="$(STUB_GITLAB_MR_VIEW_FAIL=1 bash "$VCS" conflict-files 42 2>/dev/null)"; rc=$?
+assert_eq "2|" "$rc|$out" "#1742 AC6 gitlab: a head that cannot be read: exit 2, no path, although the ref is there"
 
 # ── AC2: azure ───────────────────────────────────────────────────────────────
 use_provider azure

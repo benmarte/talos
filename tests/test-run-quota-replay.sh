@@ -460,6 +460,48 @@ _out="$(agent "You've hit your limit")"
 assert_contains "$_out" "note reason=quota-limit runner=claude reset=unread" "AC14 an unread reset is named"
 assert_contains "$_out" "provider-quota-exhausted retry_after_s=900" "AC14 an unread reset is 900 s"
 
+# #1736: have the real agent create the mark and the dispatch diagnostic.
+# The driver must replay the interrupted dispatch, not wait on a sibling at
+# restart or start a new pass through next.
+for _key in claude profile:work:claude; do
+  fx "$DEV" "$END"
+  if [ "$_key" != claude ]; then
+    base_cfg ', "agents":{"profile":"work","profiles":{"work":{"runner":"claude","model":"sonnet","mode":"native"}}}'
+  fi
+  agent "You've hit your limit" > "$STUB_DIR/quota.err"
+  mv .talos/providers.json "$STUB_DIR/mark"
+  hook developer.1 'cp "$d/mark" .talos/providers.json; cp "$d/quota.err" "$d/agerr"; printf 75 > "$d/agrc"'
+  hook developer.2 "$OK"; say developer.2 "$PR_URL"
+  # First change only a sibling, then remove the matching mark. Leave
+  # unrelated entries until restart; bound a broken global wait at tick 6.
+  export QUOTA_TEST_KEY="$_key"
+  cat > "$STUB_DIR/probe" <<'PROBE'
+python3 -I -c 'import json, os
+p = ".talos/providers.json"
+rows = json.load(open(p))
+row = rows[os.environ["QUOTA_TEST_KEY"]]
+rows.update({"profile:other:claude": row, "profile:work:pi": row})
+json.dump(rows, open(p,"w"))'
+echo 3 > "$d/probe.at"
+cat > "$d/probe" <<'REMOVE'
+python3 -I -c 'import json, os
+p = ".talos/providers.json"
+rows = json.load(open(p))
+del rows[os.environ["QUOTA_TEST_KEY"]]
+json.dump(rows, open(p,"w"))'
+touch "$d/reset"
+echo 6 > "$d/probe.at"
+echo 'rm -f .talos/providers.json; touch "$d/late"' > "$d/probe"
+REMOVE
+PROBE
+  SCALE=0.001 run --issue 9 --max-iterations 1
+  assert_contains "$(grep '^wait-retry ' "$ERR")" "file=$(pwd)/.talos/providers.json" "$_key watches the agent's file"
+  assert_file_exists "$STUB_DIR/reset" "$_key changing another connection does not wake the wait"
+  assert_file_absent "$STUB_DIR/late" "$_key removal wakes the wait despite other marks"
+  assert_eq "developer developer 1" "$(agents) $(count '^next')" "$_key replays the interrupted developer before routing" "$(cat "$ERR")"
+  unset QUOTA_TEST_KEY
+done
+
 # AC17 run --stop ends the wait within a tick; a later run in another worktree,
 # without --wait-retry, starts the developer on the saved work.
 fx "$DEV" "$DEV" "$END"
