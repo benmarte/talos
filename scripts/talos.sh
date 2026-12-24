@@ -1956,11 +1956,19 @@ _talos_block_labels() {
   _vcs label-issue "$1" --add pipeline:blocked --remove pipeline:spec-unusable > /dev/null || _talos_emit warn "reason=label-failed"
 }
 
+# _talos_park_labels <issue> (#1726): the two labels of a spec park, in one
+# write. spec-unusable tells the router that this block holds no other issue.
+_talos_park_labels() {
+  _vcs label-issue "$1" --add pipeline:blocked --add pipeline:spec-unusable > /dev/null
+}
+
 # _talos_spec_unpark <issue> <view-issue --spec answer> (#1726): the spec proved
 # usable, so a spec park's label left on the issue goes. No label, no call.
 _talos_spec_unpark() {
   [[ "$2" = *'"pipeline:spec-unusable"'* ]] || return 0
-  _vcs label-issue "$1" --remove pipeline:spec-unusable > /dev/null || _talos_emit warn "reason=label-failed"
+  _vcs label-issue "$1" --remove pipeline:spec-unusable > /dev/null && return 0
+  # `next`'s stdout is its one answer line.
+  if [ "${_TALOS_RL_MODE:-}" = next ]; then echo 'warn reason=label-failed' >&2; else _talos_emit warn "reason=label-failed"; fi
 }
 
 # The comment helpers every embedded program below starts with (#1014): a
@@ -7716,7 +7724,8 @@ _talos_spec_check() {
   else
     _refused="$_ERR"
     _SPEC_NEXT=stop
-    _talos_block_labels "$_n" ""
+    # A refused spec at the ceiling parks this issue alone (#1726).
+    _talos_park_labels "$_n" || _talos_emit warn "reason=label-failed"
   fi
   _talos_cap _vcs label-issue "$_n" --add pipeline:confirmed --remove pipeline:dev
   [ "$_RC" -eq 0 ] || _talos_stop label-failed
@@ -7945,7 +7954,7 @@ sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
   fi
   _check="$(bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document <<< "$_doc")" || _r=$?
   case "$_r:$_check" in
-    0:*) return 0 ;;
+    0:*) _talos_spec_unpark "$_n" "$_doc"; return 0 ;;
     "1:spec-check: refused criteria-missing: "*)
       # A body with no checklist maps nothing; a PM spec without one is refused,
       # as `done pm` refuses it.
@@ -7964,12 +7973,12 @@ sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
       _talos_cap _vcs check-attempt "$_n"
       case "$_RC:$_ERR" in
         1:*max_total_dispatches* | 1:*"pm consecutive attempts"*)
-          _a="action=wait reason=spec-unusable fault=$_slug${_pr:+ pr=$_pr} issue=$_n" ;;
+          _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
         0:* | 1:*max_fix_attempts*)
           _a="action=dispatch stage=pm reason=spec-repair${_pr:+ resume=$_pr} issue=$_n" ;;
         *) _talos_stop state-unavailable ;;
       esac ;;
-    3) _a="action=wait reason=spec-unusable fault=$_slug${_pr:+ pr=$_pr} issue=$_n" ;;
+    3) _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
     *) _talos_stop state-unavailable ;;
   esac
 }
@@ -12828,29 +12837,12 @@ _talos_run_batch() {
 }
 
 _talos_run_park_spec() {
-  local _n="${1##* issue=}" _pr="" _labels=""
-  case "$1" in *" pr="*) _pr="${1#* pr=}"; _pr="${_pr%% *}" ;; esac
+  local _n="${1##* issue=}"
   _talos_lease_mine "$_n" || _talos_run_lease "$_n"
   # Unlabelled, `next` would answer this issue again and repeat the comment.
-  # spec-unusable tells the router that this block holds no other issue.
-  _vcs label-issue "$_n" --add pipeline:blocked --add pipeline:spec-unusable > /dev/null || _talos_stop label-failed
-  if [ -n "$_pr" ]; then
-    _talos_cap _vcs pr-state "$_pr" --labels
-    [ "$_RC" -eq 0 ] || _talos_stop state-unavailable
-    _labels="$_OUT"
-  fi
-  grep '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_CFG_CACHE_DIR/body"
-  # An answered owner PR is resumed whatever is labelled: only a newer question
-  # holds it, and that question is the park's one comment.
-  if _talos_has "$_labels" pipeline:needs-owner; then
-    # `spec` names the question to the answered path (_TALOS_BLOCKED_PY).
-    { printf 'Design decision needed: spec blocked PR #%s. Correct the Tests: mapping in the spec of issue #%s, then reply on this PR.\n\n' "$_pr" "$_n"
-      cat "$_CFG_CACHE_DIR/body"; } > "$_CFG_CACHE_DIR/question" &&
-      _vcs mark-needs-owner "$_pr" --body-file "$_CFG_CACHE_DIR/question" > /dev/null || _talos_stop label-failed
-  else
-    [ -s "$_CFG_CACHE_DIR/body" ] &&
-      _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" >/dev/null || _talos_warn comment-failed "issue=$_n"
-  fi
+  _talos_park_labels "$_n" || _talos_stop label-failed
+  grep '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_CFG_CACHE_DIR/body" &&
+    _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" >/dev/null || _talos_warn comment-failed "issue=$_n"
   _talos_lease_release "$_n"
   _talos_collect_drop
   [ -z "$_issue" ] || { _talos_emit stop "${1#action=wait }"; _talos_end; }
@@ -13078,9 +13070,6 @@ _TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes nee
 # non-blank line, stripped of whitespace, backticks and `*` and lowercased,
 # has `re-run` or `rerun` as its first word (followed by end of line, whitespace
 # or punctuation, so `rerunning` is not one) writes nothing and prints `qa-rerun`.
-# An answered question naming `spec` (the spec park, #1726) is about no verdict:
-# the replies go to the developer with any review findings still open, else with
-# a note to read the corrected spec, and it prints `developer`.
 _TALOS_BLOCKED_PY="$_TALOS_COMMENT_PY$_TALOS_DATA_PY"'
 import json, re, string, sys
 header, enforce, trusted, mode, out = sys.argv[1].strip(), sys.argv[2] == "1", set(sys.argv[3].splitlines()), sys.argv[4], sys.argv[5]
@@ -13116,11 +13105,10 @@ if q and q.group(1) == "qa":
     print("qa")
     sys.exit(0)
 stage = [(i, m.group(1)) for i, b in enumerate(cs) for m in [HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())] if m]
-spec = bool(q) and q.group(1) == "spec"
-if not stage and not spec:
+if not stage:
     sys.exit(0)
 REVIEW = ("reviewer", "security", "adversarial")
-i, role = stage[-1] if stage else (-1, "developer")
+i, role = stage[-1]
 found = role in REVIEW and VERDICT.search(cs[i])
 taken = max([k for k, r in stage if r not in REVIEW] or [-1])
 newest = dict((r, k) for k, r in stage if k > taken and r in REVIEW)
@@ -13136,12 +13124,9 @@ if mode == "answered" and asked >= 0:
         found = [j for j, r in stage if r == role and VERDICT.search(cs[j])]
         i = found[-1] if found else i
         found = bool(found)
-if spec:
-    role = next((r for r in REVIEW if r in current), "developer")
-    found = bool(answers())
 if not found:
     sys.exit(0)
-if mode == "answered" and not spec:
+if mode == "answered":
     current[role] = i
 findings = [(r, cs[current[r]]) for r in REVIEW if r in current]
 # The owner reply goes with the round it was asked for (#1424): in blocked
@@ -13150,9 +13135,6 @@ findings = [(r, cs[current[r]]) for r in REVIEW if r in current]
 replies = answers() if asked >= 0 and (mode == "answered" or asked > taken) else []
 token = data_token([b for r, b in findings] + replies)
 text = "\n\n".join(r + " findings:\n" + delimited(b, token) for r, b in findings)
-if spec:
-    text = ("The issue spec was corrected after a refused Tests: mapping: read the latest spec (`view-issue <N> --spec`), "
-            "implement any delta on the PR existing branch and push; open no new PR.\n\n" + text).rstrip()
 if replies:
     text += "\n\nThe owner answered the design question:\n" + "\n\n".join(delimited(b, token) for b in replies)
 open(out, "w").write(text + "\n")

@@ -670,10 +670,13 @@ def stage_action(st, pr, issue, policy):
 def answered_owner_prs(data):
     """The numbers of the owner-flagged PRs whose parked question has its reply
     (#639): the owner entry of the PR says `answered` (an unverified reply
-    does not count). Such a PR no longer waits for the owner."""
+    does not count). Such a PR no longer waits for the owner, unless its issue
+    is spec-parked (#1726): it waits until the block is off."""
     owners = data.get('owners') or []
     ok = set(x.get('n') for x in owners if isinstance(x, dict) and x.get('status') == 'answered')
-    return set(p['n'] for p in data.get('prs') or [] if p.get('owner') and p.get('n') in ok)
+    parked = set(data.get('spec_parked') or [])
+    return set(p['n'] for p in data.get('prs') or []
+               if p.get('owner') and p.get('n') in ok and p.get('issue') not in parked)
 
 
 def answered_action(pr):
