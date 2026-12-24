@@ -116,6 +116,7 @@ import time
 import unicodedata
 
 BLOCKED_LABEL = 'pipeline:blocked'
+SPEC_PARK_LABEL = 'pipeline:spec-unusable'  # beside BLOCKED_LABEL: holds no other issue (#1726)
 READY_LABEL = 'pipeline:ready'
 DEV_LABEL = 'pipeline:dev'
 CONFIRMED_LABEL = 'pipeline:confirmed'
@@ -503,7 +504,7 @@ def conflicting(n):
     return rc == 1
 
 
-def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None):
+def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None, evidence=None):
     """First match wins: blocked, then the draft or default order, counting only
     enabled roles; an approval label that is stale, or missing and not just
     lost (#521), means that role.
@@ -525,6 +526,10 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
     policy = flow()
     full = policy.active_pr(enabled, labels if labels_known else None, n, waiver_head)
     order = list(full)
+    # Draft deferral is not a waiver. Keep the actual conditional decision
+    # before moving QA to the ready window.
+    if evidence is not None and policy.when.get('qa'):
+        evidence['qa_applicable'] = 'qa' in order
     # QA moves only within the declared, applicable stages. On a draft it is
     # last for the local/candidate gate, otherwise deferred until ready.
     if 'qa' in order and (draft or policy.qa_last or opts.get('fix-on-first-findings') == 'true'):
@@ -665,10 +670,13 @@ def stage_action(st, pr, issue, policy):
 def answered_owner_prs(data):
     """The numbers of the owner-flagged PRs whose parked question has its reply
     (#639): the owner entry of the PR says `answered` (an unverified reply
-    does not count). Such a PR no longer waits for the owner."""
+    does not count). Such a PR no longer waits for the owner, unless its issue
+    is spec-parked (#1726): it waits until the block is off."""
     owners = data.get('owners') or []
     ok = set(x.get('n') for x in owners if isinstance(x, dict) and x.get('status') == 'answered')
-    return set(p['n'] for p in data.get('prs') or [] if p.get('owner') and p.get('n') in ok)
+    parked = set(data.get('spec_parked') or [])
+    return set(p['n'] for p in data.get('prs') or []
+               if p.get('owner') and p.get('n') in ok and p.get('issue') not in parked)
 
 
 def answered_action(pr):
@@ -1012,9 +1020,10 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         listed = listing.get(n, {})
         head = pr_head(n, listed)
         issue_labels = issues.get(issue, set())
+        evidence = {}
         stage = next_stage(n, labels, issue_labels, enabled, labels_known=labels_readable(listed),
-                           waiver_head=head if by_diff else None)
-        prs.append({'n': n, 'issue': issue, 'head': head,
+                           waiver_head=head if by_diff else None, evidence=evidence)
+        prs.append({**evidence, 'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})
         # Only these two stages can read as handed off with work still open.
@@ -1158,6 +1167,9 @@ def collect():
              'blocked': blocked, 'queued': queued, 'held': held,
              'inflight': inflight, 'owners': owners, 'capped': capped,
              'priority': priority}
+    spec_parked = sorted(n for n in issues if {BLOCKED_LABEL, SPEC_PARK_LABEL} <= issues[n])
+    if spec_parked:
+        state['spec_parked'] = spec_parked
     if scope is not None:
         # Only the named issue's own PR was looked up: a reader that wants every
         # PR's stage must not take this state for the whole (#1038).
@@ -1610,11 +1622,13 @@ class Router:
         self.busy_files = None
         # Anything waiting on a person names the answer when there is nothing to
         # start (`needs_person`). It holds the ready queue (`owner_wait`) only
-        # when it is on no PR of the state and on no such PR's issue (#1166).
+        # when it is on no PR of the state and on no such PR's issue (#1166),
+        # and a spec park (#1726) never does.
         self.needs_person = bool(self.blocked or owners or any(p.get('owner') or p.get('stage') == 'blocked' for p in self.prs))
         numbers = set(p.get('n') for p in self.prs)
         self.pr_issues = set(p.get('issue') for p in self.prs)
-        self.owner_wait = any(n not in (numbers if kind == 'PR' else self.pr_issues) for kind, n in (data.get('blocked') or [])) \
+        no_hold = self.pr_issues | set(data.get('spec_parked') or [])
+        self.owner_wait = any(n not in (numbers if kind == 'PR' else no_hold) for kind, n in (data.get('blocked') or [])) \
             or any(n not in numbers | self.pr_issues for n in self.by_owner)
         # The issues of parked PRs: the walk starts nothing on them.
         self.parked_issues = set(p.get('issue') for p in self.prs if p.get('owner') or p.get('stage') in PARKED_STAGES)
@@ -1666,6 +1680,10 @@ class Router:
                 if dependency:
                     return None
                 raise Stop('state-unavailable')
+            if spec and self.o.get('spec-dir'):
+                # Share only this decision's reads with the shell stamp gate.
+                with open(os.path.join(self.o['spec-dir'], 'issue-%d.json' % int(n)), 'w') as f:
+                    f.write(out)
             self.docs[key] = d
         return self.docs[key]
 
@@ -1820,16 +1838,21 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
-    def spec_usable(self, n):
-        """Can the developer use issue n's spec (#1130)? `spec-usable` of the
-        pipeline-criteria.sh next to the vcs script; any exit but 0 is no, so the
-        PM skip fails closed to the PM."""
+    def spec_usable(self, n, *flags):
+        """Can the developer use issue n's spec (#1130)? The exit code of
+        `spec-usable` of the pipeline-criteria.sh next to the vcs script: any
+        but 0 is no, so the PM skip fails closed to the PM. A failed read stops
+        in `document`; an empty spec is unusable, not unreadable."""
         criteria = os.path.join(os.path.dirname(self.o['vcs']), 'pipeline-criteria.sh')
         try:
-            rc, _, _ = _run_read(criteria, 'spec-usable', str(n), capture=False)
+            args = []
+            if self.o.get('spec-dir'):
+                self.document(n, spec=True)
+                args.append(os.path.join(self.o['spec-dir'], 'issue-%d.json' % n))
+            rc, _, _ = _run_read(criteria, 'spec-usable', *flags, str(n), *args, capture=False)
         except OSError:
-            return False
-        return rc == 0
+            return 1
+        return rc
 
     # ── the stage of one issue ───────────────────────────────────────────────
 
@@ -1907,7 +1930,13 @@ class Router:
             if rc != 1:
                 raise Stop('state-unavailable')
             return False
-        return self.spec_usable(n)
+        mapped = 'qa' in self.policy.enabled and self.policy.matches('qa', self.view_issue(n)[0])
+        # Without QA only the `Tests:` faults are moot; batch members still count.
+        rc = self.spec_usable(n, *(() if mapped else ('--no-mapping',)))
+        if rc == 4 and self.o.get('spec-dir'):
+            # An unusable spec (not a failed check) makes this PM run a repair.
+            open(os.path.join(self.o['spec-dir'], 'declined-%d' % n), 'w').close()
+        return rc == 0
 
     # ── the gates of a candidate ─────────────────────────────────────────────
 
@@ -2208,8 +2237,8 @@ def show_flow():
         if len(opts) != 1:
             return 2
         stage = opts['stage']
-        checked_stages([stage], ISSUE_STAGES)
-        if stage not in policy.order(ISSUE_STAGES):
+        checked_stages([stage], ISSUE_STAGES + ('qa',))
+        if stage not in policy.enabled:
             return 3
         try:
             doc = json.load(sys.stdin)

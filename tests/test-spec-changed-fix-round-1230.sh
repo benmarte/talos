@@ -346,7 +346,7 @@ fresh
 : > "$STUB_DIR/spec.fail"
 state "$(pr 12 9 qa)"
 nx --issue 9
-check "action=dispatch stage=qa pr=12 issue=9" "AC10 a spec read that fails leaves the answer unchanged"
+check "action=wait reason=spec-stamp-unread pr=12 issue=9" "AC10 a spec read that fails dispatches no QA"
 assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC10 a spec read that fails warns spec-stamp-unread on stderr"
 fresh
 stamp "$(key_of "$SPEC_OLD")" > "$STUB_DIR/read-comments.14"

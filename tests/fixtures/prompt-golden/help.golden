@@ -35,7 +35,7 @@ verbs:
                                      epics, dependencies
   summary [<issue-id>...]            Step 5: worktree sweep and warning, cost
                                      table
-  prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp|design-review] [--draft]
+  prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp|design-review|spec-repair] [--draft]
                                      [--preamble-file F] [--worktree DIR]
                                      [--embed-change]
                                      render a stage prompt from
@@ -48,6 +48,8 @@ verbs:
                                      TALOS_PROMPT_CHANGE_MAX_BYTES (60000)
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
                                      [--shape design-review] (PM decision on a proposed design)
+                                     [--shape spec-repair] (PM correction of a
+                                     refused Tests: mapping)
                                      end-of-stage bookkeeping: board, role relay,
                                      post_stage, spend block, lifecycle event
   map [--refresh|--forget <slug>]    the project map: map=<html> (local
