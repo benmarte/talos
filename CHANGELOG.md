@@ -4,6 +4,10 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused (not while any of its processes lives), work no stage came back for is kept under `refs/talos/kept/` when its issue merges, `no-free-lane` says how to free each lane, and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).
+- perf(verify): `admission.verify_slots` (opt-in) limits how many test runs go at once on one machine; a wait for a slot costs no stage timeout and blocks no PR. `admission.mode: adaptive` lowers the limit under sustained load.
+- feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
+- fix(limits): a cap now allows one round more than before (N means N), a refused round is not recorded, and merge-conflict rounds have their own cap, `limits.max_conflict_rounds` (default 3). (#1688)
+- fix(queue): under `merge.queue_lock: remote`, a PR queued during a pass is no longer stranded: the holder releases the lock between passes, takes it again and drains the queue (#1732).
 - fix(run): a docs re-stamp that stamps the PR head but gives no verdict word counts as passed instead of stopping the run `verdict-unreadable`.
 - fix(qa-run): recognise pytest's `FAILED` lines, so a frozen run in which only older pytest cases fail passes and names them.
 - fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes, stop on blocked PM design reviews and record the current pm, qa and designer profile hashes.

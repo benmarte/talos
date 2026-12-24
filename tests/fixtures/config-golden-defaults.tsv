@@ -79,6 +79,7 @@ issues.label_filter	pipeline:ready	table	docs
 issues.max_parallel	1	table	pipeline-isolation.sh
 issues.prefer_current_sprint	false	table	pipeline-status-file.sh (#1136, new)
 issues.skip_labels	pipeline:blocked\nwontfix	table	docs
+limits.max_conflict_rounds	3	table	pipeline-vcs.sh
 limits.max_fix_attempts	3	table	pipeline-vcs.sh
 limits.max_retries	5	table	pipeline-vcs.sh
 limits.max_total_dispatches	8	table	pipeline-vcs.sh
@@ -181,6 +182,8 @@ qa.browser	off	table	pipeline-agent.sh (#1095, new)
 run.lanes_dir		empty	talos.sh (#1217, new)
 run.max_lanes	4	table	talos.sh (#1309, new)
 run.on_wait	exit	table	talos.sh (#1217, new)
+admission.mode	static	table	pipeline-admission.py (#1737, new)
+admission.verify_slots	0	table	pipeline-verify.sh,pipeline-criteria.sh,talos.sh (#1737, new)
 retro.propose	false	table	pipeline-retro.sh (#1556, new)
 retro.every_merges		empty	pipeline-retro.sh (#1611, new)
 tests.budget.max_test_to_prod_ratio	3	table	pipeline-criteria.sh,talos.sh (#1405, new)

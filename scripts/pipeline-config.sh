@@ -1385,6 +1385,7 @@ _INT_KEYS = {
     "notifications.buzz_timeout_s": ("seconds", 1, 3600),
     "limits.max_fix_attempts": ("attempts", 1, 100),
     "limits.max_total_dispatches": ("dispatches", 1, 1000),
+    "limits.max_conflict_rounds": ("rounds", 1, 100),
     "limits.same_area_rounds": ("rounds", 1, 100),
     "execution.worktree_warn_threshold": ("worktrees", 0, 10000),
     "execution.context_budget_tokens": ("tokens", 0, 100000000),
@@ -1396,6 +1397,7 @@ _INT_KEYS = {
     "verify.walk.max_mb": ("megabytes", 1, 10240),
     "dashboard.port": ("port", 1024, 65535),
     "run.max_lanes": ("lanes", 1, 1000),
+    "admission.verify_slots": ("slots", 0, 64),
     "retro.every_merges": ("merges", 1, 100000),
 }
 

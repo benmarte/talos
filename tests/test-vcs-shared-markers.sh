@@ -160,14 +160,16 @@ assert_eq "0" "$rc" "record_attempt: idempotent replay (under ceiling) exits 0"
 assert_contains "$out" "stage=qa count=1 total=1" "record_attempt: idempotent replay reprints unincremented counts"
 assert_eq "" "$(cat "$POST_LOG")" "record_attempt: idempotent replay does not call post-fn"
 
-# Ceiling breach after recording → exits 1, BLOCKED message on stderr.
+# A round over the ceiling → refused: exit 1, BLOCKED on stderr, nothing posted.
 cat > "$SANDBOX/talos.pipeline.json" <<'EOF'
 {"limits": {"max_fix_attempts": 1, "max_total_dispatches": 8}}
 EOF
-err="$(STUB_ISSUE_COMMENTS_JSON='[]' _vcs_shared_record_attempt 42 qa _stub_post_ok 2>&1 1>/dev/null)"
-rc="$(STUB_ISSUE_COMMENTS_JSON='[]' _vcs_shared_record_attempt 42 qa _stub_post_ok >/dev/null 2>&1; echo $?)"
-assert_eq "1" "$rc" "record_attempt: exits 1 once the per-stage ceiling is reached"
+: > "$POST_LOG"
+err="$(STUB_ISSUE_COMMENTS_JSON="$prior_keyed" _vcs_shared_record_attempt 42 qa _stub_post_ok 2>&1 1>/dev/null)"
+rc="$(STUB_ISSUE_COMMENTS_JSON="$prior_keyed" _vcs_shared_record_attempt 42 qa _stub_post_ok >/dev/null 2>&1; echo $?)"
+assert_eq "1" "$rc" "record_attempt: exits 1 for a round over the per-stage ceiling"
 assert_contains "$err" "BLOCKED" "record_attempt: BLOCKED reported on stderr"
+assert_eq "" "$(cat "$POST_LOG")" "record_attempt: a refused round calls no post-fn"
 cat > "$SANDBOX/talos.pipeline.json" <<'EOF'
 {"limits": {"max_fix_attempts": 3, "max_total_dispatches": 8}}
 EOF

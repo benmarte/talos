@@ -47,11 +47,11 @@ agents.roles.*.model agents.roles.*.runner agents.roles.*.runner_cmd agents.role
 agents.roles.*.restamp_model agents.roles.*.effort agents.roles.*.restamp_effort
 agents.claude_allowed_tools agents.claude_permission_mode agents.roles.*.claude_allowed_tools agents.roles.*.claude_permission_mode
 agents.fallback agents.roles.*.fallback agents.provider_down_s agents.stage_timeout_s agents.roles.*.stage_timeout_s agents.context_window agents.roles.*.context_window agents.capture_usage agents.claude_api_credits agents.profile agents.mode projects.* limits.max_fix_attempts
-limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
+limits.max_total_dispatches limits.max_conflict_rounds limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s observers events.enabled events.path map.enabled
 dashboard.autostart dashboard.port dashboard.remote dashboard.remote.port dashboard.remote.team dashboard.remote.aud
-dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait retro.propose retro.every_merges tests.e2e_journeys
+dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait admission.mode admission.verify_slots retro.propose retro.every_merges tests.e2e_journeys
 tests.budget.max_test_to_prod_ratio tests.budget.free_test_lines tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
 tests.budget.browser_specs_only_for_journeys tests.budget.override_label"
 

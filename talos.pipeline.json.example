@@ -61,6 +61,7 @@
   "_note_execution_isolation": "execution.isolation (default \"worktree\") selects the working-copy strategy: worktree (default) -- each developer/QA stage runs in its own git worktree; branch -- stages run in the orchestrator's checkout on a per-issue branch (serialized, max_parallel: 1 only); checkout -- not yet implemented, refused, e.g. \"execution\": {\"isolation\": \"worktree\"}.",
   "_note_notifications_buzz_relay": "notifications.buzz_relay (default \"\", overridden by PIPELINE_BUZZ_RELAY) is the Buzz (Nostr) relay URL -- not a secret, identifies a deployment the same way buzz_channel does, e.g. \"notifications\": {\"buzz_relay\": \"wss://relay.example.com\"}.",
   "_note_limits_max_total_dispatches": "limits.max_total_dispatches (default 8) is the absolute ceiling on total developer dispatches per issue, across all stage changes -- never resets, even when the blocking stage changes, e.g. \"limits\": {\"max_total_dispatches\": 8}.",
+  "_note_limits_max_conflict_rounds": "limits.max_conflict_rounds (default 3, 1 to 100) caps the developer rounds that merge the base branch into a conflicting PR; they count against no other limit, e.g. \"limits\": {\"max_conflict_rounds\": 3}.",
   "_note_runner_failover": "Runner failover (#418, default: unset, no chain) is described here, not shown inline: agents.fallback is an ordered list of 1-5 runner names (claude | pi | codex | gemini | antigravity | custom, no duplicates) that pipeline-agent.sh tries in turn when a runner dies with a provider error (exit 75 on any runner, or a recognised claude rate-limit, quota, overload, auth or network line); agents.roles.<role>.fallback overrides it for one role; agents.provider_down_s (integer 60-86400, default 900) is how long a failed provider stays marked down in .talos/providers.json.",
   "_note_runner_failover_entries": "A task failure never fails over, and neither does a stage that already wrote (exit 69). An entry may be a runner name or a profile name (#539): a runner name uses the runner's own default model, agents.runner_args is not forwarded, and custom uses runner_cmd; a profile name brings its own runner and model. e.g. \"agents\": {\"fallback\": [\"codex\", \"gemini\"], \"provider_down_s\": 900}. An invalid value warns once and reads as absent.",
   "_note_stage_timeout": "Stage timeout (#540, default: unset, no timeout) is described here, not shown inline: agents.stage_timeout_s (integer 60-86400 seconds) bounds each pipeline-agent.sh runner attempt, and agents.roles.<role>.stage_timeout_s overrides it for one role (role first, then the global value).",
@@ -231,6 +232,7 @@
   "limits": {
     "max_fix_attempts": 3,
     "max_total_dispatches": 8,
+    "max_conflict_rounds": 3,
     "same_area_rounds": 2,
     "max_retries": 5
   },
@@ -259,6 +261,12 @@
     "lanes_dir": "",
     "max_lanes": 4,
     "on_wait": "exit"
+  },
+
+  "_note_admission": "Opt-in limit on concurrent test runs on one machine; set it in the user config, the same for every driver. verify_slots (default 0 = off) is how many pipeline-verify.sh, qa-run and red-check runs go at once; the rest queue. mode \"adaptive\" (default \"static\") lowers that limit, never below one, while the load stays high. Turn it off with verify_slots 0 or by removing the block.",
+  "admission": {
+    "mode": "static",
+    "verify_slots": 0
   },
 
   "_note_retro": "retro.propose (default false, repo file only) switches on `talos.sh retro --propose`, which files at most three model-proposed issues from the retro report. retro.every_merges (a number, default unset = off, repo file only) makes `talos.sh run` do the retro every that many merges: it compares landed proposals and, with propose on, files new ones.",

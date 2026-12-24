@@ -1144,6 +1144,11 @@
           "default": 8,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "max_conflict_rounds": {
+          "type": "integer",
+          "default": 3,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "same_area_rounds": {
           "type": "integer",
           "default": 2,
@@ -1359,6 +1364,25 @@
         "on_wait": {
           "type": "string",
           "default": "exit",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "admission": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "default": "static",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "verify_slots": {
+          "type": "integer",
+          "default": 0,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         }
       },

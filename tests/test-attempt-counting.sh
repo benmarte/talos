@@ -128,10 +128,10 @@ out_ca3="$(check_attempt_out "$prior_qa3")"; rc_ca3="$(check_attempt_rc "$prior_
 assert_exit_code 1 "$rc_ca3" "check-attempt: per-stage limit reached → exit 1"
 assert_contains "$out_ca3" "BLOCKED" "check-attempt: per-stage blocked message"
 
-# record-attempt: prior count=2 → new count=3 = max_fix_attempts → exit 1
-prior_qa2b="$(mk_attempt_comment qa 2 2)"
-rc_rec3="$(record_attempt_rc "$prior_qa2b" qa)"
-assert_exit_code 1 "$rc_rec3" "record-attempt: exits 1 when resulting count reaches max_fix_attempts"
+# record-attempt: the third round runs (a cap of 3 allows 3, #1688), the fourth does not
+assert_exit_code 0 "$(record_attempt_rc "$(mk_attempt_comment qa 2 2)" qa)" \
+  "record-attempt: the round that reaches max_fix_attempts runs"
+assert_exit_code 1 "$(record_attempt_rc "$prior_qa3" qa)" "record-attempt: exits 1 over max_fix_attempts"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # [test] total ceiling trips even when per-stage counts keep resetting
@@ -144,10 +144,10 @@ out_pp="$(check_attempt_out "$prior_pp")"; rc_pp="$(check_attempt_rc "$prior_pp"
 assert_exit_code 1 "$rc_pp" "check-attempt: total ceiling blocks ping-pong → exit 1"
 assert_contains "$out_pp" "BLOCKED" "check-attempt: total ceiling message"
 
-# record-attempt: prior total=7 → new total=8 = max_total_dispatches → exit 1
-prior_t7="$(mk_attempt_comment reviewer 1 7)"
-rc_pp2="$(record_attempt_rc "$prior_t7" qa)"
-assert_exit_code 1 "$rc_pp2" "record-attempt: exits 1 when total reaches max_total_dispatches"
+# record-attempt: the eighth round runs, the ninth does not (#1688)
+assert_exit_code 0 "$(record_attempt_rc "$(mk_attempt_comment reviewer 1 7)" qa)" \
+  "record-attempt: the round that reaches max_total_dispatches runs"
+assert_exit_code 1 "$(record_attempt_rc "$prior_pp" qa)" "record-attempt: exits 1 over max_total_dispatches"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # [test] corrupted/unparseable marker FAILS CLOSED (must NOT treat as zero)
@@ -572,28 +572,48 @@ says() {
 
 says "AC61 under the limit" "" "qa --pr 12" \
   "**QA sent PR #12 back to the developer (round 1 of 3).** The reason is in the QA comment on the PR. Talos is fixing it now, so you don't need to do anything."
-says "AC62 the limit for one stage" "qa 2 2" "qa --pr 12" \
-  "**QA sent PR #12 back for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Read the QA comment on the PR, fix what it names, then remove \`pipeline:blocked\` and run Talos again."
-says "AC62 the limit in total" "reviewer 1 7" "qa --pr 12" \
-  "**QA sent PR #12 back, so Talos has stopped.** This was round 8 across all stages, and it stops after 8 rounds in total. Read the QA comment on the PR, fix what it names, then remove \`pipeline:blocked\` and run Talos again."
+says "AC62 the last round for one stage" "qa 2 2" "qa --pr 12" \
+  "**QA sent PR #12 back to the developer (round 3 of 3).** The reason is in the QA comment on the PR. Talos is fixing it now, so you don't need to do anything."
 says "AC63 a spec with no PR" "" pm \
   "**The spec for this issue can't be used yet (try 1 of 3).** Talos is asking for a new one, so you don't need to do anything."
 says "AC63 a threat record waits for a new spec" "" threat \
   "**The spec for this issue can't be used yet (try 1 of 3).** It has no threat model, so Talos waits for the spec to change. Add a \`## Threat model\` section to the spec, then run Talos again."
-says "AC63 at the limit with no PR" "pm 2 2" pm \
-  "**The spec for this issue still can't be used after 3 tries, so Talos has stopped.** It stops after 3 rounds at one stage. Read the newest comments on this issue, fix what they name, then remove \`pipeline:blocked\` and run Talos again."
+says "AC63 the last try with no PR" "pm 2 2" pm \
+  "**The spec for this issue can't be used yet (try 3 of 3).** Talos is asking for a new one, so you don't need to do anything."
 
 # No stage comment to point at: a docs (red CI) or developer round posts none.
 for _s in docs:Docs\ sent\ PR\ #12\ back\ to\ the\ developer developer:PR\ #12\ went\ back\ to\ the\ developer; do
   says "AC61 ${_s%%:*} names no comment" "" "${_s%%:*} --pr 12" \
     "**${_s#*:} (round 1 of 3).** The reason is a problem such as a failed check, a merge conflict or a changed spec. Talos is fixing it now, so you don't need to do anything."
 done
-says "AC62 developer at the limit names no comment" "developer 2 2" "developer --pr 12" \
-  "**PR #12 went back to the developer for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Check the PR's checks and merge state and the issue's spec, fix what is wrong, then remove \`pipeline:blocked\` and run Talos again."
+says "AC62 developer's last round names no comment" "developer 2 2" "developer --pr 12" \
+  "**PR #12 went back to the developer (round 3 of 3).** The reason is a problem such as a failed check, a merge conflict or a changed spec. Talos is fixing it now, so you don't need to do anything."
 
 # AC64 the new comment is read like the old one (the old form is used above).
 _new="$(posted_body '[]' qa --pr 12 | python3 -I -c 'import json, sys; print(json.dumps([{"body": sys.stdin.read()}]))')"
 assert_eq "stage=qa count=1 total=1 key=qa-$_PR_SHA1" "$(read_attempt "$_new")" "AC64 read-attempt reads the new comment"
 assert_exit_code 0 "$(check_attempt_rc "$_new")" "AC64 check-attempt reads the new comment"
+
+# ── #1688: a merge-conflict round is counted on its own ──────────────────────
+# conflict_round <prior marker fields>: sets OUT (stdout and stderr) and RC.
+conflict_round() {
+  : > "$GH_LOG"
+  OUT="$(STUB_PR_HEAD_SHA="$_PR_SHA2" STUB_ISSUE_COMMENTS_JSON="[{\"body\":\"<!-- talos:attempt $1 -->\"}]" \
+    bash "$VCS" record-attempt 42 developer --pr 12 --conflict 2>&1)"; RC=$?
+}
+conflict_round "stage=reviewer count=1 total=8 conflicts=2"
+assert_exit_code 0 "$RC" "AC10 with the total at the cap the third conflict round is allowed"
+assert_contains "$OUT" "total=8" "AC10 a conflict round leaves the total unchanged"
+assert_contains "$(cat "$GH_LOG")" "stage=reviewer count=1 total=8 conflicts=3 key=merge-conflict-$_PR_SHA2" \
+  "AC10 the marker keeps the stage's counts and counts the conflict round"
+conflict_round "stage=reviewer count=1 total=8 conflicts=3"
+assert_exit_code 1 "$RC" "AC10 the fourth conflict round is refused"
+assert_contains "$OUT" "(3) >= max_conflict_rounds (3)" "AC10 the refusal names the conflict cap"
+assert_not_contains "$(cat "$GH_LOG")" "/comments payload=" "AC10 the refused conflict round records nothing"
+
+_between="$(STUB_PR_HEAD_SHA="$_PR_SHA2" posted_body "$(mk_attempt_comment reviewer 1 1)" developer --pr 12 --conflict \
+  | python3 -I -c 'import json, sys; print(json.dumps([{"body": sys.stdin.read()}]))')"
+assert_contains "$(record_attempt_out "$_between" reviewer)" "count=2 total=2" \
+  "AC11 a conflict round between two reviewer rounds does not reset the reviewer count"
 
 finish
