@@ -144,8 +144,71 @@ assert_not_contains "$(stamp)" "docs refused" "AC13 a file that predates the sta
 printf 'edited\n' >> src.txt
 assert_contains "$(stamp)" "docs refused" "AC13 any uncommitted tracked change in the docs checkout: no stamp"
 git checkout -q src.txt; rm -r docs
+# Only what changed since the docs stage started counts, by content.
+baseline() { bash -c '. "$1/scripts/pipeline-paths.sh" && _talos_write_baseline "$2"' _ "$TALOS_ROOT" "$1"; }
+printf 'built\n' >> src.txt; printf 'old\n' > notes.md
+baseline 70
+printf 'c\n' > README.md; git commit -qm 'docs: c' README.md; git push -q origin HEAD
+assert_not_contains "$(stamp)" "docs refused" "AC13 files a test run changed before the stage do not count"
+printf 'more\n' >> notes.md
+assert_contains "$(stamp)" "notes.md" "AC13 an untracked page the stage edited is refused and named"
+printf 'old\n' > notes.md; printf 'again\n' >> src.txt
+assert_contains "$(stamp)" "src.txt" "AC13 a file the stage changed again is refused and named"
+git checkout -q src.txt; rm notes.md
 mkdir -p "$SANDBOX/norepo"; cd "$SANDBOX/norepo" || exit 1
 assert_contains "$(GIT_CEILING_DIRECTORIES="$SANDBOX" stamp)" "docs refused" "AC13 a checkout git cannot read: no stamp"
+
+# ── AC13: an interrupted docs stage's restored edit still counts ─────────────
+co="$SANDBOX/redocs"
+new_checkout "$co" 70
+cd "$co" || exit 1
+printf 'a\n' > README.md; git add README.md; git commit -qm 'docs: a'; git push -q origin HEAD
+printf 'built\n' >> src.txt
+env -u PIPELINE_CONFIG STUB_CLAUDE_HOOK="printf 'docs\n' >> '$co/README.md'; kill -TERM \$\$" TALOS_ISSUE=70 \
+  bash "$AGENT" docs "the task" >/dev/null 2>"$ERR"
+bash "$TALOS_ROOT/scripts/pipeline-worktree.sh" restore 70 docs >/dev/null 2>"$ERR"
+assert_contains "$(stamp)" "README.md" "AC13 restored and not pushed: no stamp" "$(cat "$ERR")"
+git commit -qm 'docs: restored' README.md; git push -q origin HEAD
+assert_eq "M src.txt" "$(dirty | sed 's/^ *//')" "AC13 the file from before the stage is still changed"
+assert_not_contains "$(stamp)" "docs refused" "AC13 and once pushed the stamp is accepted"
+
+# ── AC10: a guarded config change does not come back in a commit either ───────
+wt() { env -u PIPELINE_CONFIG bash "$TALOS_ROOT/scripts/pipeline-worktree.sh" "$@"; }
+for merge in "" merge; do
+  co="$SANDBOX/committed$merge"
+  new_checkout "$co" 72
+  cd "$co" || exit 1
+  start="$(git rev-parse HEAD)"
+  if [ -n "$merge" ]; then
+    git checkout -q main; printf 'base\n' > src.txt; git commit -qam base; git push -q origin main
+    git checkout -q fix/issue-72-x
+  fi
+  printf '{"x": 1}\n' > talos.pipeline.json; printf 'mine\n' > src.txt; git commit -qam 'stage config'
+  [ -z "$merge" ] || git merge -q origin/main >/dev/null 2>&1
+  wt save 72 developer >/dev/null 2>"$ERR"
+  out="$(wt restore 72 developer 2>"$ERR")"
+  kept="$(sed -n 's/.*state=held .* ref=\([^ ]*\).*/\1/p' <<<"$out")"
+  from="$(sed -n 's/.*state=held .* base=\([0-9a-f]*\).*/\1/p' <<<"$out")"
+  assert_eq "$start " "$from $(git diff "$start" HEAD -- talos.pipeline.json)$(dirty | grep talos)" \
+    "AC10 ${merge:-no merge}: neither HEAD nor the checkout carries the change" "$out $(cat "$ERR")"
+  assert_contains "$(git diff "${from:-HEAD}" "${kept:-HEAD}" -- talos.pipeline.json)" '"x": 1' \
+    "AC10 ${merge:-no merge}: the printed base and ref show it"
+done
+
+# ── AC10: a guarded config file reached through a link is held too ───────────
+co="$SANDBOX/linked"
+new_checkout "$co" 73
+cd "$co" || exit 1
+printf '{}\n' > real.json; printf '{}\n' > personal.json
+rm talos.pipeline.json; ln -s real.json talos.pipeline.json
+git add real.json personal.json talos.pipeline.json; git commit -qm links; git push -q origin HEAD
+mkdir -p "$co.home"; ln -s "$co/personal.json" "$co.home/talos.pipeline.json"
+printf '{"a": 1}\n' > real.json; printf '{"b": 1}\n' > personal.json; printf 'work\n' >> src.txt
+TALOS_HOME="$co.home" wt save 73 developer >/dev/null 2>"$ERR"
+out="$(TALOS_HOME="$co.home" wt restore 73 developer 2>"$ERR")"
+assert_contains "$out" "path=real.json " "AC10 the repo config's link target is named" "$(cat "$ERR")"
+assert_contains "$out" "path=personal.json " "AC10 the personal config's target in the checkout is named"
+assert_eq "M src.txt" "$(dirty | sed 's/^ *//')" "AC10 both targets are as before, the rest is back"
 cd "$co" || exit 1
 
 # ── the run fixture ──────────────────────────────────────────────────────────
@@ -231,6 +294,12 @@ docs_run "; git push -q '$ORIGIN' HEAD:$BR; printf 'page\n' > new-page.md"
 assert_contains "$OUT" "stop reason=docs-work-unpushed " "AC13 a page never committed stops the run" "$(cat "$ERR")"
 assert_eq "page" "$(git show "$REF/docs:new-page.md" 2>/dev/null)" "AC13 and the page is under the ref"
 sed -i.bak '/^!\/new-page.md$/d' .git/info/exclude
+# Restored work a later stage finished with a verdict is no longer marked: a
+# stale mark would keep that checkout's later records from taking any new file.
+docs_run "; exit 1"
+STUB_CLAUDE_HOOK="git commit -qam 'docs: restored' && git push -q origin HEAD:$BR" rn --issue 9 --max-iterations 1
+assert_eq "docs: restored" "$(git -C "$ORIGIN" log -1 --format=%s "$BR")" "AC13 the next docs stage gets the work back and pushes it" "$(cat "$ERR")"
+assert_eq "" "$(find "$SANDBOX/.git" -name talos-restored)" "AC13 a stage that ended in a verdict leaves no restored mark"
 
 # ── AC11: a person's edits outlive the merge of their issue ──────────────────
 rm -rf "${SANDBOX:?}/.talos"   # the last docs run's worktree holds the branch

@@ -322,18 +322,39 @@ assert_eq "|fix/issue-9-x" "$(saved "$LANES/lane1")|$(git -C "$LANES/lane1" symb
 (cd "$LANES/lane1" && bash "$RUN" run --stop --now >/dev/null 2>&1)
 assert_file_exists "$(record_of "$LANES/lane1")" "AC11 run --stop --now keeps the record while the group lives"
 
-# The driver's own checkout: the same rule.
+# The driver's own checkout: no run starts while another run or its agent uses
+# it, however often one is started, so the record that says so stays.
 reset_stubs; LEASE_RESET; base_cfg
 printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 git -C "$SANDBOX" update-ref refs/remotes/origin/main "$_base"
 git -C "$SANDBOX" checkout -qf -B fix/issue-9-y refs/remotes/origin/main
 git -C "$SANDBOX" update-ref -d refs/talos/wip/9/developer
 printf 'unfinished\n' > "$SANDBOX/tracked.txt"
-record "$SANDBOX" "$GRP $GRP"
-rn --issue 7
-assert_contains "$(cat "$ERR")" "work left in place issue=9 path=$(cd "$SANDBOX" && pwd) reason=claimed pgid=$GRP" \
-  "AC11 the driver's checkout: the live group is named" "$(cat "$ERR")"
-assert_eq "|unfinished" "$(saved "$SANDBOX")|$(cat "$SANDBOX/tracked.txt")" "AC11 and nothing is moved"
+bash -c 'sleep 60; :' talos.sh run & LIVE=$!
+for _case in "pid=$LIVE|$LIVE $LIVE" "pgid=$GRP|$GRP $GRP"; do
+  IFS='|' read -r _who _rec <<<"$_case"
+  record "$SANDBOX" "$_rec"
+  for _n in second third; do
+    rn --issue 7
+    assert_eq "stop action=wait reason=checkout-in-use" "$OUT" "AC11 $_who: a $_n run does not start" "$(cat "$ERR")"
+  done
+  assert_contains "$(cat "$ERR")" "checkout-in-use path=$(cd "$SANDBOX" && pwd) reason=claimed $_who" "AC11 $_who: it names the holder"
+  assert_eq "|unfinished|fix/issue-9-y|$_rec" \
+    "$(saved "$SANDBOX")|$(cat "$SANDBOX/tracked.txt")|$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)|$(cat "$(record_of "$SANDBOX")")" \
+    "AC11 $_who: the edit, the branch and the first run's record are unchanged"
+done
+assert_eq "0" "$(next_count)" "AC11 no refused run asks next"
+# --wait-retry waits and asks again, a clean checkout too.
+git -C "$SANDBOX" checkout -q tracked.txt
+record "$SANDBOX" "$LIVE $LIVE"
+TALOS_RETRY_SLEEP_SCALE=0.05 bash "$RUN" run --issue 7 --wait-retry --max-iterations 1 > "$SANDBOX/out.u" 2> "$SANDBOX/err.u" & PU=$!
+wait_for 15 grep -q 'wait-retry sleep=60 reason=checkout-in-use' "$SANDBOX/err.u"
+assert_eq "0" "$(next_count)" "AC11 --wait-retry: a clean checkout in use is waited for" "$(cat "$SANDBOX/err.u")"
+kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+wait_for 30 grep -q '^next ' "$STUB_DIR/journal"
+assert_eq "1" "$([ "$(next_count)" -ge 1 ] && echo 1)" "AC11 and the run starts once it is free" "$(cat "$SANDBOX/err.u")"
+(cd "$SANDBOX" && bash "$RUN" run --stop >/dev/null 2>&1)
+reap "$PU" 30
 kill -TERM -- "-$GRP" 2>/dev/null
 git -C "$SANDBOX" checkout -qf -
 
