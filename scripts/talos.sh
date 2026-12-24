@@ -7891,8 +7891,10 @@ _talos_route_document() {
 # Only a parser refusal authorizes PM work. Keep issue text off the action
 # channel: run takes the diagnostic as data from next's stderr.
 _talos_mapping_gate() {
-  local _n="$1" _pr="$2" _doc _check _r=0 _slug _labels _pm
-  case ",${_TALOS_FLOW##*$'\n'enabled=}," in *,qa,*) ;; *) return 0 ;; esac
+  local _n="$1" _pr="$2" _doc _check _r=0 _slug _labels _pm _enabled
+  # The enabled= line only: _talos_active_approvals leaves an active= line after it.
+  _enabled="${_TALOS_FLOW##*$'\n'enabled=}"
+  case ",${_enabled%%$'\n'*}," in *,qa,*) ;; *) return 0 ;; esac
   if [[ "$_TALOS_FLOW" = *$'\nwhen=qa='* ]] && [ -n "$_pr" ]; then
     if [ "${_TALOS_RL_MODE:-}" = next ]; then
       python3 -I -c 'import json,sys
