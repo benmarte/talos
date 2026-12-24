@@ -71,6 +71,16 @@ slots1
 out="$(bash "$GS/pipeline-verify.sh" -- bash "$GS/pipeline-verify.sh" -- echo nested 2>/dev/null)"
 assert_eq "0 nested free" "$? $out $(free)" "AC1 a nested verify does not wait on its own parent, the slot is free after"
 
+# AC1: an unusable directory runs the command, once, without a slot. Bounded: a
+# wrapper that claims again would fail again and start itself without end.
+: > "$SANDBOX/not-a-dir"
+rm -f "$SANDBOX/once"
+TALOS_ADMISSION_DIR="$SANDBOX/not-a-dir/x" perl -e 'setpgrp; my $p = fork // die; if (!$p) { exec @ARGV }
+  $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 20; waitpid $p, 0; exit $? >> 8' \
+  bash "$GS/pipeline-verify.sh" -- bash -c 'echo ran >> "$1"' _ "$SANDBOX/once" >/dev/null 2>"$SANDBOX/once.err"
+assert_eq "0 1 1" "$? $(grep -c ran "$SANDBOX/once" 2>/dev/null) $(grep -c 'admission unavailable' "$SANDBOX/once.err")" \
+  "AC1 with an unusable directory the command runs exactly once"
+
 # ── AC2: freed on exit, failure and kill; waiters in order ───────────────────
 bash "$GS/pipeline-verify.sh" -- bash -c 'exit 3' >/dev/null 2>&1
 assert_eq "3 free" "$? $(free)" "AC2 a failing holder keeps its status and frees the slot"
