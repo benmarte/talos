@@ -1980,6 +1980,34 @@ Several lanes (say `main` and an experiment branch) can share one remote. They n
 | `run.max_lanes` | `4` | Cap on auto lanes `run --lane auto` creates on demand under `run.lanes_dir`; a non-integer or below-1 value behaves as 4 |
 | `run.on_wait` | `exit` | `retry` makes every `run` behave as `run --wait-retry` |
 
+### Throughput trial
+
+The measure is **issues that completed engineering per wall-clock hour**, not merges or busy lanes. `talos.sh next` writes an `engineering_handoff` event the first time it can prove a PR's head needs nothing more than external CI, CI-dependent QA or the merge. The router only nominates a head: every applicable approval is current (QA too, unless it waits on CI: local QA that runs after the PR is marked ready is pending work) and no run holds the issue. Before `next` records it and prints its action, it proves the head, the same way at every stage: the provider says the PR merges cleanly (`pr-mergeable`; only GitHub retries an unknown answer); the checks were read and are green, pending or missing, not red (pending or missing counts only when the read says so with a `pr-checks-required: pending or missing:` line, so a read that failed, `vcs.ci: file` evidence that cannot be read or parsed included, is not mistaken for it); the PR's spec stamp is not older than the spec; and the head is still the collected one (`pr-head`). The checks are read with `pr-checks-required --no-requeue`, so measuring never starts a build. They are read with an empty `merge.required_checks` too: GitLab then judges the head pipeline and Azure the blocking policies, as the merge gate does, and GitHub, which has no stand-in, records as if there were nothing to wait for. Unknown is not proof: a red check, a conflict, an unknown mergeability, a moved head or a failed or rate-limited read records nothing, and a later `next` asks again. A head that a failed verdict, a failed re-check or a queue ejection sent back is not recorded again until it moves or the gate that failed passes it; after a developer run with no such verdict (a conflict, red CI, a new spec) only a new head counts. A PR, a ready flag or a finished stage is not evidence. The merge gate runs later, so a block there that sends nothing back to the developer (forbidden files, for one) does not withdraw the handoff. An issue with several PRs counts at the first one's handoff. `events.enabled: false` turns the record off, and the report then has no handoff to count.
+
+```bash
+python3 -I scripts/talos_throughput.py report \
+  --since 2026-01-01T10:00:00Z --until 2026-01-01T14:00:00Z --as-of 2026-01-02T10:00:00Z \
+  --log "$(git rev-parse --git-common-dir)/talos/events.jsonl"
+```
+
+It prints one JSON object. Every `--log` must exist. Each repository and issue counts once, at its first handoff; requeues, new heads, retries and merges add nothing. A later developer run (a merge conflict or a changed spec included, so conflicts that grow with the lane count show here), a queue ejection, a failed re-check, a QA failure or a review finding takes the issue out of its window's count until a new handoff and counts as one product failure. A QA FAIL that the run then stopped on as `qa-flaky` or `environment` is infrastructure instead: it counts no product failure and leaves first-pass yield alone, and the issue is out of the count only until QA passes or a new handoff is recorded. The CI, QA and merge waits of a repaired issue start at that new handoff. `infrastructure_failures`, `provider_throttling` and `resource_pressure` count the window's `run_end` records, whether or not they name an issue: runs that ended on a provider limit or failure, an environment fault, a verify timeout, a flaky QA run or a mutated config; on a provider limit or failure alone (`rate-limited`, `provider-quota`, `provider-failed`); and on an exhausted resource (`hint=resource:`). CI still pending counts as neither kind of failure. A wait that `--wait-retry` sleeps out records nothing, so with no such record each is `null` (unknown), and a number is a lower bound. `--as-of` follows delivery past the window; `delivered` counts only the merges of issues whose first handoff fell in the window, so it is not all merges per hour. `pending` and `backlog` are what was unfinished at `--until`, an issue handed off, failed and not yet repaired included: `pending` lists the issues a stage worked on in the window, and neither holds an issue the validator rejected. `unknown` lists the window's merges with no handoff evidence (for example work driven without `talos.sh`), and a figure with no evidence is `null`. A batched PR counts as its lead issue only. A log given twice is read once.
+
+The events log holds no CI timestamps or backlog. To report them, append one line per issue to a log you pass with `--log`:
+
+```json
+{"ts":"2026-01-01T11:00:00Z","event":"ci_timing","repo":"owner/name","issue":7,"queued_at":"2026-01-01T10:10:00Z","started_at":"2026-01-01T10:15:00Z","completed_at":"2026-01-01T11:00:00Z"}
+{"ts":"2026-01-01T09:00:00Z","event":"trial_backlog","repo":"owner/name","issue":8,"eligible_since":"2026-01-01T09:00:00Z"}
+```
+
+**Comparing lane counts.** Do it on disposable repositories, with one variable per comparison:
+
+1. Note the current settings. Use an isolated `TALOS_HOME` for the trial and restore everything afterwards.
+2. Match tasks, base commit, profiles, gates and machine. Use one subscription provider, with no paid fallback.
+3. Run one merge queue per repository and base (`merge.queue_lock: remote`). Before any speculative batch, check that a moved head and a failed earlier candidate are both rejected.
+4. Lanes: 4 against 8, queue settings unchanged. Queue: `merge.queue_batch: 1`, `merge.queue_parallel: 1` against `3` and `2`, lane count unchanged.
+5. Alternate the order, repeat each arm, use the same window length, and record the peak number of lanes actually busy.
+6. Keep a change only if engineering throughput is higher by more than the run-to-run spread, with no worse first-pass yield, tokens or backlog. Otherwise leave the defaults.
+
 ### Multi-user claims
 
 Several people can run Talos on one repo, each with their own login. The issue assignee is the lock; no label or file is added.
@@ -2101,6 +2129,10 @@ Visual checks are configured and optional: a missing capability never stops the 
 | 1 | one failed (`pr-checks-required: failed:` on stderr), or the list is empty (never a vacuous pass) |
 
 On `github` and `github-api`, a required check whose newest check run is cancelled or skipped is pending, not failed, while a newer workflow run of the same workflow for the same head sha is queued or in progress. A `needs:` aggregate job such as `test (ubuntu-latest)` has no check run in the newer run until its shards finish, so the older run's cancelled run would otherwise read as red. A cancelled run with no newer live run is still `failed:`. The check run is matched to its workflow run by check suite (or the run id in its details URL); the runs of the sha are read once per judgement (`GET actions/runs?head_sha=<sha>`), and only when a required check is cancelled or skipped. `ref-checks-required` and the merge queue's checks loop, which reads it, answer the same.
+
+On `github` and `github-api`, a read that fails is exit 2 too, never a pass, and prints `pr-checks-required: unread:` on stderr, so a caller can tell it from pending.
+
+`--no-requeue` makes the read change nothing (the throughput handoff proof passes it). On `azure` a stuck policy evaluation is not requeued and no marker is written, so it reads as pending; one already requeued once still reads as `stuck:`. The other providers answer as without the flag. The router, the merge gate and the CI wait do not pass it.
 
 `--wait` takes digits, at most 3600 (else exit 2). On `github` and `github-api` it polls inside the call at 30 s, 60 s, then 120 s steps; other providers answer once.
 
@@ -2844,6 +2876,8 @@ Driver events can be joined by `run_id`. Within a run, match `stage_start`, `sta
 Every `post_stage` payload is also appended as one JSON line to `<git common dir>/talos/events.jsonl`, whether or not `hooks.post_stage` is set. `events.enabled` (default true) turns it off; `events.path` is relative to the git common dir. It is shared by all worktrees and never inside a git tree. A relative path that leaves the common dir is refused. Appends are single writes, so parallel stages never interleave lines; a write failure is a stderr note only.
 
 `talos.sh prompt` also appends a `stage_start` line (role `orchestrator`, field `stage`) per dispatched stage. It runs no hook and no cost view counts it.
+
+`talos.sh next` appends an `engineering_handoff` line (role `orchestrator`, plus `repo`, `issue`, `pr`, `sha`, `stage`, `ts`) when it can prove a PR's head has no engineering work left: the PR merges cleanly, no judged check is red, the spec stamp is current and the head has not moved, each actually read. It is written once per head (two `next` calls at the same moment can both write it; the report counts the issue once) ([Throughput trial](#throughput-trial)). It runs no hook and no cost view counts it.
 
 `talos.sh run` appends one `run_end` line when it ends, from its exit hook: the stop line as printed, parsed. Role `orchestrator`, plus `ts`, `issue` (the stop line's `issue=`, else the run's `--issue` target, else null), `pr`, `repo`, `verdict`, `reason` and `detail` (the same words of the stop line, null when absent), `stage` (the stop line's `role=`) and `line` (the stop line). A run that continues after a merge writes none; only its final image does, and a run with no stop line writes none. It runs no hook and no cost view counts it; `pipeline-events.sh list --event run_end` shows it.
 
