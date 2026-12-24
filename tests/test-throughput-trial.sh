@@ -164,9 +164,9 @@ status, body = 200, None
 if rest.startswith("pulls?"):
     body = [pr, pr2] if second else [pr]
 elif rest == "pulls/109":
-    # Each read takes the next answer; the last one repeats.
+    # Each read takes the next answer; the last one repeats. "gone" fails it.
     seen = world["mergeable"]
-    body = dict(pr, mergeable=seen[0])
+    body = None if seen[0] == "gone" else dict(pr, mergeable=seen[0])
     if len(seen) > 1:
         world["mergeable"] = seen[1:]
         json.dump(world, open(os.environ["GH_WORLD"], "w"))
@@ -295,6 +295,32 @@ world false "$ALL" success
 patch "$PIPELINE_CONFIG" 'd["merge"]["required_checks"] = []'
 next_
 assert_eq_ctx "merge" "$(recorded)" "AC61 GitHub with no required checks records as before" "$(cat "$SANDBOX/err")"
+
+# `vcs.ci: file` behind a hosted review: exit 2 is also an unread check, so only
+# a stated pending answer counts.
+EVIDENCE="$SANDBOX/.git/talos-checks"
+# filed <rows of the head's evidence file, or none>
+filed() {
+  world false "$ALL" success
+  patch "$PIPELINE_CONFIG" 'd["vcs"]["ci"] = "file"'
+  rm -rf "${EVIDENCE:?}"
+  [ -z "$1" ] || { mkdir -p "$EVIDENCE" && printf '%b' "$1" > "$EVIDENCE/$(printf '%040x' 9).tsv"; }
+}
+ROW='ci\tfail\t\t\n'
+for c in "ci||no evidence file is pending" "|$ROW|a failed row is not proof" \
+         "|$ROW$ROW|malformed evidence is not proof"; do
+  IFS='|' read -r want rows label <<< "$c"
+  filed "$rows"
+  next_
+  assert_eq_ctx "$want" "$(recorded)" "AC61 file CI: $label" "$ANSWER | $(cat "$SANDBOX/err")"
+done
+filed ""
+bash "$GS/pipeline-status-file.sh" collect > "$SANDBOX/file.cache" 2>"$SANDBOX/err"
+# The proof reads the PR for mergeability, then for the head its checks are of.
+patch "$GH_WORLD" 'd["mergeable"] = [True, "gone", True]'
+TALOS_COLLECT_CACHE="$SANDBOX/file.cache" next_
+assert_eq_ctx "" "$(recorded)" "AC61 file CI: a failed head read inside the check read is not proof" "$ANSWER | $(cat "$SANDBOX/err")"
+rm -rf "${EVIDENCE:?}"
 
 # GitLab and Azure through `next`, over a collected state of one PR (9).
 HEAD9=1111111111111111111111111111111111111111
