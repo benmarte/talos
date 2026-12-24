@@ -16,7 +16,10 @@ case "$1" in
   view-issue) [ "${3:-}" != --spec ] || [ ! -f "$FX/offline" ] || exit 3; cat "$FX/$2" ;;
   read-comments) cat "$FX/comments" ;;
   current-user) echo tester ;;
-  record-attempt) [ ! -f "$FX/full" ] ;;
+  record-attempt) [ ! -f "$FX/full" ] && { [ ! -f "$FX/max" ] || [ "$(grep -c "^record-attempt $2 $3" "$FX/log")" -le "$(cat "$FX/max")" ]; } ;;
+  pr-is-draft) echo ready; exit 1 ;;
+  conflict-files) cat "$FX/conflicts" 2>/dev/null ;;
+  pr-mergeable) [ ! -f "$FX/conflicts" ] || exit 1 ;;
   comment-issue) cat "$4" > "$FX/comment" ;;
   list-*) echo '[]' ;;
   view-pr) cat "$FX/pr" 2>/dev/null ;;
@@ -135,4 +138,23 @@ rm -f .git/talos-lease.ledger prompts; : > log
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
 assert_contains "$(cat prompts 2>/dev/null)" 'greet.sh:1' 'AC52 the findings reach the fix round after the repair'
 assert_contains "$(cat log)" 'label-pr 12 --remove pipeline:blocked' 'AC53 and the PR resumes'
+# Conditional QA as the only PR stage, on a conflicting PR: the gate answers the
+# same on every turn of the repair loop.
+printf 'exit 3\n' > gs/pipeline-mergebase.sh
+cfg true true '"stages":["developer","pm","qa"],"stage_when":{"qa":["labels:needs-qa"]}'
+issue pipeline:review "$bad"; rm fixed; echo '{}' > comments; echo greet.sh > conflicts; echo 1 > max
+for label in needs-qa other; do
+  state '{"n":12,"issue":9,"stage":"merge","head":"abc","owner":false}'
+  printf '{"state":"open","body":"Closes #9","labels":[{"name":"qa:pass"},{"name":"%s"}],"headRefName":"fix/issue-9-x","comments":[]}' "$label" > pr
+  rm -f .git/talos-lease.ledger prompts; : > log
+  out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
+  if [ "$label" = needs-qa ]; then
+    assert_eq 0 "$(grep -c '^record-attempt 9 developer' log)" 'AC52 a refused correction starts no developer'
+    assert_eq 2 "$(grep -c '^record-attempt 9 pm' log)" 'AC53 the PM is asked again up to the limit'
+    assert_contains "$(cat log)" 'label-issue 9 --add pipeline:blocked' 'AC53 which parks the issue'
+  else
+    assert_eq 0 "$(grep -c '^record-attempt 9 pm' log)" 'AC54 QA not applicable asks for no repair'
+    assert_contains "$(cat prompts 2>/dev/null)" 'conflicts with the base' 'AC54 and the conflict round goes on'
+  fi
+done
 finish
