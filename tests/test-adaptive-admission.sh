@@ -167,9 +167,13 @@ TMO="$(sed -n "/read -r -d '' _TMO_PL <<'PLEOF'/,/^PLEOF\$/p" "$TALOS_ROOT/scrip
 mkdir -p "$SANDBOX/waited"
 TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer sleep 3 >/dev/null 2>&1
 assert_eq "124" "$?" "AC4 a stage with no wait times out as before"
-printf '5 held\n' > "$SANDBOX/waited/00000000000000000001-1"
-TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer sleep 3 >/dev/null 2>&1
+TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer bash -c \
+  'printf "5 held\n" > "$TALOS_ADMISSION_WAIT_DIR/00000000000000000001-1"; sleep 3' >/dev/null 2>&1
 assert_eq "0" "$?" "AC4 a slot wait is added to the stage timeout"
+TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" perl -e "$TMO" 1 developer sleep 3 >/dev/null 2>&1
+assert_eq "124" "$?" "AC4 an earlier attempt's wait is not credited again"
+assert_eq "unset" "$(TALOS_ADMISSION_WAIT_DIR="$SANDBOX/waited" python3 -I "$ADM" run --slots 1 -- bash -c 'echo "${TALOS_ADMISSION_WAIT_DIR-unset}"')" \
+  "AC4 the test command cannot write a wait record"
 
 # ── AC6: teardown never waits ────────────────────────────────────────────────
 printf '{"admission": {"verify_slots": 1}, "verify": {"teardown": ["touch torn.qa-run"]}}' > "$SANDBOX/talos.pipeline.json"
@@ -200,6 +204,9 @@ assert_eq "4 3 3 2 1 1" "$(steps a 4 spike@1000 high@1000 high@1060 high@1120 hi
   "AC7 sustained load lowers the limit one step at a time, never below one; a spike changes nothing"
 assert_eq "3 3 3 3 4" "$(steps b 4 high@1000 low@1100 mid@2000 '?@3000' low@4000)" \
   "AC7 the limit rises only after sustained headroom"
+mkdir -p "$SANDBOX/ad.d/adaptive.json.tmp"
+echo '{"limit": 3, "changed": 0}' > "$SANDBOX/ad.d/adaptive.json"
+assert_eq "3" "$(steps d 4 high@1000 | tail -n 1)" "AC7 a limit that cannot be written stays the last one"
 assert_eq "3 3 3" "$(steps c 4 high@1000 '?@9000' '?@99000')" "AC7 an unreadable load changes nothing"
 
 printf '{"admission": {"verify_slots": 2, "mode": "adaptive"}}' > "$SANDBOX/talos.pipeline.json"
@@ -294,6 +301,14 @@ TALOS_ADMISSION_WAIT_S=60 rn --issue 9 --max-iterations 1
 assert_file_exists "torn.driver" "AC6 the driver's teardown does not queue for a slot" "$(cat "$ERR")"
 release w "$HOLDER"
 
+# AC6: the run's wait for remote CI holds no slot.
+fx 600000 '' "$QA"
+cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"qa": true}, "run": {"lanes_dir": "'"$SANDBOX"'/no-lanes"}, "admission": {"verify_slots": 1}, "ci": {"parallel_with_qa": false}, "merge": {"required_checks": ["ci"]}, "verify": {"qa_mode": "ci", "timeout_ms": 600000}}'
+printf 'env -u TALOS_ADMISSION_HELD TALOS_ADMISSION_WAIT_S=0 python3 -I "%s" run --slots 1 -- true >/dev/null 2>&1; echo $? >> "$d/ci.slot"\n' "$ADM" > "$STUB_DIR/hook.pr-checks-required"
+draft_ready
+rn --issue 9 --max-iterations 1
+assert_eq "0" "$(head -n 1 "$STUB_DIR/ci.slot" 2>/dev/null)" "AC6 no slot is held while the run waits for remote CI" "$(cat "$ERR")"
+
 # AC3, AC5: the driver's own qa-run (a clamped QA) waits for a slot.
 # start <tag>: `run` in the background, returned once it is queued.
 start() {
@@ -358,7 +373,8 @@ printf 'APPROVED: ok\n' > "$STUB_DIR/message.reviewer"
 rn --issue 9 --max-iterations 1
 assert_eq "criteria red-check agent reviewer" \
   "$(journal | grep -oE '^(criteria red-check|agent reviewer)' | tr '\n' ' ' | sed 's/ $//')" \
-  "AC4 the next run does it before the review" "$(cat "$ERR")"assert_file_absent "$owed" "AC4 once done it is no longer owed"
+  "AC4 the next run does it before the review" "$(cat "$ERR")"
+assert_file_absent "$owed" "AC4 once done it is no longer owed"
 printf 'printf "closed\\n" > "$d/pr-state.12"\n' > "$SANDBOX/gone.closed"
 printf 'printf "open\\npipeline:blocked\\n" > "$d/pr-state.12"\n' > "$SANDBOX/gone.blocked"
 for gone in closed blocked; do
@@ -370,6 +386,33 @@ for gone in closed blocked; do
   assert_eq "0" "$(journal | grep -cE '^(criteria revise-spec|vcs comment-issue 9|vcs label-pr 12 --add pipeline:blocked)')" \
     "AC4 after a wait a $gone PR gets no write" "$(cat "$ERR")"
 done
+# An owed check that cannot run lets nothing go on: <fault>|<stop line>.
+while IFS='|' read -r fault want; do
+  for act in 'merge pr=12 issue=9' 'dispatch stage=reviewer pr=12 issue=9'; do
+    merge_fixture "$ALL_APPROVALS" ', "admission": {"verify_slots": 1}'
+    draft_ready
+    printf 'action=%s\n' "$act" > "$STUB_DIR/next.seq"
+    : > "$owed"
+    case "$fault" in
+      head) echo '[ -f "$d/failed" ] || { : > "$d/failed"; exit 1; }' > "$STUB_DIR/hook.pr-head" ;;
+      held) printf 'issue=9 held=%s expires=%s pid=%s\n' "$(date +%s)" "$(($(date +%s) + 600))" "$$" > "$LEASE" ;;
+      ledger) echo 'issue=9 held=1 expires=x pid=1' > "$LEASE" ;;
+    esac
+    rn --issue 9 --max-iterations 1 < /dev/null   # stdin is the case list
+    assert_contains "$OUT" "$want" "AC4 owed check, $fault, ${act%% *}: the run stops" "$(cat "$ERR")"
+    assert_eq "0 kept" "$(journal | grep -cE '^(agent reviewer|vcs merge-pr)') $([ -f "$owed" ] && echo kept || echo gone)" \
+      "AC4 owed check, $fault, ${act%% *}: nothing goes on and it stays owed" "$(cat "$ERR")"
+  done
+done <<'TALOS_owedWc6Hy3Tb8Ne'
+head|stop reason=head-unresolved
+held|stop action=wait reason=lease
+ledger|stop reason=state-unavailable
+TALOS_owedWc6Hy3Tb8Ne
+devfx; mkdir "$owed"
+rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop reason=state-unavailable" "AC4 a check that cannot be recorded as owed stops the run" "$(cat "$ERR")"
+assert_not_contains "$(journal)" "criteria red-check" "AC4 before it starts"
+rmdir "${owed:?}"
 mv "$GS/criteria-real.sh" "$GS/pipeline-criteria.sh"
 
 # AC5: the unfinished work of a developer that got no slot leaves the checkout.
