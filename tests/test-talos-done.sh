@@ -333,7 +333,7 @@ vcs view-issue 42 --spec" "$(jr)" "developer PR_OPENED: board In review, relay, 
 assert_eq "continue" "$(line_of next)" "developer PR_OPENED: continue (the playbook runs the mergeability gate)"
 reset_stubs
 dn developer --issue 42 --verdict BLOCKED --summary-file "$SUM"
-assert_eq "vcs label-issue 42 --add pipeline:blocked
+assert_eq "vcs label-issue 42 --add pipeline:blocked --remove pipeline:spec-unusable
 status 42 Blocked
 notify developer #42 - 42
 hooks post_stage developer developer 42 --verdict BLOCKED --summary-file F
