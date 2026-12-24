@@ -1998,7 +1998,7 @@ Several lanes running heavy test suites at once can overload a machine. `admissi
 
 To turn it off, set `admission.verify_slots` to `0` or remove the `admission` block.
 
-A verification is one `pipeline-verify.sh` run, one `qa-run` or one `red-check` (a nested verify runs under its parent's slot). Test commands started any other way, `merge.queue_precheck` included, are not counted. The rest queue and are served in order. A slot is a kernel file lock under `~/.talos/admission` (`TALOS_ADMISSION_DIR` overrides it), so a holder that exits or is killed frees it.
+A verification is one `pipeline-verify.sh` run, one `qa-run` or one `red-check` (a nested verify runs under its parent's slot). Test commands started any other way, `merge.queue_precheck` included, are not counted. The rest queue and are served in order. A slot is a kernel file lock under `${TALOS_HOME:-~/.talos}/admission` (`TALOS_ADMISSION_DIR` overrides it), so a holder that exits or is killed frees it. If that directory cannot be used, the verification runs without a slot and says so on stderr.
 
 **A place in the queue** belongs to the run and issue, not to one attempt: a retry takes it again, and it ends when its run is gone. While a waiter that gave up is away, its turn is held for two minutes (`TALOS_ADMISSION_HOLD_S`), so one slot can stay idle that long.
 
