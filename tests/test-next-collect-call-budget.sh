@@ -143,8 +143,8 @@ OUT="$(bash "$TALOS" next 2>"$SANDBOX/err")"
 printf '  info  one next over 10 open PRs made %s REST calls\n' "$(wc -l < "$GH_CALLS" | tr -d ' ')"
 assert_eq "action=dispatch stage=qa pr=101 issue=1" "$OUT" "AC1 the unscoped next answers" "$(cat "$SANDBOX/err")"
 # The pass that first records a head's handoff (#1727; PR 105) asks its
-# mergeability afresh, once. A recorded head costs nothing more.
-assert_eq "2" "$(grep -c '^GET repos/acme/widget/pulls/105$' "$GH_CALLS")" "AC1 the recording pass reads PR 105 once more"
+# mergeability and then its head afresh. A recorded head costs nothing more.
+assert_eq "3" "$(grep -c '^GET repos/acme/widget/pulls/105$' "$GH_CALLS")" "AC1 the recording pass reads PR 105 twice more"
 reset_calls
 bash "$TALOS" next >/dev/null 2>&1
 assert_eq "1" "$(dup_max '^GET repos/acme/widget/pulls/[0-9]+$')" "AC1 each pulls/<n> is read at most once in one next over 10 PRs"

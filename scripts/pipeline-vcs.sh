@@ -317,7 +317,12 @@
 #                                             `pr-checks-required: unread:` stderr
 #                                             line that tells it from pending
 #                                             (#1727).
-#              <n> --wait <seconds>           ...poll (30, 60, then 120 s steps) until not 2 or
+#              <n> --no-requeue               ...read only (#1727): azure sends
+#                                             no requeue of a stuck policy
+#                                             evaluation (it reads as pending)
+#                                             and writes no marker; other
+#                                             providers answer as without it
+#              <n> --wait <seconds>          ...poll (30, 60, then 120 s steps) until not 2 or
 #                                             <seconds> (digits, <= 3600, read in
 #                                             base 10: 08 and 09 are valid, 0010
 #                                             is 10; #449) pass;
@@ -12761,6 +12766,8 @@ for r in builds:
       # dir, leaves it plain pending; a failed PATCH exits 1, no marker.
       local n="${1:-}" _required _azpc_json _azpc_norm _azpc_fallback="" _azpc_py
       local _azpc_stuck _azpc_hdr _azpc_proj _azpc_src _azpc_sd _azpc_id _azpc_name _azpc_marker _azpc_org _azpc_fail=""
+      local _azpc_ro=""
+      case " $* " in *" --no-requeue "*) _azpc_ro=1 ;; esac
       _az_require_id pr-checks-required "$n" || exit 1
       _required="$(cfg merge.required_checks)"
       if [ "$DRY_RUN" = "true" ]; then
@@ -12857,6 +12864,7 @@ TALOS_hQ4vNz8cXp1Rw
             _azpc_fail="$_azpc_fail $_azpc_id"
             continue
           fi
+          [ -z "$_azpc_ro" ] || continue   # --no-requeue: stays pending
           _azpc_org="$(_azure_org)" || {
             echo "pipeline-vcs: pr-checks-required: needs the organization (vcs.azure.org_url)" >&2; exit 1; }
           az rest --method patch --resource "$ADO_RESOURCE" \

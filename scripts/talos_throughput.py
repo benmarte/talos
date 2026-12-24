@@ -5,15 +5,14 @@ when a PR's current head needs nothing more than CI, CI-dependent QA or the
 merge. Nothing else (a PR, a ready flag, a stage exit) is proof.
 
     python3 -I talos_throughput.py handoffs STATE --log LOG --repo R
-        [--leased 1,2] [--qa-after-ci] [--list | --skip PR,PR]
+        [--leased 1,2] [--qa-after-ci] [--list | --only PR,PR]
     python3 -I talos_throughput.py report --since TS --until TS [--as-of TS]
         --log LOG [--log LOG2 ...]
 
 `handoffs` prints the new records for a collect state (pipeline-hooks.sh appends
-them), with `--list` only each candidate's `<pr> <issue>`, so the driver can
-prove it and `--skip` the unproven ones; `report` prints one JSON object and
-writes nothing. Beside the events
-log's own records, `report` reads two kinds an operator may supply: `ci_timing`
+them), with `--list` only each candidate's `<pr> <issue> <head>`, so the driver
+can prove it and name the proven ones with `--only`; `report` prints one JSON
+object and writes nothing. Beside the events log's own records, `report` reads two kinds an operator may supply: `ci_timing`
 (queued_at, started_at, completed_at) and `trial_backlog` (eligible_since), both
 with `repo` and `issue`.
 """
@@ -40,7 +39,8 @@ PASSING = {"qa": ("PASS", "RESTAMP_PASS"), "reviewer": ("APPROVED", "RESTAMP_PAS
            "docs": (None, "RESTAMP_PASS")}
 REJECTED = ("ALREADY_FIXED", "DUPLICATE", "NEEDS_MORE_INFO", "SECURITY_THREAT")  # validator: no work to do
 THROTTLE = frozenset(("provider-quota", "rate-limited", "provider-failed"))
-INFRA = THROTTLE | {"environment", "verify-timeout", "qa-flaky", "config-mutated"}  # slow CI is no failure
+QA_NOISE = ("environment", "qa-flaky")  # a QA FAIL the run stopped on: the code was not judged
+INFRA = THROTTLE | {"verify-timeout", "config-mutated", *QA_NOISE}  # slow CI is no failure
 
 
 def stamp(value):
@@ -139,15 +139,26 @@ def load(paths, as_of):
     return issues, loose
 
 
+def noise(records, i):
+    """Whether record `i` is a QA FAIL the run stopped on as flaky or environment:
+    the issue's next record, past the card's `blocked`, is that `run_end`."""
+    if records[i][1].get("event") != "qa":
+        return False
+    after = next((r for _, r in records[i + 1:] if r.get("event") != "blocked"), {})
+    return after.get("event") == "run_end" and after.get("reason") in QA_NOISE
+
+
 def follow(records):
     """One issue's history, folded. `handoff` is its first handoff, `standing`
     the one that began the valid period it is in (None while invalidated). A
     failure counts once: when it takes the standing handoff away, not again for
-    the re-run that repairs it."""
+    the re-run that repairs it. A `noise` QA FAIL is no product failure: it only
+    holds the handoff until QA passes (or a new handoff is recorded)."""
     row = dict(start=None, handoff=None, standing=None, failed=False, merged=None, qa_pass=None,
                developer_starts=0, product=0, ci=None, backlog=None, rejected=False,
                worked=[], starts=0, completions=0, tokens=0, unmetered=False)
-    for at, rec in records:
+    held = None
+    for i, (at, rec) in enumerate(records):
         event = rec.get("event")
         if event == "stage_start":
             row["start"] = row["start"] or at
@@ -170,11 +181,17 @@ def follow(records):
             row["ci"] = tuple(stamp(rec.get(k)) for k in ("queued_at", "started_at", "completed_at"))
         elif event == "trial_backlog":
             row["backlog"] = stamp(rec.get("eligible_since"))
-        elif event == "qa" and rec.get("verdict") == "PASS" and row["handoff"]:
-            row["qa_pass"] = at
-        if row["handoff"] and defect(rec):
-            row["product"] += row["standing"] is not None
-            row["standing"], row["qa_pass"], row["failed"] = None, None, True
+        elif event == "qa" and rec.get("verdict") in PASSING["qa"] and row["handoff"]:
+            row["standing"], held = row["standing"] or held, None
+            row["qa_pass"] = at if rec.get("verdict") == "PASS" else row["qa_pass"]
+        if not row["handoff"] or not defect(rec):
+            continue
+        if noise(records, i):
+            held = row["standing"] or held
+        else:
+            row["product"] += (row["standing"] or held) is not None
+            row["failed"], held = True, None
+        row["standing"], row["qa_pass"] = None, None
     return row
 
 
@@ -265,7 +282,7 @@ def main(argv):
     emit.add_argument("--leased", default="")
     emit.add_argument("--qa-after-ci", action="store_true")
     emit.add_argument("--list", action="store_true")
-    emit.add_argument("--skip", default="")
+    emit.add_argument("--only", help="record these PRs alone (the proven ones)")
     read = verbs.add_parser("report")
     read.add_argument("--log", action="append", required=True)
     read.add_argument("--since", required=True)
@@ -278,8 +295,8 @@ def main(argv):
         except (OSError, ValueError):
             return 1
         for rec in handoffs(state, args.log, args.repo, set(args.leased.split(",")), args.qa_after_ci):
-            if str(rec["pr"]) not in args.skip.split(","):
-                print("%s %s" % (rec["pr"], rec["issue"]) if args.list else json.dumps(rec))
+            if args.only is None or str(rec["pr"]) in args.only.split(","):
+                print("%s %s %s" % (rec["pr"], rec["issue"], rec["sha"]) if args.list else json.dumps(rec))
         return 0
     since, until = stamp(args.since), stamp(args.until)
     as_of = stamp(args.as_of) if args.as_of else until

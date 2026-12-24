@@ -73,11 +73,11 @@
 # Same only-appends, events.enabled / events.path and never-block contract as
 # stage_start.
 #
-# handoffs STATE_FILE [--leased CSV] [--qa-after-ci] [--list | --skip CSV]
+# handoffs STATE_FILE [--leased CSV] [--qa-after-ci] [--list | --only CSV]
 # (#1727) appends one `engineering_handoff` event (role `orchestrator`) per
 # candidate PR of the collect state, once per head (talos_throughput.py says
-# which); `--skip` leaves out the PRs the caller could not prove, and `--list`
-# appends nothing and prints each candidate's `<pr> <issue>`. The evidence the
+# which); `--only` appends the PRs the caller proved alone, and `--list`
+# appends nothing and prints each candidate's `<pr> <issue> <head>`. The evidence the
 # throughput report counts; same only-appends and never-block contract as
 # stage_start.
 #
