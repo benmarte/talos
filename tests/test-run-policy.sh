@@ -95,8 +95,10 @@ for cause in command registry trust project fallback; do
   printf '{"acme/widget":{"root":"%s"}}' "$(pwd -P)" > "$registry"
   printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
   case "$cause" in
-    command) printf 'sed -i.bak s/opaque-command/replaced-command/ "$POLICY_HOME/talos.pipeline.json"\n' ;;
-    fallback) printf 'sed -i.bak s/backup/removed/g "$POLICY_HOME/talos.pipeline.json"\n' ;;
+    command|fallback)
+      edit=s/opaque-command/replaced-command/
+      [ "$cause" != fallback ] || edit=s/backup/removed/g
+      printf 'file="$POLICY_HOME/talos.pipeline.json"; sed %s "$file" > "$file.new" && mv "$file.new" "$file"\n' "$edit" ;;
     registry) printf 'rm "$POLICY_HOME/maps/index.json"\n' ;;
     trust) printf 'chmod 666 "$POLICY_HOME/talos.pipeline.json"\n' ;;
     project) printf 'cp "$PIPELINE_CONFIG" "$d/other"; mv "$d/other" "$PIPELINE_CONFIG"\n' ;;

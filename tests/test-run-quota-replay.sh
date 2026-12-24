@@ -427,12 +427,12 @@ PATH="${PATH#*:}" exec git "$@"
 TALOS_gitQr81pLm5Tx
 chmod +x "$SANDBOX/bin/git"
 hook developer.1 ': > "$d/ls-remote.fail"'
-hook developer.1 'sed -i.bak s/first/second/ "$HOME/.talos/talos.pipeline.json"'
+hook developer.1 'printf "%s" "{\"agents\":{\"model\":\"second\"}}" > "$HOME/.talos/talos.pipeline.json"'
 ( unset PIPELINE_CONFIG; run --issue 9 --max-iterations 1; printf '%s\n' "$OUT" > "$STUB_DIR/out" )
 rm -f "$SANDBOX/bin/git"
 assert_file_exists "$STUB_DIR/ls-remote.fail" "AC24 no second base lookup after the wait"
 assert_eq first "$(cat "$STUB_DIR/replayed-model" 2>/dev/null)" "the quota replay keeps the interrupted stage's model"
-rm -f "$HOME/.talos/talos.pipeline.json" "$HOME/.talos/talos.pipeline.json.bak"
+rm -f "$HOME/.talos/talos.pipeline.json"
 assert_eq "developer developer 1" "$(agents) $(count '^next')" "AC24 the stage is still replayed" "$(cat "$ERR" "$STUB_DIR/out")"
 assert_eq "" "$(find "$SANDBOX/.git/talos" -name 'resume-*')" "AC24 no resume record is left"
 

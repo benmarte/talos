@@ -891,6 +891,26 @@ for CASE in "AC62 a change of text:$SPEC_NEW" "AC61 a marker edit:$SPEC_COVERED"
 done
 nx --issue 9
 check "$QA_AGAIN" "AC61 so next asks QA about the edited spec"
+# With PM design approval, the strict read includes design history. This
+# issue has no design label, so only the spec identity controls the stamp.
+for CASE in stable changed; do
+  qa_asked
+  printf '%s\n' '{"roles":{"qa":true,"pm":true,"designer":true},"design":{"approval":"pm"},"pipeline":{"stage_when":{"designer":["labels:needs-design"]}},"comments":{"enabled":false}}' > "$PIPELINE_CONFIG"
+  if [ "$CASE" = changed ]; then
+    spec_doc '[]' "$SPEC_NEW" > "$STUB_DIR/new-spec"
+    printf '%s\n' 'if [ "${TALOS_DESIGN_REVIEW:-}" = 1 ] && [ "${3:-}" = --spec ]; then mv "$d/new-spec" "$d/view-issue.9"; fi' >> "$STUB_DIR/hook.view-issue"
+  fi
+  dnq
+  if [ "$CASE" = stable ]; then
+    assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$SPEC_NOTE")" \
+      "AC61 matching strict design read stamps the spec QA passed"
+  else
+    assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC61 a later strict design read cannot stamp an unreviewed spec"
+    assert_contains "$OUT" "warn reason=spec-stamp-failed" "AC61 conflicting design read reports the failed stamp"
+    nx --issue 9
+    check "$CHANGED" "AC61 the new requirements still route to the developer"
+  fi
+done
 qa_asked
 dnq RESTAMP_PASS
 assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC61 a QA re-stamp of a delta does not move the spec stamp"

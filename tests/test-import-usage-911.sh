@@ -21,7 +21,6 @@ make_sandbox || exit 1
 
 EV="$TALOS_ROOT/scripts/pipeline-events.sh"
 HOOKS="$TALOS_ROOT/scripts/pipeline-hooks.sh"
-HOOK="$TALOS_ROOT/scripts/talos-usage-hook.sh"
 MAPPY="$TALOS_ROOT/scripts/talos-map.py"
 STATUS="$TALOS_ROOT/scripts/talos-status.sh"
 unset PIPELINE_CONFIG TALOS_ROLE TALOS_RUN_STARTED TALOS_RUN_PID TALOS_USAGE_HOOK GIT_DIR GIT_WORK_TREE
@@ -186,14 +185,18 @@ assert_eq "2 2 2 2" "$RC1 $RC2 $RC3 $RC4" "AC5 an unknown option, a missing valu
 assert_eq "$BEFORE" "$(sum "$LOGA" "$LOGB" "$LOGC")" "AC5 a usage error writes nothing"
 
 # ── AC6: hooks/hooks.json ────────────────────────────────────────────────────
-assert_eq '["SubagentStop", 1, 1, "command", "${CLAUDE_PLUGIN_ROOT}/scripts/talos-usage-hook.sh", true]' \
-  "$(python3 -I -c '
+# Execute the registered command, including shell quoting, from a plugin
+# install path with spaces rather than invoking the script directly.
+export CLAUDE_PLUGIN_ROOT="$FX/Talos plugin"
+ln -s "$TALOS_ROOT" "$CLAUDE_PLUGIN_ROOT" || exit 1
+HOOK="$(python3 -I -c '
 import json, sys
-h = json.load(open(sys.argv[1]))["hooks"]
-ev = h["SubagentStop"]
-hk = ev[0]["hooks"]
-print(json.dumps([list(h)[0], len(ev), len(hk), hk[0]["type"], hk[0]["command"], isinstance(hk[0].get("timeout"), int)]))' "$TALOS_ROOT/hooks/hooks.json" 2>&1)" \
-  "AC6 hooks/hooks.json is valid and registers one SubagentStop command hook with a timeout"
+event, = json.load(open(sys.argv[1]))["hooks"]["SubagentStop"]
+hook, = event["hooks"]
+if hook["type"] != "command" or not isinstance(hook["timeout"], int):
+    sys.exit(1)
+print(hook["command"])' "$TALOS_ROOT/hooks/hooks.json")"
+assert_eq 0 "$?" "AC6 registers one SubagentStop command hook with a timeout"
 
 # ── AC7: the hook ────────────────────────────────────────────────────────────
 S7="$FX/s7"
@@ -202,7 +205,7 @@ gen "$S7" q2 qa "qa" "You are the QA agent for owner/repoA, closes #12." "$FX/el
 gen "$S7" q3 general-purpose "x" "Please look at owner/repoA, closes #12." "$FX/elsewhere"
 hook() {  # <stdin text>: stdout in $OUT, status in $RC, seconds in $SECS
   local t0; t0="$(wall_s)"
-  OUT="$(cd "$FX" && printf '%s' "$1" | bash "$HOOK" 2> "$FX/err")"; RC=$?
+  OUT="$(cd "$FX" && printf '%s' "$1" | bash -c "$HOOK" 2> "$FX/err")"; RC=$?
   SECS="$(since_s "$t0")"
 }
 payload() {  # <agent_type> <agent_id> <path>

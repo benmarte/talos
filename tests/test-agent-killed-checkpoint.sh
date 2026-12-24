@@ -313,11 +313,12 @@ assert_eq "docs" "$(git show "$REF/docs:work.txt" 2>/dev/null | tail -n 1)" "AC1
 docs_run "; git push -q '$ORIGIN' HEAD:$BR"
 assert_not_contains "$OUT" "docs-work-unpushed" "AC13 a pushed commit with a stale tracking ref passes" "$(cat "$ERR")"
 # A new page beside the pushed commit is docs work that is not in the PR head.
+cp .git/info/exclude .git/info/exclude.saved
 printf '!/new-page.md\n' >> .git/info/exclude   # the fixture ignores every new file
 docs_run "; git push -q '$ORIGIN' HEAD:$BR; printf 'page\n' > new-page.md"
 assert_contains "$OUT" "stop reason=docs-work-unpushed " "AC13 a page never committed stops the run" "$(cat "$ERR")"
 assert_eq "page" "$(git show "$REF/docs:new-page.md" 2>/dev/null)" "AC13 and the page is under the ref"
-sed -i.bak '/^!\/new-page.md$/d' .git/info/exclude
+mv .git/info/exclude.saved .git/info/exclude
 # Restored work a later stage finished with a verdict is no longer marked: a
 # stale mark would keep that checkout's later records from taking any new file.
 docs_run "; exit 1"
@@ -331,6 +332,7 @@ fx 'action=dispatch stage=reviewer pr=12 issue=9'
 printf '%040d\n' 12 > "$STUB_DIR/pr-head.12"
 git checkout -q -b "$BR"
 printf 'by hand\n' >> work.txt; printf 'notes\n' > notes.txt
+cp .git/info/exclude .git/info/exclude.saved
 printf '!/notes.txt\n' >> .git/info/exclude
 rn --issue 9 --max-iterations 1
 assert_eq "by hand" "$(git show "$REF/developer:work.txt" 2>/dev/null | tail -n 1)" "AC11 a run that needs only reviews saves the hand edits" "$(cat "$ERR")"
@@ -345,7 +347,7 @@ assert_contains "$(cat "$ERR")" "saved_work=kept why=unrestored ref=$_kept " "AC
 assert_contains "$(cat "$ERR")" "restore=git checkout -b talos-kept-9-" "AC11 and the command that brings the work back"
 assert_eq "by hand notes" "$(git show "$_kept:work.txt" 2>/dev/null | tail -n 1) $(git show "$_kept:notes.txt" 2>/dev/null)" \
   "AC11 the edit and the untracked file are recoverable after the merge"
-sed -i.bak '/^!\/notes.txt$/d' .git/info/exclude
+mv .git/info/exclude.saved .git/info/exclude
 
 # ── AC10: a changed config is never put back by itself ───────────────────────
 fx 'action=dispatch stage=developer issue=9'

@@ -137,9 +137,10 @@ _talos_section_record() {
 # and the red-check re-post write it; `next` compares it with the issue's latest
 # spec. It is routing state: comments.enabled does not gate it.
 
-# _talos_spec_stamp <issue> <pr> [<view-issue --spec answer>]: write PR <pr>'s
-# stamp with the key of issue <issue>'s latest spec, read now unless the answer
-# is given. Non-zero when the spec read, the key or the upsert fails (nothing is
+# _talos_spec_stamp <issue> <pr> [<document> <expected key> [<correction head>]]:
+# a supplied spec must match the reviewed key even if a strict design read
+# returned a newer document. A correction already has its pinned document.
+# Non-zero when the spec read, the key or the upsert fails (nothing is
 # written then, or the upsert said why). The stamp also carries the spec's
 # kind-marker-stripped key and its (test) criterion ids (#1402), so `next` can
 # tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
@@ -147,7 +148,7 @@ _talos_section_record() {
 _talos_spec_stamp() {
   local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design=""
   if _talos_design_enabled; then
-    if [ -z "${4:-}" ]; then
+    if [ -z "${5:-}" ]; then
       TALOS_DESIGN_REVIEW=1 _talos_cap _vcs view-issue "$1" --spec
       [ "$_RC" -eq 0 ] || return 1
       _doc="$_OUT"
@@ -165,6 +166,7 @@ _talos_spec_stamp() {
   _stamp="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-stamp <<< "$_doc" 2>/dev/null)" || return 1
   read -r _key _mk _mt <<< "$_stamp"
   [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
+  [ "$#" -eq 2 ] || [ "$_key" = "${4:-}" ] || return 1
   _body="$(printf '**Built from the current spec of issue #%s.** If the spec changes, Talos updates this PR to match.\n\nspec: key=%s\n' "$1" "$_key")"
   # Each field is read as a whole line; $(...) ate the newline before these.
   [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
@@ -173,8 +175,7 @@ _talos_spec_stamp() {
   # Keep earlier invalidations on a kind-only restamp, too. The generation
   # changes in the SAME write as the new spec, before any label is removed.
   local _fields
-  [ -z "${4:-}" ] || [ "$_key" = "$TALOS_FIX_KEY" ] || return 1
-  _fields="$(_talos_spec_fields "$1" "$2" "$_key" "${4:-}")" || return 1
+  _fields="$(_talos_spec_fields "$1" "$2" "$_key" "${5:-}")" || return 1
   [ -z "$_fields" ] || _body="$_body"$'\n'"$_fields"
   printf '%s\n' "$_body" | _talos_scratch "$_f" || return 1
   # A PR was built from this spec.
@@ -520,7 +521,7 @@ _talos_spec_restamp() {
   rm -f "${_f:?}"
   _talos_spec_state "$1" "$2"
   case "$_SPEC_STATE" in
-    keep) [ "$_SPEC_KEY" != "$_asked" ] || _talos_spec_stamp "$1" "$2" "$_SPEC_DOC" ;;
+    keep) [ "$_SPEC_KEY" != "$_asked" ] || _talos_spec_stamp "$1" "$2" "$_SPEC_DOC" "$_asked" ;;
     unread) _talos_warn spec-stamp-unread "issue=$1 pr=$2" ;;
   esac
 }
@@ -633,7 +634,7 @@ _talos_spec_complete() {
   _doc="$(cat "$TALOS_FIX_SPEC")" && [ -n "$_doc" ] || return 1
   _talos_cap _vcs pr-head "$2"
   [ "$_RC" = 0 ] && [ "$_OUT" = "$TALOS_FIX_HEAD" ] || return 1
-  _talos_spec_stamp "$1" "$2" "$_doc" "$TALOS_FIX_HEAD" || return 1
+  _talos_spec_stamp "$1" "$2" "$_doc" "$TALOS_FIX_KEY" "$TALOS_FIX_HEAD" || return 1
   # An upsert edits this account's stamp, not necessarily the newest trusted
   # stamp. Do not proceed or clear labels unless readers see our generation.
   local _epoch
