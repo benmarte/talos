@@ -275,6 +275,7 @@ QA='action=dispatch stage=qa pr=12 issue=9'
 # fx <verify.timeout_ms> <extra config members> <next answers...>
 fx() {
   reset_stubs; LEASE_RESET; rm -rf "${SANDBOX:?}/.git/talos" "${SANDBOX:?}/.talos" "${TALOS_ADMISSION_DIR:?}"
+  rm -f "${SANDBOX:?}/.git/talos-fix-resume.12"  # independent scenario, same fixture PR
   cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"qa": true}, "run": {"lanes_dir": "'"$SANDBOX"'/no-lanes"}, "admission": {"verify_slots": 1}, "verify": {"timeout_ms": '"$1$2"'}}'
   shift 2; printf '%s\n' "$@" > "$STUB_DIR/next.seq"
   printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
@@ -394,7 +395,7 @@ printf '%s\n' '#!/usr/bin/env bash' 'd="${STUB_DIR:?}"; echo "criteria $*" >> "$
 DEV='action=dispatch stage=developer issue=9'
 owed="$SANDBOX/.git/talos-red-owed.12"
 devfx() {
-  rm -f "${SANDBOX:?}/.git"/talos-red-owed.* "${SANDBOX:?}/.git"/talos-fix-resume.*
+  rm -f "${SANDBOX:?}/.git"/talos-red-owed.*
   fx 600000 '' "$DEV"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:dev"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
   printf 'https://github.com/acme/widget/pull/12\nimplemented\n' > "$STUB_DIR/message.developer"

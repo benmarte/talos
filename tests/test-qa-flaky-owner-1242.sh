@@ -324,6 +324,38 @@ assert_contains "$(prompt)" "(the-reviewer-marker)" "AC10 ... with the reviewer'
 assert_contains "$(prompt)" "The owner answered the design question:" "AC10 ... and the owner's reply lead"
 assert_contains "$(prompt)" "Use the second design." "AC10 ... and the reply"
 
+QA_RED="$(said qa '**QA:** FAIL — CI red on linux-arm64')"
+ASK_RED="Design decision needed: qa blocked PR #12 on red CI.
+
+<!-- talos:needs-owner -->"
+owner_fixture answered
+comments_json "$QA_RED" "$ASK_RED" "Fix the ARM fixture."
+go
+assert_eq_ctx "vcs record-attempt 9 qa --pr 12>label-pr 12 --remove pipeline:blocked>agent developer" "$(rev_order)" \
+  "answered QA failure goes directly to one gated developer round" "$OUT $(cat "$ERR")"
+assert_contains "$(prompt)" "CI red on linux-arm64" "QA report reaches the developer"
+assert_contains "$(prompt)" "Fix the ARM fixture." "owner answer reaches the developer"
+owner_fixture answered
+comments_json "$QA_RED" "$ASK_RED" "Fix the ARM fixture."
+printf 'echo "max_fix_attempts" >&2; exit 1\n' > "$STUB_DIR/hook.record-attempt"
+go
+assert_contains "$OUT" "reason=max-fix-attempts" "owner reply cannot override attempt limits"
+assert_eq 0 "$(devs)" "no developer after a refused attempt"
+for latest in "$(said qa '**QA:** PASS
+**QA:** FAIL — quoted')" "$(said qa 'no verdict')"; do
+  owner_fixture answered
+  comments_json "$QA_RED" "$latest" "$ASK_RED" "Fix the ARM fixture."
+  go
+  assert_contains "$OUT" "pr=12 issue=9 detail=owner-finding-unavailable" "no finding names the affected PR"
+  assert_eq 0 "$(attempts)" "no stale QA attempt"
+done
+
+owner_fixture answered
+printf 1 > "$STUB_DIR/read-comments.12.rc"
+go
+assert_contains "$OUT" "pr=12 issue=9 detail=comments-unreadable" "distinguish provider failure from an absent finding"
+assert_eq 0 "$(attempts)" "unreadable owner evidence cannot spend a round"
+
 # AC11: an unanswered qa question waits for the owner.
 for state in unanswered none; do
   owner_fixture "$state"

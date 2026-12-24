@@ -510,6 +510,10 @@ py_run hello 'FAILED (failures=1)'
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC83 unittest: a FAILED line with no node id names no case"
 py_run hello 'ERROR tests/x.py::test_reads_old_config - OSError: disk full'
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC83 pytest: an ERROR line names no failed case"
+py_run hello "$OLD_PY
+ERROR tests/x.py::test_AC1_greets - teardown failed"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "mixed pytest PASSED, ERROR and older FAILED is not a pass"
+assert_not_contains "$OUT" "older cases that failed" "an unrelated failure cannot explain away an error"
 
 # A covered name as a runner prints it (a Vitest ` > ` path, a Go path) is
 # seldom literal in the source: a result at red says the frozen files hold it.

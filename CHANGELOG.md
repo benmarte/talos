@@ -3,6 +3,12 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(dashboard): optionally show live activity across participating local homes and clones without sharing settings or controls (#1713).
+- fix(config): adding, editing or deleting an unrelated profile no longer stops a stage. Selected, borrowed and fallback profiles stay guarded (#1712).
+- fix(run): an answered QA failure sends the report and reply to one gated developer round. Interrupted fix rounds keep their brief for the same head (#1745, #1714).
+- fix(qa): pytest errors alongside unrelated failed tests cannot pass a frozen run. An empty response cannot complete a re-stamp.
+- fix(queue): time spent acquiring the remote lock counts against the retry window.
+- fix(gate): same-file review rounds can continue when each proves a fix at a new head. Plateaus, new findings and stale evidence still ask for an owner decision (#1714).
 - fix(dashboard): **Choose folder…** opens the local desktop picker. Check the path and click **Add**, or type a path instead (#1746).
 - fix(run): keep a lane while its process group lives, identify skipped claims and recover interrupted automatic lane registration (#1692).
 - fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused (not while any of its processes lives), work no stage came back for is kept under `refs/talos/kept/` when its issue merges, `no-free-lane` says how to free each lane, no run starts in a checkout another run or its agent is using (`checkout-in-use`), and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).

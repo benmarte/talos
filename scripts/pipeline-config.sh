@@ -142,27 +142,14 @@ else
 fi
 
 # ── Shared config loader (#336) ───────────────────────────────────────────────
-# One place that finds the config files and one that parses + merges them,
-# used by --dump, the single-key lookup and --has.
-#
-# Four file/env layers, the higher one wins per leaf key (#441, #1209):
+# Shared by --dump, --has and single-key reads. Higher layers win per leaf:
 #   1. user-level  ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json
-#                  Every key is read except the repo-only ones (the table's
-#                  scope column: keys that describe one repository -- board,
-#                  verify commands, merge file lists, ...). A repo-only key
-#                  found here is dropped and prints ONE stderr line that names
-#                  the key and never its value. Untrusted input: parsed as data
-#                  only (JSON), never sourced or evaluated; missing,
-#                  unreadable, empty, malformed or non-mapping content
-#                  behaves as absent (malformed/empty/non-mapping/unreadable
-#                  prints one stderr warning; the lookup and its exit status
-#                  are unaffected).
-#                  The file must also be trusted (#443): a regular file (or a
-#                  symlink you own to one), owned by the current user, not group-
-#                  or world-writable, since hooks.* and notifications.cmd run
-#                  commands. Otherwise ONE stderr line names it and the fix, and
-#                  the layer is read as absent. The check is the shared one in
-#                  pipeline-secrets.sh (the same stat helper as ~/.talos/.env),
+#                  JSON data only. Ignore malformed or untrusted files;
+#                  drop repo-only keys with a warning that never prints values.
+#                  A global file may supply commands. Require user ownership
+#                  and no group/world writes, including through symlinks.
+#                  The trust check is shared with the .env reader in
+#                  pipeline-secrets.sh,
 #                  run inside the loader's python3 process: no extra spawn.
 #   2. project     $PIPELINE_CONFIG (an explicit pointer; must be a .json file,
 #                  a .yml/.yaml pointer is refused like any other legacy file),
@@ -2233,8 +2220,8 @@ PYREAD
 # can be held at its pre-stage state, and prints `<ok|untrusted|noslug>:<digest>`
 # of what load_layers resolves from it and USER_FILE: trust check, drops, the slug
 # this checkout resolves from the map registry, the projects.<slug> section,
-# every profile. Environment, profile selection and providers.json are left out:
-# they change without a config file being edited. The slug is digested with the
+# the requested profile and any reachable role or fallback connection. Changing
+# health marks does not change that set. The slug is digested with the
 # config, not only used to pick the section (#1320): a registry write that
 # repoints the checkout at another existing entry, even one resolving the same
 # settings, or at a slug with no entry, is a change to what it resolves. The
@@ -2257,6 +2244,38 @@ exec(sys.argv[2])
 import hashlib, json
 user = sys.argv[1]
 merged = load_layers("/dev/stdin", user, env=False)[2]
+# Follow connection names, not the winner of this instant: a borrowed role or
+# a fallback can be needed later in the same dispatch. Include inherited base
+# references too. Adding a profile with the name of a fallback runner changes
+# its meaning, so consider each referenced name in both snapshots.
+agents = merged.get("agents")
+if isinstance(agents, dict):
+    profiles = agents.pop("profiles", {})
+    if profiles:
+        names = list(profiles)
+        _role_profile_validate(agents, profiles, names, "")
+        _profile_max_parallel_validate(profiles, names)
+        pending = [(os.environ.get("TALOS_PROFILE") or "").strip() or agents.get("profile")]
+        used = {}
+        def connections(owner):
+            roles = owner.get("roles")
+            pending.extend(_role_profile_refs(roles).values())
+            for item in [owner] + (list(roles.values()) if isinstance(roles, dict) else []):
+                if isinstance(item, dict) and isinstance(item.get("fallback"), list):
+                    pending.extend(item["fallback"])
+        connections(agents)
+        while pending:
+            name = pending.pop()
+            if not isinstance(name, str):
+                continue
+            name = name.strip()
+            if name in profiles and name not in used:
+                used[name] = profiles[name]
+                connections(used[name])
+        if used:
+            agents["profiles"] = used
+    if not agents:
+        merged.pop("agents")
 slug = _checkout_slug(user)
 # Three states, so the guard can tell a refused file from an unresolved one and
 # from a read that cannot be taken at all (#1348).

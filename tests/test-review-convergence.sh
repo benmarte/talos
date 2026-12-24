@@ -166,6 +166,17 @@ assert_eq 1 "$(grep -c '^Task ' "$SANDBOX/brief")" 'AC33 an owner reply alone ke
 reads_brief
 assert_eq "$(cat "$SANDBOX/reports")" "$(cat "$SANDBOX/brief")" 'AC33 a report after an owner reply passes the batch on whole'
 
+# The brief stays on what is open: a closed finding is named once, never a task (#1714).
+{ cat "$SANDBOX/good"; printf 'Resolved stale-cache fixed %s app.py:4 cleared on save\n' "$B"; } > "$SANDBOX/closed"
+frame reviewer "$SANDBOX/closed" > "$SANDBOX/reports"
+reads_brief
+assert_eq 'Task 1 timer-expiry/cancel/reload-once: reviewer app.py:10-20|Closed by review, not to be reworked or broken again: stale-cache fixed|' \
+  "$(sed '/^Original reports/,$d' "$SANDBOX/brief" | tr '\n' '|')" '#1714 the brief lists the open task, then what the review closed'
+printf '%s\n' '- [Important] app.py:4 — the cache is stale [cause=stale-cache; fix=clear; test=save-twice]' > "$SANDBOX/open"
+frame security "$SANDBOX/open" >> "$SANDBOX/reports"
+reads_brief
+assert_eq '2 0' "$(grep -c '^Task ' "$SANDBOX/brief") $(grep -c '^Closed by review' "$SANDBOX/brief")" '#1714 a finding another role still reports is a task, not closed'
+
 # A disabled role adds no requirement: only the enabled review is asked for.
 use_stubs
 approval() {  # <roles members>: the merge gate's missing roles with only a reviewer approval

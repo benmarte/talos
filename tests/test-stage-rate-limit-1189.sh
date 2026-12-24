@@ -241,6 +241,27 @@ rn
 assert_eq "agent reviewer" "$(agents)" "AC3 fix round: a moved head is reviewed" "$OUT $(cat "$ERR")"
 assert_eq "no" "$([ -e "$REC" ] && echo yes || echo no)" "AC3 fix round: and the round's record is dropped"
 
+fixture reviewer 'CHANGES: 1 finding
+- [Important] README.md:1 -- recoverable-review'
+printf 'exit 9\n' > "$STUB_DIR/hook.developer"
+rn
+assert_contains "$(cat "$REC" 2>/dev/null)" "recoverable-review" "a failed developer leaves the reserved brief intact"
+rm -f "$STUB_DIR/hook.developer"
+: > "$STUB_DIR/journal"
+printf 'pushed the correction\n' > "$STUB_DIR/message.developer"
+pushed "$STUB_DIR/push.developer"
+rn
+assert_eq "agent developer" "$(agents)" "the same head resumes the developer before review"
+assert_contains "$(cat "$STUB_DIR/agent.stdin")" "recoverable-review" "interrupted round resumes the original report"
+assert_eq no "$([ -e "$REC" ] && echo yes || echo no)" "the completed developer retires the checkpoint"
+
+rate_limited_round
+: > "$STUB_DIR/message.developer"
+rn
+assert_contains "$(cat "$ERR")" 'reason=decision-write' 'a zero-byte response cannot complete the developer round'
+assert_contains "$(cat "$REC" 2>/dev/null)" 'finding-marker-1189' 'rejected bookkeeping retains the brief'
+assert_not_contains "$OUT" 'fix-round-unchanged-head' 'rejected bookkeeping is not a completed round'
+
 # ── AC4: the prompts ─────────────────────────────────────────────────────────
 # Inline judging prompts pin the head via the gh stub, not the run's VCS stub.
 export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

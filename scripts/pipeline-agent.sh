@@ -1818,6 +1818,11 @@ EOF
 # either Claude pool. A cached-down primary must not contact its gateway.
 _WINDOW_NOTICE=""
 _attempt_settings() {
+  # #1713: only a driver's published lane, and only the selected connection
+  # name. Never forward gateway URLs, arguments or credentials to the board.
+  if [ -n "${TALOS_FLEET_DIR:-}" ] && [ -n "$_RUN_SAVES" ] && [ -n "${TALOS_RUN_PID:-}" ]; then
+    python3 -I "$SCRIPT_DIR/talos_fleet.py" "$ROLE" "$TALOS_ISSUE_NUMBER" "$_FO_HEALTH" </dev/null 2>/dev/null || :
+  fi
   _MF_ID=""
   if { [ -n "$_E_PROFILE" ] || [ "$1" = "$_FO_PRIMARY" ]; } && _mf_wanted "$ROLE" "$1" "$_FO_MODEL_NOW"; then
     if ! _mf_resolve "$ROLE"; then

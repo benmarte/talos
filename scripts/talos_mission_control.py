@@ -451,7 +451,7 @@ def judge_score(event):
     return score if score is not None and score <= 1 else None
 
 
-def judged(state, events, show, now):
+def judged(state, events, show, now, shared=()):
     """The Judge of one checkout's records: the rules its page reads (#1359)."""
     def seconds(key):
         return (show.get(key) or ("",))[0]
@@ -460,6 +460,8 @@ def judged(state, events, show, now):
     judge = Judge()
     judge.read_records(events, read_snapshot(os.path.join(state, "state.json")), os.path.join(state, "lanes"),
                        parse_stage_timeouts(",".join(timeouts)), now)
+    if shared:
+        judge.include_lanes(shared)
     judge.judge()
     return judge
 
@@ -481,7 +483,7 @@ class Project:
     environment the config is asked in, None for this process's own."""
 
     def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None,
-                 ask=None, page=None, snapshots=None):
+                 ask=None, page=None, snapshots=None, shared=()):
         self.slug, self.root, self.now = slug, root, now
         self.state = state or git_state_dir(root)
         self.show = page.show if page is not None and page.show is not None else show_map(root, config_sh, env, ask)
@@ -491,7 +493,7 @@ class Project:
         self.events = page.log_events if page is not None else read_events(self.log, snapshots)
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
         self.stages, self.when, _ = flow_of(self.show, next_py)
-        self.judge = page if page is not None else judged(self.state, self.events, self.show, now)
+        self.judge = page if page is not None else judged(self.state, self.events, self.show, now, shared)
         self.lanes, self.places = self.judge.lanes, self.judge.places()
         self.observers = observer_results(self.state)
         self.links = links(self) if links else None
@@ -629,6 +631,14 @@ def cell_state(verdict, observer_failed=False):
     return None
 
 
+class LiveProject:
+    """Only the live facts. No root, settings, controls or checkout reads."""
+
+    def __init__(self, slug, lanes):
+        self.slug, self.lanes = slug, lanes
+        self.places = {lane["issue"]: lane["role"] for lane in lanes}
+
+
 class Deck:
     """The Mission Control deck for one scope: the fleet (no `only`) or one
     project's Dashboard (`only` = slug). `env_of(slug)` is the environment a
@@ -636,11 +646,12 @@ class Deck:
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
                  roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None,
-                 live=True, saved=False, page=None, snapshots=None):
+                 live=True, saved=False, page=None, snapshots=None, shared=None):
         self.home, self.now, self.only, self.scope = home, now, only, scope
         self.saved = saved  # the page written to disk: no form, no control that needs the server (#1440)
         self.live = live  # a served page, whose times /live.js counts on (#1415)
         self.entries = entries = registry(home)
+        shared = shared or {}
         if only:
             slugs = [only]
         else:
@@ -663,25 +674,32 @@ class Deck:
             DUE.at = due  # the pool's thread works for this request
             return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
                            state=state if only else None, links=links, titles=titles,
-                           env=env_of(one[0]) if env_of else None, ask=ask, page=page, snapshots=snapshots)
+                           env=env_of(one[0]) if env_of else None, ask=ask, page=page, snapshots=snapshots,
+                           shared=shared.get(one[0]))
         if len(found) < 2:
             self.projects = [read(one) for one in found]
         else:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 self.projects = list(pool.map(read, found))
+        # Only registered projects participate in config, history and controls.
+        self.visitors = []
+        if shared and not only:
+            known = {p.slug for p in self.projects}
+            self.visitors = [LiveProject(slug, lanes) for slug, lanes in shared.items() if slug not in known]
+        self.visible = self.projects + self.visitors if self.visitors else self.projects
         self.all_events = [(p, e) for p in self.projects for e in p.events]
         self.all_events.sort(key=lambda pe: str(pe[1].get("ts") or ""))
         self._totals()
 
     # ── common facts ────────────────────────────────────────────────────────
     def lanes(self):
-        return [(p, rec) for p in self.projects for rec in p.lanes]
+        return [(p, rec) for p in self.visible for rec in p.lanes]
 
     def max_lanes(self):
         return sum(p.max_lanes() for p in self.projects) if self.projects else 0
 
     def running(self):
-        return any(p.running() for p in self.projects)
+        return bool(self.visitors) or any(p.running() for p in self.projects)
 
     def flow(self):
         """The resolved flow: the project's own order, or the fleet's union in
@@ -696,6 +714,8 @@ class Deck:
                     seen.add(stage)
                     if stage not in DEFAULT_FLOW:
                         extra.append(stage)
+        for p in self.visitors:
+            seen.update(p.places.values())
         union = [s for s in DEFAULT_FLOW if s in seen]
         return union + extra
 
@@ -711,7 +731,7 @@ class Deck:
         is one the flow draws, "merge", or "" for an issue no record places."""
         flow = set(self.flow())
         return [(p, issue, stage if stage in flow or stage == "merge" else "")
-                for p in self.projects for issue, stage in sorted(p.places.items())]
+                for p in self.visible for issue, stage in sorted(p.places.items())]
 
     def blocked(self):
         """[(project, issue, since, why)] of the issues that wait on a person,
@@ -1015,9 +1035,9 @@ class Deck:
                  self.spark(tweek)))), cls="mc-kpis")
 
     def issue_chip(self, p, issue, tone):
-        text = p.title(issue) or ("" if self.only else p.slug)
+        text = p.slug if isinstance(p, LiveProject) else p.title(issue) or ("" if self.only else p.slug)
         inner = "<b>#%d</b>" % issue + ("<span>%s</span>" % esc(text) if text else "")
-        url = p.issue_url(issue)
+        url = "" if isinstance(p, LiveProject) else p.issue_url(issue)
         return '<li class="mc-issue-chip c-%s" data-issue="%d" data-repo="%s">%s</li>' % (
             tone, issue, esc(p.slug),
             '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), inner) if url else "<span>%s</span>" % inner)
@@ -1082,7 +1102,8 @@ class Deck:
         oldest = min(started, key=lambda one: one[0]) if started else None
         # As the `talos:attempt` marker counts them: the rounds running at the gate
         # that sent the PR back last, then every round the issue took.
-        total, stage, count, worst = max((p.judge.attempts(n) + (n,) for p, n, _ in self.places()), default=(0, "", 0, 0))
+        total, stage, count, worst = max((p.judge.attempts(n) + (n,) for p in self.projects for n in p.places),
+                                         default=(0, "", 0, 0))
         rounds = self.merged_rounds()
         per_pr = sum(rounds.values()) / float(len(rounds)) if rounds else 0
         locks = sorted({str(p.cfg("merge.queue_lock", "off") or "off") for p in self.projects}) or ["off"]
@@ -1105,16 +1126,22 @@ class Deck:
         lanes = self.lanes()
         for at_card, (p, rec) in enumerate(lanes, 1):
             role, issue = str(rec.get("role") or ""), int(rec["issue"])
-            got = p.resolved(role)
-            flow = list(p.stages) or list(DEFAULT_FLOW)
+            visitor = isinstance(p, LiveProject)
+            here = not visitor and not rec.get("visiting")
+            flow = p.stages if not visitor and p.stages else DEFAULT_FLOW
             at = flow.index(role) if role in flow else 0
             progress = int(round(100.0 * (at + 0.5) / len(flow)))
-            rounds = p.judge.rounds.get(issue, 0)
-            tokens = p.issue_tokens(issue)
-            pills = "".join('<span%s>%s</span>' % (' class="tone"' if one == role else "", esc(one)) for one in (
-                "lane %s" % (rec["n"] if self.only else at_card), p.slug, role or "?",
-                got.get("model") or "session default", got.get("runner") or "") if one)
-            url = p.issue_url(issue)
+            rounds = p.judge.rounds.get(issue, 0) if here else 0
+            tokens = p.issue_tokens(issue) if here else 0
+            details = ["lane %s" % (rec["n"] if self.only else at_card), p.slug, role or "?"]
+            if visitor or rec.get("participating"):
+                details.extend((home_path(rec["worktree"]), "PR #%d" % rec["pr"] if rec.get("pr") else "",
+                                "profile " + rec["profile"] if rec.get("profile") else "", rec.get("runner")))
+            else:
+                got = p.resolved(role)
+                details.extend((got.get("model") or "session default", got.get("runner")))
+            pills = "".join('<span%s>%s</span>' % (' class="tone"' if one == role else "", esc(one)) for one in details if one)
+            url = "" if visitor else p.issue_url(issue)
             number = "#%d" % issue
             started = parse_ts(rec.get("stage_start"))
             cards.append(
@@ -1125,9 +1152,9 @@ class Deck:
                 % (STAGE_TONES.get(role, "cyan"), at_card, issue, progress,
                    ring_svg(64, 26, 5, progress, "%d percent through the stages" % progress, "%d%%" % progress),
                    '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), number) if url else "<b>%s</b>" % number,
-                   esc(p.title(issue) or "in %s" % stage_name(role or "?")),
+                   esc((not visitor and p.title(issue)) or "in %s" % stage_name(role or "?")),
                    '<em class="mc-tag c-amber">fix round %d</em>' % rounds if rounds else "", pills,
-                   self.observer_badge(p.observer_pairs(issue=issue)),
+                   self.observer_badge(p.observer_pairs(issue=issue)) if here else "",
                    "".join('<i%s></i>' % (' class="at"' if i == at else ' class="on"' if i < at else "")
                            for i in range(len(flow))),
                    talos_ui.since(duration((self.now - started).total_seconds()), started, "long", self.live)
@@ -1293,9 +1320,18 @@ class Deck:
                            '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
                            '%s</article>' % (esc(slug), esc(owner), esc(name),
                                              "" if self.saved else "<footer>%s</footer>" % self.forget_menu(slug)))
+        order = list(self.slugs) if self.visitors else self.slugs
+        for p in self.visitors:
+            if p.slug not in cards:
+                order.append(p.slug)
+            owner, _, name = p.slug.rpartition("/")
+            cards[p.slug] = ('<article class="mc-project c-cyan" data-project="%s" data-state="running">'
+                             '<header><div><small>%s</small><h3>%s</h3></div><span class="mc-state"><i></i>Running</span>'
+                             '</header><p class="mc-note">%s · live only</p></article>'
+                             % (esc(p.slug), esc(owner), esc(name), plural(len(p.lanes), "lane")))
         return self.part("projects", self.head("Projects", "newest first · figures are the last 7 days")
                          + '<div class="mc-projects">%s</div>' % (
-                             "".join(cards[slug] for slug in self.slugs if slug in cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
+                             "".join(cards[slug] for slug in order if slug in cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
                          cls="mc-plain")
 
     @staticmethod

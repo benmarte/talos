@@ -810,6 +810,13 @@ def publish(page, body, facts):
     reg_path = os.path.join(maps, "index.json")
     with registry_lock(os.path.join(maps, "index.json.lock")) as locked:
         reg = read_state(reg_path) or {}
+        # A participating run in a second clone must not retarget this home's
+        # dashboard/settings or replace its saved fallback with the other clone.
+        # An explicit map command can still register a checkout as before.
+        if os.environ.get("TALOS_FLEET_DIR") and os.environ.get("TALOS_RUN_PID"):
+            previous = reg.get(slug)
+            if isinstance(previous, dict) and previous.get("root") and previous["root"] != a.root:
+                return
         fname = page_name(reg, slug)
         path = os.path.join(maps, fname)
         write(path, doc("Talos map: " + slug, scrub(body), refresh=True))
@@ -847,6 +854,7 @@ def main(argv):
               "root", "config", "profile", "profiles"):
         ap.add_argument("--" + k, default="")
     ap.add_argument("--missing-titles", action="store_true")
+    ap.add_argument("--publish-lane", action="store_true")
     ap.add_argument("--forget", default=None)
     a = ap.parse_args(argv)
     if a.forget is not None:
@@ -859,6 +867,16 @@ def main(argv):
         return 1
     now = clock()
     page = MapPage(a, slug, title_key, links, provider, now)
+    if a.publish_lane and not (provider == "azure" and "@" in a.azure_org):
+        # The map has already stripped the origin credentials and resolved the
+        # canonical project slug. Do not publish other runs in this common dir.
+        owner = os.environ.get("TALOS_RUN_PID")
+        for lane in page.lanes:
+            if str(lane["pid"]) == owner:
+                with contextlib.suppress(OSError, ImportError):
+                    import talos_fleet
+                    talos_fleet.publish(slug, lane)
+                break
     if a.missing_titles:
         for n in page.missing_titles():
             print(n)
@@ -978,7 +996,7 @@ def doc(title, body, refresh=False, stamp=None):
             '</head><body%s><div class="wrap">%s</div></body></html>\n' % (meta, esc(title), css, script, data, body))
 
 
-def served_page(slug, root, home, env, ask, stamp):
+def served_page(slug, root, home, env, ask, stamp, shared=()):
     """(page, projects): the dashboard of the checkout at root, built from its
     records as they are now (#1415), with what `talos.sh map` would pass for
     them. The config answers come from `ask(argv, root, env)`, the server's kept
@@ -1005,6 +1023,8 @@ def served_page(slug, root, home, env, ask, stamp):
         profile=show.get("agents.profile", ""), profiles=show.get("sources.profiles", ""))
     page = MapPage(a, slug, title_key, links, provider, talos_mission_control.now_utc())
     page.live, page.show = True, shown
+    if shared:
+        page.include_lanes(shared)
     page.judge()
     body, projects = page.render()
     return doc("Talos map: " + slug, scrub(body), stamp=stamp), projects

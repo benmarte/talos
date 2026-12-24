@@ -2264,6 +2264,9 @@ EOF
 # frozen_files.
 _frozen_unfinished() {
   local map red_map src id kind st red_st key keys seg whole found=0
+  # A pytest setup/teardown or collection error is not an older failing
+  # assertion. A separate FAILED node cannot explain away an ERROR.
+  LC_ALL=C grep -Eq '^[[:space:]]*ERROR([[:space:]]|$)' "$1" && return 0
   [ -n "$(_frozen_failed_cases "$1")" ] || return 0
   whole="$(_vitest_whole_files "$1")"
   map="$(cmd_map "$1" --spec "$spec")" || return 0

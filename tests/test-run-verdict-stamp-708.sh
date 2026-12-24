@@ -102,7 +102,9 @@ printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": 
 
 reset() {  # $1 = the PR's collect stage
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
-  rm -f "$DRV/.git/talos-lease.ledger" "$DRV/docs-edit.md"
+  # Each case starts an independent PR. A previous FINDINGS round with an
+  # empty developer reply deliberately leaves a resumable brief behind.
+  rm -f "$DRV/.git/talos-lease.ledger" "$DRV/.git/talos-fix-resume.12" "$DRV/docs-edit.md"
   printf '{"prs":[{"n":12,"issue":9,"head":"%s","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
     "${HEAD_A:0:7}" "$1" > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "b", "state": "open"}' > "$STUB_DIR/view-issue.out"
@@ -206,13 +208,16 @@ docs_restamp() {  # $1 = the final message, $2 = `stamps` when the agent stamps 
   labels docs:done
   printf 'stale role=docs label=docs:done sha=%s\n' "$APPROVED_SHA" > "$STUB_DIR/check-approval-sha.out"
   printf 1 > "$STUB_DIR/check-approval-sha.rc"
-  printf '%s\n' "$1" > "$STUB_DIR/message.docs"
+  printf '%s' "$1" > "$STUB_DIR/message.docs"
   [ "${2:-}" != stamps ] || : > "$STUB_DIR/stamps.docs"
   rn --max-iterations 1
 }
 restamp_prompt() { cat "$STUB_DIR/agent.stdin.docs" 2>/dev/null; }
 NO_WORD="Stamp posted on the head. I'm writing the final report now."
 
+docs_restamp "" stamps
+assert_contains "$OUT $(cat "$ERR")" "dispatch-failed role=docs reason=verdict-unreadable" "a stamp cannot supply a missing summary"
+assert_eq "" "$(done_line docs)" "an empty docs response does not reach done"
 docs_restamp "$NO_WORD" stamps
 assert_contains "$(restamp_prompt)" "docs (talos) — re-stamp" "AC1 the docs agent is dispatched with the re-stamp prompt"
 assert_not_contains "$OUT $(cat "$ERR")" "verdict-unreadable" "AC1 a docs re-stamp with a fresh stamp and no verdict word is not unreadable" "$OUT $(cat "$ERR")"

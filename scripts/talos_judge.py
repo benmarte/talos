@@ -204,12 +204,20 @@ def read_lanes(lanes_dir, now):
         recorded.add(rec["issue"])
         ts = parse_ts(rec.get("ts"))
         if ts and now - ts <= RUN_STALE_AFTER and pid_alive(rec.get("pid")):
+            # These presentation flags come only from the explicit local
+            # overlay, never from an ordinary lane (including on remote pages).
+            rec.pop("participating", None)
+            rec.pop("visiting", None)
             live.append(rec)
+    _number_lanes(live)
+    return live, seen, recorded
+
+
+def _number_lanes(live):
     live.sort(key=lambda r: r["worktree"])
     for i, rec in enumerate(live, 1):
         digits = re.search(r"(\d+)$", os.path.basename(rec["worktree"].rstrip("/")))
-        rec["n"] = int(digits.group(1)) if digits else i
-    return live, seen, recorded
+        rec["n"] = int(digits.group(1)) if digits and len(digits.group(1)) <= 9 else i
 
 
 def open_starts(evs):
@@ -368,8 +376,31 @@ class Judge:
         self.col_ts = parse_ts(snap.get("collect_ts")) if self.col else None
         self.lanes, self.lanes_seen, self.lane_issues = read_lanes(lanes_dir, now)
         self.live_issues = {ln["issue"] for ln in self.lanes}
+        self.participating = {}
         self._activity = {}
         self._attempts = {}
+
+    def include_lanes(self, shared):
+        """Local dashboards only, before judge(). A linked worktree already
+        read through the common dir is the same lane, not another dispatch."""
+        local = {rec["worktree"]: rec for rec in self.lanes}
+        extra = {}
+        for rec in shared:
+            here = local.get(rec["worktree"])
+            if here is not None:
+                if all(here.get(k) == rec[k] for k in ("pid", "ts", "issue", "role")):
+                    here.update((k, rec[k]) for k in ("profile", "runner", "pr") if k in rec)
+                    here["participating"] = True
+                    self.participating[rec["issue"]] = rec
+                continue
+            extra[rec["worktree"]] = dict(rec, visiting=True, participating=True)
+            self.participating[rec["issue"]] = rec
+        if extra:
+            self.lanes.extend(extra.values())
+            _number_lanes(self.lanes)
+            self.lanes_seen = True
+            self.live_issues.update(r["issue"] for r in extra.values())
+            self.lane_issues.update(self.live_issues)
 
     def read_merges(self):
         """by_issue, merged, elsewhere, orphans and pr_of. Merges the provider reported
@@ -411,6 +442,9 @@ class Judge:
                 pr_of[p["issue"]] = p["n"]
         for n, row in elsewhere.items():
             pr_of.setdefault(n, row["pr"])
+        for issue, lane in self.participating.items():
+            if lane.get("pr"):
+                pr_of[issue] = lane["pr"]
 
     def read_queue(self):
         """The collect's queued, in-flight and blocked issues, and those with an open PR."""
@@ -437,6 +471,10 @@ class Judge:
         in flight. A block stops the latter but does not hide a stalled fix
         round. A lane vouches for its own pid."""
         starts = open_starts(evs)
+        lane = self.participating.get(n)
+        if lane:
+            starts[lane["role"]] = (len(evs), lane["stage_start"])
+            return _Activity(starts, None, True)
         if not starts:
             return _Activity(starts, None, False)
         i = next(i for i in range(len(evs) - 1, -1, -1) if evs[i].get("event") == "stage_start")
@@ -486,6 +524,7 @@ class Judge:
                 running.add(n)
             if any(not col or (col_ts and (parse_ts(e.get("ts")) or col_ts) >= col_ts) for e in evs):
                 moved.add(n)
+        running.update(n for n in self.participating if n not in merged)
         going = self.run_is_going()
         blocked = self.blocked = {n for n, (_, _, hard, _) in self.blocks.items() if n not in running and n not in merged
                                   and (hard or not (n in self.live_issues if self.lanes_seen else going))}

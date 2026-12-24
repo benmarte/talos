@@ -24,6 +24,8 @@ STUBS_DIR="$TALOS_ROOT/tests/stubs"
 # config (#340). pipeline-config.sh only tests `[ -f "$dir/talos.pipeline.*" ]`,
 # so a non-directory parent reads as "no user-level file" on macOS and Linux.
 export TALOS_HOME="/dev/null/talos-test-no-user-config"
+# Tests never join a developer's live lane directory (#1713).
+unset TALOS_FLEET_DIR
 
 # Hermetic legacy secrets file (#476). pipeline-secrets.sh falls back to
 # $HOME/.hermes/.env, and a test must never read the real one. An empty

@@ -96,6 +96,7 @@ import talos_ui_answers
 import talos_ui_live
 import talos_ui_record
 import talos_ui_remote
+import talos_fleet
 
 MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
@@ -1722,7 +1723,7 @@ def environments(scope, entries):
     return env_of
 
 
-def live_stamp(scope, page):
+def live_stamp(scope, page, remote=False, shared=None):
     """The answer to "has anything changed?" for the served page at `page`
     (#1415): local files only, no process. None for a page that never updates."""
     entries = talos_settings_projects.registry(global_config_path())[0]
@@ -1734,12 +1735,21 @@ def live_stamp(scope, page):
         if not slugs:
             return None
     env_of = environments(scope, entries)
+    # The same snapshot drives the page and its change token. Remote sockets
+    # do not even poll the private directory (including on /changed).
+    session = sorted(scope.links.items())
+    if not remote and os.environ.get("TALOS_FLEET_DIR"):
+        active = talos_fleet.active(talos_mission_control.now_utc(), None if page == "/" else slugs[0])
+        if shared is not None:
+            shared.update(active)
+        if active:
+            session.append(active)
     return talos_ui_live.stamp(os.path.dirname(global_config_path()), entries,
                                ((slug, str(entries[slug].get("root") or ""), env_of(slug)) for slug in slugs),
-                               EVENTS_LOGS, HERE, sorted(scope.links.items()))
+                               EVENTS_LOGS, HERE, session)
 
 
-def dashboard_page(scope, name):
+def dashboard_page(scope, name, remote=False):
     """The dashboard /map/<name> shows, built now (#1415), or None when its
     checkout is not here: the saved page is what there is to show then."""
     entries = talos_settings_projects.registry(global_config_path())[0]
@@ -1748,11 +1758,12 @@ def dashboard_page(scope, name):
     if not root or not os.path.isdir(root):
         return None
     # Taken before the records are read: a change during the draw is asked for again.
-    stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name))
+    shared = {}
+    stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name), remote, shared)
     env = environments(scope, entries)(slug)
     env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"  # as `talos.sh map` draws it (#907)
     text, projects = talos_settings_save.load_map().served_page(
-        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp)
+        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp, shared.get(slug))
     EVENTS_LOGS.update((one.root, one.log) for one in projects)
     return text
 
@@ -1763,7 +1774,8 @@ def fleet_page(scope, remote=False):
     carry the registry's own facts for a project this machine cannot read.
     On the remote socket (#1583) it is the deck as the saved page holds it, with
     no Add a project, config files or Turn off control."""
-    stamp = live_stamp(scope, "/")  # before anything is read (#1415)
+    shared = {}
+    stamp = live_stamp(scope, "/", remote, shared)  # before anything is read (#1415)
     config = Config(scope.table, None)
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
     config.problems.append(problem)
@@ -1773,7 +1785,7 @@ def fleet_page(scope, remote=False):
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
-        env_of=env_of, ask=ANSWERS.ask)
+        env_of=env_of, ask=ANSWERS.ask, shared=shared)
     EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
     legacy = '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>'
     body = deck.saved_fleet_parts() + legacy if remote else deck.fleet_parts(legacy + deck.turn_off_html())
@@ -1993,7 +2005,7 @@ class Handler(BaseHTTPRequestHandler):
         if not full.startswith(os.path.realpath(maps_dir()) + os.sep) or not os.path.isfile(full):
             return self.reply(404, "not found\n")
         try:
-            text = dashboard_page(self.server.scope, name)
+            text = dashboard_page(self.server.scope, name, remote=bool(self.server.gate))
         except Exception as error:  # the type only: a message may echo a value
             attempt(sys.stderr.write, "settings: the dashboard could not be drawn (%s): the saved page is served\n"
                     % type(error).__name__)
@@ -2073,7 +2085,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def changed(self, query):
         """GET /changed (#1415): files only, so it may be asked every 2 s."""
-        found = live_stamp(self.server.scope, query.get("page", [""])[0])
+        found = live_stamp(self.server.scope, query.get("page", [""])[0], remote=bool(self.server.gate))
         if found is None:
             return self.reply(404, "not found\n")
         return self.reply(200, json.dumps({"stamp": found}), "application/json")

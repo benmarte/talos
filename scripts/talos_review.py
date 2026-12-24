@@ -1,5 +1,5 @@
 """Head-bound evidence and conservative grouping of independent reviews."""
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -95,6 +95,69 @@ def outstanding(reviews, trusted):
     return pending
 
 
+def progress(reviews, current, rounds):
+    """(policy key, causes the newest round closed) when one role's rounds
+    converge on the PR's `current` head, else None. `reviews` is every findings
+    comment of the role since the owner last decided, oldest first, as
+    (head, body), from trusted authors only: the caller checks that, and that
+    the key is still the live one.
+
+    Counting proves nothing: a finding is its three slugs and the files it cites.
+    Of the newest `rounds` rounds, each one after the first (always the newest)
+    must close at least one with a `Resolved <cause> fixed <head that raised it>`
+    line, at a head not reviewed before, and restate every other open one
+    unchanged, with none added. A finding that is
+    only missing stays open. Anything unreadable, untagged or under another
+    policy, in any round, proves nothing."""
+    batches, policies = [], set()
+    for head, body in reviews:
+        lines = body.splitlines()
+        policies.add(tuple(line for line in lines if line.startswith('Policy ')))
+        if batches and batches[-1][0] == head:
+            batches[-1][1].extend(lines)  # a second look at one head
+        else:
+            batches.append((head, lines))
+    heads = [head for head, _ in batches]
+    policy = policies.pop() if len(policies) == 1 else ()
+    if (len(policy) != 1 or not re.fullmatch('Policy [a-f0-9]{64}', policy[0]) or not all(heads)
+            or len(set(heads)) != len(heads) or heads[-1] != current):
+        return None
+    opened, sites, steps = {}, {}, []
+    for head, lines in batches:
+        found, unread = findings(lines)
+        if unread or not found or any(tags is None for _, _, tags in found):
+            return None
+        locations = defaultdict(set)
+        for site, _, tags in found:
+            locations[tags].add(site)
+        now = {tags: Counter(site.rsplit(':', 1)[0] for site in group)
+               for tags, group in locations.items()}
+        answers = defaultdict(set)
+        for line in lines:
+            if match := RESOLUTION.fullmatch(line):
+                if answers[match[1]]:
+                    return None  # ambiguous, even when two lines cite the same head
+                answers[match[1]].add((match[2], match[3]))
+        closed = {}
+        for cause, said in answers.items():
+            tasks = [tags for tags in sites if tags[0] == cause]
+            if len(said) != 1 or len(tasks) != 1 or any(tags[0] == cause for tags in now):
+                continue
+            (decision, source), = said
+            # The commit that raised a finding cannot hold its fix.
+            if source == opened[tasks[0]] and (decision == 'rejected' or source != head):
+                del opened[tasks[0]], sites[tasks[0]]
+                closed[cause] = decision
+        # A withdrawn finding is closed, but alone it is no progress on the code.
+        steps.append(sorted(closed) if 'fixed' in closed.values() and sites == now else [])
+        for tags, files in now.items():
+            opened.setdefault(tags, head)
+            sites[tags] = sites.get(tags, Counter()) | files
+    if not all(steps[-max(rounds - 1, 1):]):
+        return None
+    return policy[0].split()[1], steps[-1]
+
+
 def blocking(lines):
     """A stage's final message, or a driver body, that did not pass."""
     for line in lines:
@@ -106,7 +169,7 @@ def blocking(lines):
 def brief(data):
     # Only parse outer driver-created frames. Never interpret a role label or
     # delimiter inside a report, or the owner's answer following the batch.
-    tasks = {}
+    tasks, closed = {}, defaultdict(set)
     pos = 0
     while match := BLOCK.match(data, pos):
         role, token = match.groups()
@@ -114,12 +177,16 @@ def brief(data):
         stop = data.find(end, match.end())
         if stop < 0:
             return data
-        found, unread = findings(data[match.end():stop].splitlines())
+        lines = data[match.end():stop].splitlines()
+        found, unread = findings(lines)
         # One unreadable report and the batch goes on whole: an index would hide it.
         if unread or not found:
             return data
         for site, _, key in found:
             tasks.setdefault(key or len(tasks), []).append(f'{role} {site}')
+        for line in lines:
+            if resolved := RESOLUTION.fullmatch(line):
+                closed[resolved[1]].add(resolved[2])
         pos = stop + len(end)
         while data[pos:pos+1] == '\n':
             pos += 1
@@ -131,6 +198,11 @@ def brief(data):
     for n, (key, sites) in enumerate(tasks.items(), 1):
         title = '/'.join(key) if isinstance(key, tuple) else 'independent'
         index.append(f'Task {n} {title}: ' + ', '.join(sites))
+    # What a review closed is no task, unless a report still names it.
+    done = sorted(f'{cause} {answers.pop()}' for cause, answers in closed.items()
+                  if len(answers) == 1 and not any(isinstance(key, tuple) and key[0] == cause for key in tasks))
+    if done:
+        index.append('Closed by review, not to be reworked or broken again: ' + ', '.join(done))
     return '\n'.join(index) + '\nOriginal reports (all repros and expectations apply):\n' + data
 
 

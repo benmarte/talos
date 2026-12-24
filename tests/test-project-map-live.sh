@@ -209,7 +209,7 @@ git -C "$SANDBOX" worktree add -q "$SANDBOX/wt/lane-2" -b lane-two 2>/dev/null
 rm -rf "${STATE:?}/lanes"
 rm -f "$STATE/state.json" "$SANDBOX/go" "$SANDBOX"/agent.started.* "$MAP"
 : > "$STATE/events.jsonl"
-export WAIT_FOR_GO=1
+export WAIT_FOR_GO=1 TALOS_FLEET_DIR="$SANDBOX/live-lanes"
 for L in 1 2; do
   n=$((8 + L))
   ( cd "$SANDBOX/wt/lane-$L" && CLAUDE_CONFIG_DIR="$SANDBOX/cc$L" TALOS_LEASE_TTL_S=1 TALOS_NOW=1000 \
@@ -223,6 +223,13 @@ assert_eq "2" "$(ls "$STATE/lanes" 2>/dev/null | wc -l | tr -d ' ')" "AC4 two ru
 LR="$(cat "$STATE"/lanes/*.json 2>/dev/null)"
 assert_contains "$LR" '"issue": 9' "AC4 the first run's record names its issue"
 assert_contains "$LR" '"issue": 10' "AC4 the second run's record names its issue"
+shared="$(python3 -I -B -c '
+import datetime, sys
+sys.path.insert(0, sys.argv[1])
+import talos_fleet
+lanes = talos_fleet.active(datetime.datetime.now(datetime.timezone.utc))
+print(sorted(lane["issue"] for lane in lanes.get("acme/widget", [])))' "$TALOS_ROOT/scripts")"
+assert_eq '[9, 10]' "$shared" '#1713 dispatch publishes both participating worktrees once'
 assert_contains "$(cat "$STATE/state.json" 2>/dev/null)" '"run": {"active": true' "AC4 state.json's shared run entry is still written"
 PAGE="$(render)"
 assert_contains "$PAGE" 'lane 1 · <a href="https://github.com/acme/widget/issues/9" target="_blank" rel="noopener noreferrer">#9</a>' "AC5 the page lists lane 1 with its issue"
@@ -232,6 +239,8 @@ assert_contains "$PAGE" 'Run going · 2 lanes' "AC6 the pill counts the two runn
 : > "$SANDBOX/go"
 wait
 assert_eq "0" "$(ls "$STATE/lanes" 2>/dev/null | wc -l | tr -d ' ')" "AC4 both runs removed their records at the end"
+assert_eq "" "$(ls -A "$TALOS_FLEET_DIR" 2>/dev/null)" '#1713 both runs remove their shared records at the end'
+unset TALOS_FLEET_DIR
 
 # AC8: map.enabled false turns the stage-start redraw and the lane record off; a
 # render makes no provider or network call (the same rules tests/test-project-map.sh pins).

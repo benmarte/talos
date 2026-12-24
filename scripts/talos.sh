@@ -74,7 +74,9 @@
 #            verdict=ask-owner   reason=design-decision stage=<stage> [rounds=<k> area=<files>]
 #                                reviewer|security|adversarial with --pr: the stage's
 #                                newest limits.same_area_rounds findings comments cite
-#                                one file (the question is parked with mark-needs-owner),
+#                                one file (the question is parked with mark-needs-owner)
+#                                and do not prove progress (#1714; a round that does is
+#                                verdict=redispatch with area=<files> resolved=<causes>),
 #                                or that question has no reply yet. An unreadable thread
 #                                is `warn reason=area-check-failed` and the round runs
 #            qa with --pr never asks; with TALOS_GATE_OWNER_PR=<M> (set by the
@@ -2239,9 +2241,11 @@ _talos_roles_record() {
 # Only the findings comments after the newest owner question count.
 # argv: the rounds (0: never `ask`, #1242), the stage's header, 1 or 0 for "only trusted authors count",
 # the trusted logins one per line, the scripts dir (talos_review.EVIDENCE: the
-# lines that cite files but name no finding, #1722). Prints `open` (the newest question has no
-# reply), `ask <file>[,<file>...]` (the newest <rounds> findings comments share
-# those files; one `- round <i>: <summary line>` line per round follows),
+# lines that cite files but name no finding, #1722), the PR head (optional). Prints `open` (the
+# newest question has no reply), `ask <file>[,<file>...]` (the newest <rounds> findings comments
+# share those files; one `- round <i>: <summary line>` line per round follows;
+# ` <policy key> <cause>[,<cause>...]` ends the first line when trusted comments
+# prove progress up to that head, talos_review.progress, #1714),
 # `answered` (a question with its reply, nothing to ask) or an empty line.
 _TALOS_AREA_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
@@ -2255,7 +2259,7 @@ END = ("**Non-blocking notes", "**Outside this PR", "**Human-attention", "**Huma
 # attribution line, blank lines around both.
 sys.path.insert(0, sys.argv[5])
 sys.dont_write_bytecode = True
-from talos_review import EVIDENCE
+from talos_review import EVIDENCE, progress
 def files(body):
     out = set()
     for line in body.split("\n"):
@@ -2281,48 +2285,91 @@ def summary(body):
 def head(b):
     m = REVIEWED.search(b)
     return m.group(1) if m else None
-bodies = []
+bodies, reviews = [], []
 for b in cs:
     if first_line(b) == header and "<!-- talos:" not in REVIEWED.sub("", b):
+        signed = REVIEWED.fullmatch(last_line(b)) and len(REVIEWED.findall(b)) == 1
+        reviews.append((head(b) if signed else None, b))
         if bodies and head(b) and head(b) == head(bodies[-1]):
             bodies.pop()
         bodies.append(b)
 found = [files(b) for b in bodies]
 common = sorted(set.intersection(*found[-rounds:])) if rounds and len(found) >= rounds else []
 if common:
-    print("ask " + ",".join(common))
+    proof = progress(reviews, sys.argv[6], rounds) if enforce and len(sys.argv) > 6 else None
+    print("ask " + ",".join(common) + (" %s %s" % (proof[0], ",".join(proof[1])) if proof else ""))
     for i, b in enumerate(bodies[-rounds:], 1):
         print("- round %d: %s" % (i, summary(b)))
 else:
     print("answered" if asked >= 0 else "")
 '
 
-# _talos_same_area <stage> <pr>: the check above, between the budget guard and
+# _talos_area <stage>: the check above for one role, over the read-comments
+# object in _cs, on the head the review check read.
+_talos_area() {
+  local _h
+  _h="$(cfg comments.header)"
+  python3 -I -c "$_TALOS_AREA_PY" "$(cfg limits.same_area_rounds)" "${_h//\{role\}/$1}" \
+    "$_TRUST_ON" "$_TRUST_SET" "$SCRIPT_DIR" "$_GATE_HEAD" <<< "$_cs" 2>/dev/null
+}
+
+# _talos_converging <stage> <pr> <issue> <policy key> (#1714): 0 when the
+# progress the comments prove may use the attempts left instead of a question.
+# It grants no attempt: record-attempt still judges the round. The evidence must
+# be of the live spec, config, role profile and guide (the key every review is
+# bound to), no pipeline:needs-owner may stand on the PR or the issue, and every
+# other review role that blocks this head in one area must prove the same: this
+# round is theirs too. Whatever cannot be read is no proof.
+_talos_converging() {
+  local _r _p _l _base
+  [ -n "$4" ] && ! _talos_has "$_GATE_LABELS" pipeline:needs-owner || return 1
+  _talos_cap _vcs view-issue "$3"
+  [ "$_RC" -eq 0 ] && _l="$(_talos_labels "$_OUT" 2>/dev/null)" || return 1
+  ! _talos_has "$_l" pipeline:needs-owner || return 1
+  _base="$(_talos_base_branch)"
+  for _r in "$1" $_GATE_FINDERS; do
+    _p="$4"
+    if [ "$_r" != "$1" ]; then
+      _l="$(_talos_area "$_r")" || return 1
+      case "$_l" in "ask "*) ;; *) continue ;; esac
+      read -r _ _ _p _ <<< "$_l"
+    fi
+    # Not the context of a stage this run dispatched: that one is another role's.
+    [ -n "$_p" ] && [ "$_p" = "$(TALOS_RESULT_CONTEXT="" _talos_review_key "$_r" "$2" "$3" "$_base")" ] || return 1
+  done
+}
+
+# _talos_same_area <stage> <pr> <issue>: the check above, between the budget guard and
 # record-attempt. It fails open like the budget check: with comments off, no
 # header or an unreadable thread the round runs as before. `ask-owner` records
 # no attempt and clears no label; a new question is parked with
 # mark-needs-owner. Sets _AREA_ANSWERED=1 when the newest owner question has
 # its reply, so the unblock clears pipeline:needs-owner too.
 _talos_same_area() {
-  local _stage="$1" _pr="$2" _k _h _a _rounds=""
-  _h="$(cfg comments.header)"
-  { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$_h" ]; } || return 0
+  local _stage="$1" _pr="$2" _k _a _cs _key _closed _rounds=""
+  { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; } || return 0
   _k="$(cfg limits.same_area_rounds)"
   _talos_trust
   _talos_cap _vcs read-comments "$_pr"
-  [ "$_RC" -eq 0 ] \
-    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" "$SCRIPT_DIR" <<< "$_OUT" 2>/dev/null)" \
+  _cs="$_OUT"
+  [ "$_RC" -eq 0 ] && _a="$(_talos_area "$_stage")" \
     || { _talos_emit warn "reason=area-check-failed"; return 0; }
   case "$_a" in
     answered) _AREA_ANSWERED=1; return 0 ;;
-    open | "ask "*) ;;
+    open) ;;
+    "ask "*)
+      case "$_a" in *$'\n'*) _rounds="${_a#*$'\n'}" ;; esac
+      read -r _ _a _key _closed <<< "$_a"
+      if _talos_converging "$_stage" "$_pr" "$3" "$_key"; then
+        _talos_emit area "$_a"
+        _talos_emit resolved "$_closed"
+        return 0
+      fi ;;
     *) return 0 ;;
   esac
   _talos_emit reason design-decision
   _talos_emit stage "$_stage"
   if [ "$_a" != open ]; then
-    case "$_a" in *$'\n'*) _rounds="${_a#*$'\n'}"; _a="${_a%%$'\n'*}" ;; esac
-    _a="${_a#ask }"
     _talos_emit rounds "$_k"
     _talos_emit area "$_a"
     { printf '%s\n\n%s%s\n' \
@@ -2366,9 +2413,12 @@ _talos_owner_answered() {
 # the first in review order, with no attempt recorded and no label touched.
 # A read that fails is `warn reason=review-check-failed` and the round runs; so
 # do comments off or no header (no review posts a marker then), as the
-# same-area check does.
+# same-area check does. What it read is kept for that check (#1714): _GATE_HEAD,
+# _GATE_LABELS (the PR's) and _GATE_FINDERS, the other needed roles whose newest
+# verdict on the head is a findings comment. All empty when it read nothing.
 _talos_gate_review_first() {
   local _stage="$1" _pr="$2" _n="$3" _head _labels _verdicts _r
+  _GATE_HEAD="" _GATE_LABELS="" _GATE_FINDERS=""
   case "$_stage" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; } || return 0
   _talos_cap _vcs pr-head "$_pr"
@@ -2382,10 +2432,15 @@ _talos_gate_review_first() {
   _RR_OK=0
   ! _talos_rw_set || _talos_roles_decide "$_pr" "$_head"
   _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable
+  # A quoted, stale or superseded finding cannot authorize the exception.
+  if _talos_role_needed "$_stage" && grep -qxF "verdict role=$_stage kind=reviewed sha=$_head" <<< "$_verdicts"; then
+    _GATE_HEAD="$_head" _GATE_LABELS="$_labels"
+  fi
   for _r in reviewer security adversarial; do
     [ "$_r" != "$_stage" ] || continue
-    case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
     _talos_role_needed "$_r" || continue
+    ! grep -qxF "verdict role=$_r kind=reviewed sha=$_head" <<< "$_verdicts" || _GATE_FINDERS="$_GATE_FINDERS $_r"
+    case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
     grep -qE "^verdict role=$_r kind=(approval|reviewed) sha=$_head\$" <<< "$_verdicts" && continue
     # A PR at its attempt limit is halted on purpose: no review runs for it and
     # the gate blocks as record-attempt would. check-attempt <stage> judges the
@@ -2507,7 +2562,7 @@ _talos_gate_fix_round() {
   if [ -n "$_pr" ]; then
     _talos_gate_review_first "$_stage" "$_pr" "$_n"
     case "$_stage" in
-      reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" ;;
+      reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" "$_n" ;;
       qa) [ "${TALOS_GATE_OWNER_PR:-}" != "$_pr" ] || _talos_owner_answered "$_stage" "$_pr" ;;
     esac
   fi
@@ -3386,12 +3441,22 @@ _talos_queue_finish() {
 # then wait reason=queue-busy. A failed lock read counts as busy, never as free.
 # Success sets _QR_RETOOK for the pass that follows.
 _talos_queue_relock() {
-  local _left="$_QR_TMO" _w _s
+  local _left="$_QR_TMO" _w _s _deadline=$((SECONDS + _QR_TMO))
   while :; do
     : > "$_TALOS_OUT"
     _talos_queue_stop_check
     _QL_EXP=""
-    ! _talos_qlock_acquire retry || { _QR_RETOOK=1; return 0; }
+    if _talos_qlock_acquire retry; then
+      if [ "$SECONDS" -ge "$_deadline" ]; then
+        _talos_qlock_release
+        _talos_queue_end wait queue-busy
+      fi
+      _QR_RETOOK=1
+      return 0
+    fi
+    # The sleep scale used by fixtures can shorten a nap. Bound the wait by
+    # both requested sleep and elapsed time, including failed Git operations.
+    [ "$_left" -le $((_deadline - SECONDS)) ] || _left=$((_deadline - SECONDS))
     [ "$_left" -gt 0 ] || _talos_queue_end wait queue-busy
     _w=30
     [ -z "$_QL_EXP" ] || _w=$((_QL_EXP - $(_talos_qlock_now)))
@@ -3400,7 +3465,10 @@ _talos_queue_relock() {
     _left=$((_left - _w))
     while [ "$_w" -gt 0 ]; do
       _s=$((_w > 30 ? 30 : _w))
+      [ "$_s" -le $((_deadline - SECONDS)) ] || _s=$((_deadline - SECONDS))
+      [ "$_s" -gt 0 ] || _talos_queue_end wait queue-busy
       _talos_queue_nap "$_s"
+      [ "$SECONDS" -lt "$_deadline" ] || _talos_queue_end wait queue-busy
       _w=$((_w - _s))
     done
   done
@@ -9453,6 +9521,7 @@ _talos_dashboard() {
     && [ -f "$SCRIPT_DIR/talos_ui_answers.py" ] && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] \
     && [ -f "$SCRIPT_DIR/talos_ui.py" ] && [ -f "$SCRIPT_DIR/talos_ui_live.py" ] && [ -f "$SCRIPT_DIR/talos_mission_control.py" ] \
     && [ -f "$SCRIPT_DIR/talos_ui_remote.py" ] && [ -f "$SCRIPT_DIR/talos_judge.py" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_fleet.py" ] \
     || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   export TALOS_PROFILE_RUNNER_OPTIONAL=1
@@ -9578,7 +9647,7 @@ _talos_run_map_on() {
   [ -z "${_TALOS_MAP_OFF:-}" ] && [ "$(cfg map.enabled)" != "false" ]
 }
 
-# _talos_run_map <stage|end> [<end line>]: the driver's refresh (#614), after a
+# _talos_run_map <dispatch|stage|end> [<end line>]: the driver's refresh (#614), after a
 # stage's `done` and as part of the exit hook. The exit hook first puts the
 # run's end line in the snapshot, unless the run goes on in a new image
 # (_talos_run_continue). The first failure is `warn reason=map-failed` (a warn
@@ -9590,14 +9659,16 @@ _talos_run_map() {
   if [ "$1" = end ] && [ -z "${_TALOS_RUN_CONTINUES:-}" ]; then
     _talos_run_snapshot end "${2:-}" < /dev/null
   fi
-  if ! _talos_map_render > /dev/null 2>&1; then
+  local _publish=""
+  if [ "$1" = dispatch ] && [ -n "${TALOS_FLEET_DIR:-}" ]; then _publish=--publish-lane; fi
+  if ! _talos_map_render ${_publish:+"$_publish"} > /dev/null 2>&1; then
     _TALOS_MAP_OFF=1
     if [ "$1" = end ]; then echo "warn reason=map-failed" >&2; else _talos_warn map-failed; fi
   fi
   return 0
 }
 
-# _talos_lane <write <role> <issue>|clear> (#878): this run's lane record,
+# _talos_lane <write <role> <issue> [<pr>]|clear> (#878): this run's lane record,
 # <state dir>/lanes/<key>.json, <key> the first 12 hex of the sha1 of the
 # worktree's top-level path. Each `talos.sh run` has a record of its own, so
 # runs in two lane worktrees never overwrite each other (state.json's one `run`
@@ -9619,10 +9690,17 @@ if mode == "write":
     os.makedirs(d, exist_ok=True)
 fcntl.flock(os.open(d, os.O_RDONLY), fcntl.LOCK_EX)
 if mode == "clear":
-    with open(path) as f:
-        owner = json.load(f).get("pid")
-    if pid.isdigit() and owner == int(pid):
-        os.unlink(path)
+    try:
+        with open(path) as f:
+            owner = json.load(f).get("pid")
+        if pid.isdigit() and owner == int(pid):
+            os.unlink(path)
+    finally:
+        if pid.isdigit() and os.environ.get("TALOS_FLEET_DIR"):
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, sys.argv[8])
+            import talos_fleet
+            talos_fleet.clear(int(pid), wt)
     sys.exit(0)
 for name in os.listdir(d):
     p = os.path.join(d, name)
@@ -9638,10 +9716,12 @@ for name in os.listdir(d):
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 rec = {"worktree": wt, "issue": int(issue), "role": role, "stage_start": now, "ts": now,
        "pid": int(pid) if pid.isdigit() else None}
+if sys.argv[7].isdigit():
+    rec["pr"] = int(sys.argv[7])
 tmp = "%s.%d.tmp" % (path, os.getpid())
 with open(tmp, "w") as f:
     json.dump(rec, f)
-os.replace(tmp, path)' "$1" "$_sd" "$_wt" "${2:-}" "${3:-0}" "${TALOS_RUN_PID:-}" 2>/dev/null || true
+os.replace(tmp, path)' "$1" "$_sd" "$_wt" "${2:-}" "${3:-0}" "${TALOS_RUN_PID:-}" "${4:-}" "$SCRIPT_DIR" 2>/dev/null || true
 }
 
 # _talos_run_end_hook: the run's exit hook, first of them. It reads the run's
@@ -10042,583 +10122,6 @@ except OSError as e:
   _talos_end
 }
 
-# ── run --lane, run --wait-retry (#1217) ─────────────────────────────────────
-# _TALOS_INUSE_PY (#1687): in_use(record, me), shared by the lane claim, a run's
-# start and `run --stop --now`. <record> is a checkout's
-# `<pid> <pgid>` run record (_talos_run_pidfile). None when it is free: no
-# record, <me>'s own, or no member of that process group alive (a dead driver
-# with a live agent is not free). Else (why, the command that frees it, or None
-# for the live driver's own `run --stop --now`). What cannot be told is in use.
-_TALOS_INUSE_PY='
-import os, re, shlex, subprocess
-
-def in_use(record, me):
-    try:
-        with open(record) as f:
-            words = f.read(64).split()
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeError):
-        words = []
-    unread = "rm %s" % shlex.quote(record)
-    if len(words) != 2 or not all(w.isdigit() and int(w) > 1 for w in words):
-        return "claimed: its run record cannot be read", unread
-    p, group = words
-    if p == me:
-        return None
-    try:
-        os.kill(int(p), 0)
-        live = True
-    except ProcessLookupError:
-        live = False
-    except OSError:
-        live = True
-    if live:
-        try:
-            r = subprocess.run(["ps", "-o", "stat=,command=", "-p", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except OSError:
-            return "claimed: pid %s cannot be checked" % p, unread
-        out = r.stdout.split(None, 1)
-        if r.returncode == 0 and len(out) == 2 and not out[0].startswith(b"Z"):
-            if re.search(rb"talos.*\.sh.* run", out[1]):
-                return "claimed pid=%s" % p, None
-            if p == group:
-                return None   # the number is another process now: the group ended
-    try:
-        os.killpg(int(group), 0)
-    except ProcessLookupError:
-        return None
-    except OSError:
-        pass
-    return "claimed pgid=%s" % group, "kill -TERM -- -%s" % group
-'
-
-# _talos_run_busy <record>: why that checkout is in use (in_use), or nothing.
-_talos_run_busy() {
-  python3 -I -c "$_TALOS_INUSE_PY"'
-import sys
-r = in_use(sys.argv[1], sys.argv[2])
-print(r[0] if r else "")' "$1" "$$" || echo "claimed: the check failed"
-}
-
-# _TALOS_LANE_PY <claim|release> <pid> ...: a lane home's claim file,
-# <lane>/.talos-lane-claim, one line `pid=<pid> host=<host> started=<utc>`.
-#   claim <pid> <dir> <root> <top>: the candidates are <dir> alone when it is
-#     not empty, else every depth-1 directory under <root> holding
-#     .talos-lane-home, and <top> when marked, in sorted-path order. A home that
-#     is not a checkout of <top>'s repo (neither the same git common dir nor the
-#     same origin URL) is skipped with one stderr line `lane skip <path>
-#     reason=other-repo`, an explicit <dir> too. A claim
-#     naming <pid> on this host is adopted (the run's own, across its re-execs);
-#     one from another host, or naming a live or unreadable pid, holds its home;
-#     one naming a dead pid on this host is stale and reclaimed. A home with
-#     uncommitted tracked changes on an issue's branch is first saved under that
-#     issue (#1687, `pipeline-worktree.sh save`, one stderr line `talos: lane
-#     saved issue=<N> ref=<ref> path=<path>`); any other dirty home, or one whose
-#     work cannot be saved, is skipped with one stderr line `lane skip <path>
-#     reason=dirty`. A home whose run record has a live process group, claim or
-#     not, clean or dirty, is in use (_TALOS_INUSE_PY), `reason=claimed`. The
-#     claim is an O_EXCL create under an flock of the home directory, so two runs
-#     never take one home. Prints the home, exit 0; exit 1 when none is free,
-#     with one `no-free-lane path=<p> reason=<why> free=<command>` line per home
-#     on stdout.
-#   release <pid> <dir>: removes <dir>'s claim when it still names <pid> on this
-#     host. Never fails.
-_TALOS_LANE_PY='
-import datetime, errno, fcntl, hashlib, os, re, shlex, socket, subprocess, sys
-NAME = ".talos-lane-claim"
-mode, pid = sys.argv[1], sys.argv[2]
-host = socket.gethostname()
-
-def read(path):
-    try:
-        with open(path) as f:
-            line = f.read(512)
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeError):
-        return {}
-    d = {}
-    for tok in line.split():
-        k, _, v = tok.partition("=")
-        d[k] = v
-    return d
-
-def birth(p):
-    # Stable across exec. A missing process table or an unfamiliar ps format
-    # cannot prove reuse; never compare a claim timestamp with a process start.
-    try:
-        raw = subprocess.check_output(["ps", "-p", p, "-o", "lstart="],
-                                      env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
-                                      stderr=subprocess.DEVNULL)
-        return datetime.datetime.strptime(raw.decode("ascii").strip(), "%a %b %d %H:%M:%S %Y").strftime("%Y%m%d%H%M%S")
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        return ""
-
-def own(c):
-    if not c or c.get("pid") != pid or c.get("host") != host:
-        return False
-    return "birth" not in c or c["birth"] == birth(pid)
-
-def held(c):
-    if c is None:
-        return False
-    p, group = c.get("pid", ""), c.get("pgid", "")
-    if c.get("host") != host or not re.fullmatch("[1-9][0-9]{0,8}", p):
-        return True
-    if "pgid" in c and (not re.fullmatch("[1-9][0-9]{0,8}", group) or int(group) <= 1):
-        return True
-    try:
-        os.kill(int(p), 0)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        return True
-    else:
-        saved = c.get("birth", "")
-        if not re.fullmatch("[0-9]{14}", saved) or not group:
-            return True
-        current = birth(p)
-        if not current or current == saved:
-            return True
-        if p == group:  # PID reuse proves the former group is gone.
-            return False
-    if not group:  # Legacy claims still have the separate run-record check.
-        return False
-    try:
-        os.killpg(int(group), 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        pass
-    return True
-
-def locked(lane, fn):
-    fd = os.open(lane, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        return fn()
-    finally:
-        os.close(fd)
-
-if mode == "release":
-    lane = sys.argv[3]
-    path = os.path.join(lane, NAME)
-    def drop():
-        c = read(path)
-        if own(c):
-            os.unlink(path)
-        return True
-    try:
-        locked(lane, drop)
-    except OSError:
-        pass
-    sys.exit(0)
-
-explicit, root, top = sys.argv[3], sys.argv[4], sys.argv[5]
-worktree, prefixes = (sys.argv[6:8] + ["", ""])[:2]
-if explicit:
-    lanes = [os.path.realpath(explicit)]
-else:
-    found = set()
-    if root and os.path.isdir(root):
-        for e in os.scandir(root):
-            try:
-                if e.is_dir() and os.path.isfile(os.path.join(e.path, ".talos-lane-home")):
-                    found.add(os.path.realpath(e.path))
-            except OSError:
-                pass
-    if top and os.path.isfile(os.path.join(top, ".talos-lane-home")):
-        found.add(os.path.realpath(top))
-    lanes = sorted(found)
-
-# git reads only the directory it is pointed at: no inherited GIT_DIR and the like.
-GITENV = {k: v for k, v in os.environ.items()
-          if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")}
-
-def git(d, *args):
-    try:
-        r = subprocess.run(["git", "-C", d] + list(args), stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, env=GITENV)
-    except OSError:
-        return None
-    return r
-
-def ident(d):
-    # (git common dir, origin URL) of the checkout at <d>; None when it is none.
-    if not d:
-        return None
-    r = git(d, "rev-parse", "--git-common-dir")
-    if r is None or r.returncode != 0:
-        return None
-    cd = r.stdout.decode("utf-8", "replace").strip()
-    if not cd:
-        return None
-    u = git(d, "config", "--get", "remote.origin.url")
-    url = u.stdout.decode("utf-8", "replace").strip() if u is not None and u.returncode == 0 else ""
-    return (os.path.realpath(os.path.join(d, cd)), url)
-
-mine = ident(top)
-
-def same_repo(lane):
-    # A home of this repo shares its git common dir (a worktree) or its origin URL
-    # (a clone). Unknown either side: not this repo, never claimed.
-    t = ident(lane)
-    if mine is None or t is None:
-        return False
-    return t[0] == mine[0] or (mine[1] != "" and t[1] == mine[1])
-
-notes = []   # one line per home that is not free
-
-def note(lane, why, free):
-    notes.append("no-free-lane path=%s reason=%s free=%s\n" % (lane, why, free))
-
-def stop_now(lane):
-    talos = os.path.join(os.path.dirname(worktree), "talos.sh")
-    return "(cd %s && bash %s run --stop --now)" % (shlex.quote(lane), shlex.quote(talos))
-
-def note_claimed(lane, c):
-    sys.stderr.write("lane skip %s reason=held pid=%s host=%s\n" %
-                     (lane, c.get("pid") or "unknown", c.get("host") or "unknown"))
-    if c.get("host") == host and c.get("pid", "").isdigit():
-        note(lane, "claimed pid=%s" % c["pid"], stop_now(lane))
-    else:
-        note(lane, "claimed host=%s" % c.get("host", "unknown"), "rm %s" % shlex.quote(os.path.join(lane, NAME)))
-
-def save(lane, issue):
-    # "" when the work is under its ref and the home is clean, else why not.
-    r = subprocess.run(["bash", worktree, "save", issue, "developer"], cwd=lane, env=GITENV,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if r.returncode == 0 and b"talos:saved-work state=saved " in r.stdout:
-        sys.stderr.write("talos: lane saved issue=%s ref=refs/talos/wip/%s/developer path=%s\n" % (issue, issue, lane))
-        return ""
-    why = re.findall(r"pipeline-worktree: save: (.*) -- nothing moved", r.stderr.decode("utf-8", "replace"))
-    return why[-1] if why else "submodule" if b"why=submodule" in r.stdout else "save failed"
-
-def freeing(lane):
-    # The git command that works on this dirty checkout: `stash push` fails on an
-    # index lock and on unmerged files, so what is in progress is looked for first.
-    def path_of(name):
-        r = git(lane, "rev-parse", "--git-path", name)
-        out = r.stdout.decode("utf-8", "replace").strip() if r is not None and r.returncode == 0 else ""
-        return os.path.join(lane, out) if out else ""
-    def there(name):
-        p = path_of(name)
-        return bool(p) and os.path.lexists(p)
-    if there("index.lock"):
-        return "rm %s" % shlex.quote(path_of("index.lock"))
-    verb = "stash push"
-    for name, op in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick"),
-                     ("REVERT_HEAD", "revert"), ("sequencer", "cherry-pick"), ("MERGE_HEAD", "merge")):
-        if there(name):
-            verb = "%s --abort" % op
-            break
-    else:
-        r = git(lane, "ls-files", "-u")
-        if r is not None and r.returncode == 0 and r.stdout.strip():
-            verb = "reset --merge"
-    q = shlex.quote(lane)
-    if verb == "stash push" and submodule_changed(lane):
-        # `stash push` here leaves a submodule as it is: stash inside each one, on
-        # a branch that keeps its commits, then put them back. Nothing is lost.
-        inside = "git branch -f talos-kept-$(git rev-parse --short HEAD) && git stash push --include-untracked"
-        return ("git -C %s submodule foreach --recursive %s && git -C %s stash push && git -C %s submodule update --recursive"
-                % (q, shlex.quote(inside), q, q))
-    return "git -C %s %s" % (q, verb)
-
-def submodule_changed(lane):
-    links = git(lane, "ls-files", "-s", "-z")
-    changed = git(lane, "diff", "--ignore-submodules=none", "--name-only", "-z", "HEAD")
-    if links is None or changed is None:
-        return False
-    links = {e.split(b"\t", 1)[1] for e in links.stdout.split(b"\0") if e.startswith(b"160000 ")}
-    return bool(links & set(changed.stdout.split(b"\0")))
-
-def busy(lane, common):
-    # in_use of this home run record: a run with no claim, and the agent of a
-    # run that was killed, both work here.
-    r = git(lane, "rev-parse", "--show-toplevel")
-    if r is None or r.returncode != 0:
-        return "claimed: git cannot read it", "git -C %s status" % shlex.quote(lane)
-    key = hashlib.sha1(r.stdout.rstrip(b"\n")).hexdigest()[:12]
-    return in_use(os.path.join(common, "talos", "runs", key + ".pid"), pid)
-
-def note_unclaimable(lane, e):
-    sys.stderr.write("lane skip %s reason=unclaimable\n" % lane)
-    fix = "chmod u+rwx" if e.errno in (errno.EACCES, errno.EPERM) else "df -h"
-    note(lane, "unclaimable: %s" % (e.strerror or e), "%s %s" % (fix, shlex.quote(lane)))
-
-for lane in lanes:
-    if not same_repo(lane):
-        sys.stderr.write("lane skip %s reason=other-repo\n" % lane)
-        note(lane, "other-repo", "rm %s" % shlex.quote(os.path.join(lane, ".talos-lane-home")))
-        continue
-    path = os.path.join(lane, NAME)
-    c = read(path)
-    if own(c):
-        print(lane)
-        sys.exit(0)
-    if held(c):
-        note_claimed(lane, c)
-        continue
-    r = git(lane, "status", "--porcelain", "--untracked-files=no")
-    if r is None or r.returncode != 0:
-        sys.stderr.write("lane skip %s reason=unreadable\n" % lane)
-        note(lane, "unreadable", "git -C %s status" % shlex.quote(lane))
-        continue
-    issue, unsaved = "", []
-    used = busy(lane, ident(lane)[0])
-    if used:
-        sys.stderr.write("lane skip %s reason=claimed\n" % lane)
-        note(lane, used[0], used[1] or stop_now(lane))
-        continue
-    if r.stdout.strip():
-        b = git(lane, "symbolic-ref", "-q", "--short", "HEAD")
-        branch = b.stdout.decode("utf-8", "replace").strip() if b is not None and b.returncode == 0 else ""
-        m = re.match("(?:%s)/issue-([0-9]+)(?:-|$)" % prefixes, branch) if worktree and prefixes else None
-        if not m:
-            sys.stderr.write("lane skip %s reason=dirty\n" % lane)
-            note(lane, "dirty", freeing(lane))
-            continue
-        issue = m.group(1)
-    def take():
-        c = read(path)
-        if own(c):
-            return True
-        if held(c):
-            note_claimed(lane, c)
-            return False
-        if issue:
-            why = save(lane, issue)
-            if why:
-                unsaved.append(why)
-                return False
-        if c is not None:
-            os.unlink(path)
-        group = os.getpgid(int(pid))
-        start = birth(pid)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with os.fdopen(fd, "w") as f:
-            f.write("pid=%s host=%s started=%s pgid=%s%s\n" %
-                    (pid, host, now, group, " birth=" + start if start else ""))
-        return True
-    try:
-        if locked(lane, take):
-            print(lane)
-            sys.exit(0)
-    except OSError as e:
-        note_unclaimable(lane, e)
-        continue
-    for why in unsaved:
-        sys.stderr.write("lane skip %s reason=dirty\n" % lane)
-        note(lane, "unsaved: %s" % why, freeing(lane))
-sys.stdout.write("".join(notes))
-sys.exit(1)
-'
-
-# _talos_lane_claim <auto|dir>: claim a lane home for this run (pid $$); the home
-# in _TALOS_LANE_DIR, rc 1 when none is free. The search root of `auto` is
-# run.lanes_dir (relative to the repo top-level), else the top-level's parent.
-# Runs before the scratch dir exists, so the config is read straight from
-# pipeline-config.sh; an unreadable config stops the run.
-_TALOS_LANE_DIR=""
-_talos_lane_claim() {
-  local _dir="" _root="" _top _out
-  # The branch prefixes a dirty home's issue is read from (#1687).
-  [ ! -f "$SCRIPT_DIR/pipeline-contract.sh" ] || . "$SCRIPT_DIR/pipeline-contract.sh"
-  _top="$(git rev-parse --show-toplevel 2>/dev/null)" || _top=""
-  if [ "$1" = auto ]; then
-    _root="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.lanes_dir)" || _talos_stop config-unreadable
-    if [ -z "$_root" ]; then
-      [ -z "$_top" ] || _root="$(dirname "$_top")"
-    else
-      case "$_root" in /*) ;; *) _root="${_top:-$PWD}/$_root" ;; esac
-    fi
-    # A free marked home first (#1217); creating one is only the fallback (#1309).
-    _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "" "$_root" "$_top" \
-        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}")" \
-      && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
-    _talos_lane_create "$_root" "$_top" && return 0
-  else
-    _dir="$1"
-    _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "$_dir" "" "$_top" \
-        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}")" \
-      && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
-  fi
-  # No free home: what holds each one, and the command that frees it (#1687).
-  [ -z "$_out" ] || printf '%s\n' "$_out" >&2
-  return 1
-}
-
-# _talos_lane_create <lanes-root> <top>: no marked home was free, so create one
-# (#1309) -- a detached `git worktree add` at origin/<base_branch> under the lanes
-# root, named <repo dir>-lane-<n> (the smallest free n), carrying the empty
-# markers .talos-lane-home and .talos-lane-auto -- then claim it. Capped by
-# run.max_lanes (default 4): when that many dirs under the root already carry
-# .talos-lane-auto, create nothing and fail (rc 1), so the caller answers
-# no-free-lane. One creator at a time per lanes root (#1643): two `git worktree
-# add` on one path both fail, so a second driver waits, then counts the first
-# one's lane. rc 0 with the new lane in _TALOS_LANE_DIR.
-_talos_lane_create() {
-  local _root="$1" _top="$2" _lock _rc
-  [ -n "$_root" ] && [ -n "$_top" ] || return 1
-  mkdir -p "$_root" 2>/dev/null && [ -w "$_root" ] || return 1
-  _lock="$_root/.talos-lane-create"
-  _lock_acquire "$_lock" 300 || return 1
-  _talos_lane_add "$_root" "$_top"
-  _rc=$?
-  _lock_release "$_lock"
-  return "$_rc"
-}
-
-# _talos_lane_add <lanes-root> <top>: the creation itself, under the lock. The
-# fetch of the base branch is best effort; the worktree is made at the local
-# origin/<base_branch>, and creation fails (never a detached HEAD at the driver's
-# own commit) when that ref does not resolve.
-_talos_lane_add() {
-  local _root="$1" _top="$2" _max _n _c _d _repo _base _path _out=""
-  _max="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.max_lanes)" || _max=""
-  case "$_max" in '' | *[!0-9]*) _max=4 ;; esac
-  _repo="$(basename "$_top")"
-  local _common _other
-  _c=0
-  for _d in "$_root"/*/; do
-    [ -f "${_d}.talos-lane-auto" ] || continue
-    _c=$((_c + 1))
-    # A crashed creator can leave only the auto marker. Under the creator
-    # lock, finish publication only for our own linked, detached worktree.
-    [ ! -e "${_d}.talos-lane-home" ] && [ ! -L "${_d}.talos-lane-home" ] || continue
-    _n="${_d#"$_root/$_repo-lane-"}"
-    [[ "${_n%/}" =~ ^[1-9][0-9]*$ ]] || continue
-    [ ! -L "${_d%/}" ] && [ -f "${_d}.git" ] && [ ! -L "${_d}.talos-lane-auto" ] || continue
-    [ ! -s "${_d}.talos-lane-auto" ] || continue
-    _other="$(git -C "$_d" ls-files -- .talos-lane-auto .talos-lane-home 2>/dev/null)" && [ -z "$_other" ] || continue
-    _common="$(git -C "$_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || continue
-    _other="$(git -C "$_d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || continue
-    [ "$_common" = "$_other" ] || continue
-    git -C "$_d" symbolic-ref -q HEAD >/dev/null 2>&1 && continue
-    git -C "$_d" rev-parse --verify -q HEAD >/dev/null || continue
-    ( set -C; : > "${_d}.talos-lane-home" ) 2>/dev/null || continue
-    _talos_lane_claim "${_d%/}" && return 0
-  done
-  [ "$_c" -lt "$_max" ] || return 1
-  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
-  [ -n "$_base" ] || _base="main"
-  git -C "$_top" fetch -q origin "$_base" 2>/dev/null || :
-  git -C "$_top" rev-parse --verify -q "refs/remotes/origin/$_base" >/dev/null || return 1
-  _n=1
-  while [ -e "$_root/$_repo-lane-$_n" ]; do _n=$((_n + 1)); done
-  _path="$_root/$_repo-lane-$_n"
-  if ! git -C "$_top" worktree add --detach "$_path" "refs/remotes/origin/$_base" >/dev/null 2>&1; then
-    _n=$((_n + 1)); _path="$_root/$_repo-lane-$_n"
-    git -C "$_top" worktree add --detach "$_path" "refs/remotes/origin/$_base" >/dev/null 2>&1 || return 1
-  fi
-  # The auto marker, then the claim, then the home marker a scanner looks for:
-  # a driver that finds this home sees an auto lane that is already claimed.
-  # A failed claim leaves the directory: another driver may have taken it first.
-  if : 2>/dev/null > "$_path/.talos-lane-auto"; then
-    _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || _out=""
-  fi
-  if ! { [ -f "$_path/.talos-lane-auto" ] && : > "$_path/.talos-lane-home"; } 2>/dev/null; then
-    git -C "$_top" worktree remove --force "$_path" >/dev/null 2>&1 || :
-    return 1
-  fi
-  [ -n "$_out" ] && [ -d "$_out" ] || return 1
-  _TALOS_LANE_DIR="$_out"
-}
-
-# _talos_lane_end: the lane's exit hook (#1309): retire the lane while the claim
-# is still held, then release it. Nothing on the image that goes on by exec.
-_talos_lane_end() {
-  [ -z "${_TALOS_RUN_CONTINUES:-}" ] || return 0
-  _talos_lane_cleanup
-  _talos_lane_release
-}
-
-# _talos_lane_release: drop this run's claim (best effort, any number of times).
-_talos_lane_release() {
-  [ -n "${_TALOS_LANE_DIR:-}" ] || return 0
-  python3 -I -c "$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" 2>/dev/null || :
-}
-
-# _talos_lane_refs <lane>: the local branch refs this lane checked out, from its
-# own HEAD reflog plus the branch it is on. refs/heads/ is shared by every
-# worktree of the repo, so it never says which branches are the lane's; logs/HEAD
-# is the lane's alone. rc 1 when the reflog cannot be read.
-_talos_lane_refs() {
-  local _log _b
-  _log="$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null)" || return 1
-  {
-    sed -n 's/^checkout: moving from [^ ]* to //p' <<<"$_log"
-    git -C "$1" symbolic-ref -q HEAD | sed 's|^refs/heads/||'
-  } | sort -u | while IFS= read -r _b; do
-    ! git -C "$1" show-ref --verify -q "refs/heads/$_b" || printf 'refs/heads/%s\n' "$_b"
-  done
-}
-
-# _talos_lane_cleanup: at the run's final exit (never the image exec'd after a
-# merge), retire the lane home this run used (#1309). An auto lane (carrying
-# .talos-lane-auto) that is clean and fully pushed is removed -- the directory
-# gone, no `git worktree list` record, the branches it checked out
-# (_talos_lane_refs) deleted -- from the main worktree; a dirty or unpushed one is
-# kept with its markers and exactly one stderr line. Dirty here also means a new,
-# untracked, non-ignored file (Talos's own markers aside): unlike a claim, which
-# ignores untracked files, removal would delete it. A git read that fails keeps
-# the lane (unpushed): never delete what cannot be shown to be pushed. A hand home
-# (no .talos-lane-auto) is never removed; on a clean, fully-pushed branch it is
-# left detached at origin/<base_branch> so it can never hold a PR branch. Best
-# effort; called while this run still holds the claim, so no other driver takes
-# the lane while it goes.
-_talos_lane_cleanup() {
-  local lane="$_TALOS_LANE_DIR" _main _base _b _o _s _refs _r _why=""
-  [ -n "$lane" ] && [ -d "$lane" ] || return 0
-  _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
-  [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
-  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
-  [ -n "$_base" ] || _base="main"
-  if [ -f "$lane/.talos-lane-auto" ]; then
-    # Unlike a claim, removal destroys: a new, untracked file is unsaved work too.
-    # Talos's own markers are named, since info/exclude may not list them yet.
-    if ! _s="$(git -C "$lane" status --porcelain --untracked-files=normal -- . \
-          ':(exclude).talos-lane-home' ':(exclude).talos-lane-auto' ':(exclude).talos-lane-claim' 2>/dev/null)"; then
-      _why=unpushed
-    elif [ -n "$_s" ]; then
-      _why=dirty
-    elif ! _refs="$(_talos_lane_refs "$lane")"; then
-      _why=unpushed
-    else
-      # Ref names hold no space or glob character, so the list splits safely.
-      for _r in HEAD $_refs; do
-        _o="$(git -C "$lane" rev-list "$_r" --not --remotes 2>/dev/null)" && [ -z "$_o" ] \
-          || { _why=unpushed; break; }
-      done
-    fi
-    if [ -n "$_why" ]; then
-      printf 'talos: lane kept why=%s path=%s\n' "$_why" "$lane" >&2
-      return 0
-    fi
-    cd "$_main" 2>/dev/null || return 0
-    if git -C "$_main" worktree remove --force "$lane" >/dev/null 2>&1; then
-      git -C "$_main" worktree prune >/dev/null 2>&1 || :
-      # Each was shown pushed above; git refuses one another worktree holds.
-      for _r in $_refs; do
-        [ "$_r" = "refs/heads/$_base" ] || git -C "$_main" branch -D "${_r#refs/heads/}" >/dev/null 2>&1 || :
-      done
-    else
-      printf 'talos: lane kept why=remove-failed path=%s\n' "$lane" >&2
-    fi
-    return 0
-  fi
-  # A hand home: never removed. Detach it off a clean, fully-pushed branch.
-  git -C "$lane" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
-  _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" && [ -z "$_s" ] || return 0
-  _b="$(git -C "$lane" symbolic-ref --short HEAD 2>/dev/null)" || return 0
-  _o="$(git -C "$lane" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || return 0
-  [ -z "$_o" ] || return 0
-  git -C "$lane" checkout --detach "refs/remotes/origin/$_base" >/dev/null 2>&1 || :
-}
-
 # _talos_run_wait_retry <wait line>: the sleep of `run --wait-retry` before the
 # pass loop asks `next` again. retry_after_s=<s> on the line is the sleep (at most
 # 900 s); else 60 s doubling per consecutive wait (_RUN_WR_N, reset by a pass that
@@ -11006,8 +10509,6 @@ _talos_run_quota_stage() {
   _RUN_BACK="" _RUN_READ_S=0 _RUN_UNSUPPORTED=""
   case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
   [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
-  # The round's gate has run: kept, so that no later run counts it again.
-  [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
   # A first-round developer whose PR is open did the work (as in the #1189
   # rate-limit branch): it is recorded and not replayed.
   if [ "$_role" = developer ] && [ -z "$_pr" ]; then
@@ -11381,6 +10882,7 @@ _talos_run_base_absent() {
 # pass cap; an untargeted drained-queue wait first works the in-flight issues
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
+  . "$SCRIPT_DIR/pipeline-lanes.sh" || _talos_stop scripts-missing
   local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
   local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_s _resume="" _resume_n=""
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
@@ -11920,7 +11422,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_RUN_ACT")"
         _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_RUN_ACT")"
         case "$_pr$_n" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
-        _talos_run_blocked_fix "$_pr" "$_n" answered 0 || _talos_stop state-unavailable ;;
+        _talos_run_blocked_fix "$_pr" "$_n" answered 0 \
+          || _talos_stop "state-unavailable pr=$_pr issue=$_n detail=owner-finding-unavailable" ;;
       "dispatch stage=qa pr="*" issue="*)
         # A conflict with the base is synced mechanically before QA (#983).
         _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_RUN_ACT")"
@@ -12348,8 +11851,8 @@ _talos_run_dispatch() {
   # #878: `talos.sh prompt` logged the stage_start, so the map is redrawn now,
   # while the stage runs, with this run's lane record (issue, role, start) first.
   if _talos_run_map_on; then
-    _talos_lane write "$_role" "$_n"
-    _talos_run_map stage
+    _talos_lane write "$_role" "$_n" "$_pr"
+    _talos_run_map dispatch
   fi
 
   # #1687: from here to the verdict, what a developer or docs stage leaves
@@ -12413,7 +11916,8 @@ _talos_run_dispatch() {
     # stamp on the PR is the record. Only approval is read so; never prose.
     # #1710: docs only in its re-stamp; a full docs stage is never a re-stamp.
     case "$_role:$_shape" in reviewer:*) _v=APPROVED ;; security:* | adversarial:*) _v=CLEAR ;; docs:restamp) _v=RESTAMP_PASS ;; *) _v="" ;; esac
-    if [ -z "$_v" ] || [ -z "$_pr" ] || ! _talos_run_approval_fresh "$_role" "$_pr"; then
+    if [ -z "$_v" ] || [ -z "$_pr" ] || ! grep -q '[^[:space:]]' "$_CFG_CACHE_DIR/agent.out" \
+       || ! _talos_run_approval_fresh "$_role" "$_pr"; then
       rm -f "${_f:?}"; _run_fail verdict-unreadable
     fi
   fi
@@ -12452,7 +11956,6 @@ _talos_run_dispatch() {
     local _unsaved=""
     _RUN_UNSUPPORTED=""
     case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
-    [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
     [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
     _talos_run_unreported_pr
     [ -z "$_unsaved" ] || _talos_run_unsaved "$_n" "${_cwd:-.}"
@@ -12468,7 +11971,6 @@ _talos_run_dispatch() {
   if [ "$_v" = BLOCKED ] && _w="$(_run_rate_marker "$_CFG_CACHE_DIR/agent.out")"; then
     _talos_relay blocked "$(grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | head -c 300)"
     rm -f "${_f:?}"
-    [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
     _talos_run_unreported_pr
     _talos_rate_wait "$_w"
   fi
@@ -12504,7 +12006,6 @@ _talos_run_dispatch() {
     _talos_run_dispatch "$_a" "$_shape" "$_prior" 1
     return $?
   fi
-  [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
 
   # #1687: a docs change that never reached origin ends the run; the exit hook
   # keeps it for the next one. `post-approval docs` refused the stamp already.
@@ -12564,6 +12065,14 @@ _talos_run_dispatch() {
   _dout="$(bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$_CFG_CACHE_DIR/agent.out" 2>"$_CFG_CACHE_DIR/err")"
   _rc=$?
   _next="$(sed -n 's/^next=//p' <<<"$_dout" | head -n 1)"
+  if [ "$_role:$_shape" = developer:fix-round ]; then
+    # A result is not final until done accepts it. An unreadable response
+    # must not turn into an unchanged-head block or lose the reserved brief.
+    case "$_rc:$_next" in
+      0:continue | 0:stop) _talos_run_fix_drop "$_pr" ;;
+      *) _run_fail decision-write ;;
+    esac
+  fi
   case "$TALOS_RESULT_EFFECT" in
     restamp-failure | blocked)
       if [ "$_rc" = 0 ] && [ -n "$_next" ]; then
@@ -13112,7 +12621,12 @@ _talos_run_fix_gate() {
             [ -z "${5:-}" ] || { printf '\n'; _talos_role_findings "$_why" "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$5" -a || _talos_stop scratch-unavailable ;;
         esac
         _done="${_done:+$_done,}$_why" ;;
-      verdict=redispatch*) _talos_run_warns "$_r"; _RUN_FIX_LEASE="$_held"; return 0 ;;
+      verdict=redispatch*)
+        _talos_run_warns "$_r"
+        # Reserve the developer's brief before any new lease, stop check or
+        # dispatch. Re-entering the gate reuses the same stage/head attempt.
+        _talos_run_fix_keep "$3" "$5" || _talos_stop "state-unavailable pr=$3 detail=fix-resume-unwritten"
+        _RUN_FIX_LEASE="$_held"; return 0 ;;
       verdict=block*)
         _why="$(sed -n 's/^reason=//p' <<<"$_r" | head -n 1)"
         # A refused round's counts go with its reason (#1688).
@@ -13461,7 +12975,7 @@ _talos_run_qa_fail() {
     _talos_run_merge_conflict "$_pr" "$_n" 1 "$_CFG_CACHE_DIR/agent.out"
     return 0
   fi
-  _talos_run_fix_gate "$_n" qa "$_pr" "$_head"
+  _talos_run_fix_gate "$_n" qa "$_pr" "$_head" "$_CFG_CACHE_DIR/agent.out"
   # `done` freed the lease with the QA stage; the developer's write is leased
   # again, as next's dispatch path leases it.
   _talos_run_lease "$_n"
@@ -13667,12 +13181,11 @@ _talos_run_fix_unchanged() {
   _talos_end
 }
 
-# A developer fix round the rate limit ends (#1189) has had its gate: the attempt
+# An interrupted developer fix round (#1189, #1714) has had its gate: the attempt
 # is recorded and the PR unblocked, so `next` alone would send the unchanged head
 # back to a review stage or QA. The round is kept in the clone, one file per PR in
 # the git common dir: line 1 the head, line 2 the gate's stage, then the
-# developer's prior stage summary. The next developer ending on the PR that is not
-# the rate limit drops it.
+# developer's prior stage summary. A developer verdict or a changed head drops it.
 _talos_run_fix_file() {
   local _l
   _l="$(_talos_lease_file)" || return 1
@@ -13680,12 +13193,14 @@ _talos_run_fix_file() {
 }
 
 # _talos_run_fix_keep <pr> <summary-file>: keep the round `_talos_run_fix_gate`
-# last cleared. A write that fails is a warning: the wait stands.
+# last cleared. Never dispatch without the checkpoint or follow a stale symlink.
 _talos_run_fix_keep() {
-  local _f
-  _f="$(_talos_run_fix_file "$1")" \
-    && { printf '%s\n%s\n' "$_RUN_FIX_HEAD" "$_RUN_FIX_STAGE" && cat "$2"; } > "$_f.tmp" \
-    && mv -f "$_f.tmp" "$_f" || _talos_warn fix-resume-unwritten "pr=$1"
+  local _f _tmp
+  _f="$(_talos_run_fix_file "$1")" && [ ! -d "$_f" ] && _tmp="$(mktemp "$_f.XXXXXX")" || return 1
+  { printf '%s\n%s\n' "$_RUN_FIX_HEAD" "$_RUN_FIX_STAGE" && cat "$2"; } > "$_tmp" \
+    && mv -f "$_tmp" "$_f" && return 0
+  rm -f "$_tmp"
+  return 1
 }
 
 _talos_run_fix_drop() {
@@ -13704,7 +13219,8 @@ _talos_run_fix_resume() {
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$1")"
   [ -n "$_pr" ] && [ -n "$_n" ] || return 1
   _f="$(_talos_run_fix_file "$_pr")" && [ -f "$_f" ] || return 1
-  { IFS= read -r _kept && IFS= read -r _stage; } < "$_f"
+  [ ! -L "$_f" ] && { IFS= read -r _kept && IFS= read -r _stage; } < "$_f" \
+    || _talos_stop "state-unavailable pr=$_pr detail=fix-resume-unreadable"
   _talos_pr_head "$_pr"
   if [ "$_OUT" != "$_kept" ] || [ -z "$_stage" ]; then
     _talos_run_fix_drop "$_pr"
@@ -13849,10 +13365,10 @@ def answers():
 # first non-blank line has `re-run`/`rerun` as its first word (then end of line,
 # whitespace or punctuation) sends the PR back to QA, so `Rerunning ...` is a fix.
 q = QUESTION.match(cs[asked]) if mode == "answered" and asked >= 0 else None
-if q and q.group(1) == "qa":
-    flaky = "\n".join(l for l in lines(cs[asked]) if FLAKY.match(l))
+flaky = "\n".join(l for l in lines(cs[asked]) if FLAKY.match(l)) if q and q.group(1) == "qa" else ""
+if flaky:
     replies = answers()
-    if not flaky or not replies:
+    if not replies:
         sys.exit(0)
     first = next((l for l in replies[-1].split("\n") if l.strip()), "")
     if RERUN.match(first.strip(string.whitespace + "`*").lower()):
@@ -13877,9 +13393,17 @@ if mode == "blocked":
     found = bool(current)
     if current:
         role = next(r for r in REVIEW if r in current)
-if mode == "answered" and asked >= 0:
-    q = QUESTION.match(cs[asked])
-    if q and q.group(1) in REVIEW:
+if mode == "answered":
+    if asked < 0 or not answers():
+        sys.exit(0)
+    if role == "qa" and i < asked and (not q or q.group(1) == "qa"):
+        # Only the verdict line of the newest stage, not a quoted FAIL in
+        # details or a newer PASS. Ordinary QA replies are not flaky retries.
+        verdict = next((line.strip() for line in lines(cs[i].lstrip())[1:] if line.strip()), "")
+        if re.match(r"^\*\*QA:\*\*\s+FAIL\b", verdict):
+            REVIEW = ("qa",)
+            found = True
+    if q and q.group(1) in ("reviewer", "security", "adversarial"):
         role = q.group(1)
         found = [j for j, r in stage if r == role and VERDICT.search(cs[j])]
         i = found[-1] if found else i
@@ -13915,7 +13439,10 @@ _talos_run_blocked_fix() {
   _sum="$_CFG_CACHE_DIR/review-fail.summary"
   _talos_trust
   _talos_cap _vcs read-comments "$_pr"
-  [ "$_RC" -eq 0 ] || return 1
+  if [ "$_RC" -ne 0 ]; then
+    [ "$3" != answered ] || _talos_stop "state-unavailable pr=$_pr issue=$_n detail=comments-unreadable"
+    return 1
+  fi
   _role="$(python3 -I -c "$_TALOS_BLOCKED_PY" "$_h" "$_TRUST_ON" "$_TRUST_SET" "$3" "$_sum" "$_TALOS_FINDING_RE" <<< "$_OUT" 2>/dev/null)" || return 1
   [ -n "$_role" ] || return 1
   if [ "$_role" = qa-rerun ]; then
