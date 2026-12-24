@@ -73,7 +73,7 @@ assert_contains "$OUT" 'reason=stop-requested' 'AC73 stop while parked wins over
 # ── stop, dirty checkouts, yielded drivers, the pass cap ─────────────────────
 two_prs() {  # PR 12 (issue 9) and its sibling 13, with fresh stubs, waits and leases
   reset_stubs; LEASE_RESET
-  rm -rf "${SANDBOX:?}"/.git/talos/ci-* "${SANDBOX:?}"/.git/talos/run.stop
+  rm -rf "${SANDBOX:?}"/.git/talos/ci-* "${SANDBOX:?}"/.git/talos/run.stop "${SANDBOX:?}"/.git/talos-ci-dirty
   cfg_json '{"vcs":{"provider":"github"},"issues":{"max_parallel":1},"roles":{"qa":true},"ci":{"parallel_with_qa":false},"merge":{"required_checks":["build"]},"verify":{"qa_mode":"ci","ci_wait_s":900,"timeout_ms":600000}}'
   state "$a,$b"
   printf ready > "$d/pr-is-draft"; printf 1 > "$d/pr-is-draft.rc"
@@ -227,7 +227,7 @@ assert_contains "$(journal)" 'agent developer' 'AC73 a confirmed conflict still 
 
 # ── a dirty checkout stays with its issue ────────────────────────────────────
 dirty() {  # A = PR 12 (issue 9), pending and sorting first; B = PR 13 (issue 10), ready
-  routed "$NOQA" "$NOQA"; pending 12
+  routed "${1:-$NOQA}" "$NOQA"; pending 12
   printf 'edited\n' > "$SANDBOX/tracked.txt"
   printf '{"number":12,"state":"OPEN"}\n' > "$d/find-pr.9"
   printf 'printf 9000000000000000000 > "%s/.git/talos/run.stop"\n' "$SANDBOX" > "$d/hook.qa.1"
@@ -295,5 +295,70 @@ printf 'FAIL: ci-pending build\n' > "$d/message.qa"
 printf 'edited\n' > "$SANDBOX/tracked.txt"
 rn --issue 9 --max-iterations 1
 assert_eq 9 "$(cat "$SANDBOX/.git/talos-ci-dirty" 2>/dev/null)" 'AC71 the second ci-pending QA wait holds a dirty checkout too' "$OUT $(cat "$ERR")"
+
+sleeper() {  # sleeper <script>: the retry wait's `sleep`, stopping the run at the third
+  { printf '#!/bin/bash\n[ "$1" = 0 ] || [ "$1" = 0.001 ] || exec /bin/sleep "$@"\n%s\n' "$1"
+    printf '[ "$(grep -c "wait-retry sleep=" "%s")" -lt 3 ] || printf 9000000000000000000 > "%s/.git/talos/run.stop"\n' "$ERR" "$SANDBOX"
+  } > "$d/sleep"
+  chmod +x "$d/sleep"
+}
 git checkout -q -- tracked.txt
+two_prs; pending 12
+cfg_json '{"vcs":{"provider":"github"},"roles":{"qa":true},"ci":{"parallel_with_qa":true},"merge":{"required_checks":["build"]},"verify":{"qa_mode":"ci","timeout_ms":600000}}'
+printf 'FAIL: ci-pending build\n' > "$d/message.qa"
+printf '{"number":12,"state":"OPEN"}\n' > "$d/find-pr.9"
+printf 'edited\n' > "$SANDBOX/tracked.txt"
+sleeper ''
+PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1
+assert_contains "$OUT" 'reason=iterations-exhausted' 'AC73 a dirty retry pass that ran QA counts too' "$(cat "$ERR")"
+git checkout -q -- tracked.txt
+
+# A merge wait that `next` records itself holds a dirty checkout too.
+export TALOS_NOW=9000
+dirty "$ALL"
+grun --max-iterations 1
+assert_eq 0 "$(ran 10:13)" 'AC71 a merge wait the collect records holds a dirty checkout' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'warn reason=checkout-held issue=9' 'AC74 and the run names the issue that holds it'
+git checkout -q -- tracked.txt
+
+dirty
+grun --max-iterations 1
+git checkout -q -- tracked.txt
+pending 13   # B's run writes its own files before it parks
+printf 'printf edited > "%s/tracked.txt"\n' "$SANDBOX" > "$d/hook.pr-checks-required"
+grun --issue 10 --max-iterations 1
+assert_eq 10 "$(cat "$SANDBOX/.git/talos-ci-dirty" 2>/dev/null)" 'AC71 a mark left from a clean checkout does not give the files of B to A' "$OUT $(cat "$ERR")"
+git checkout -q -- tracked.txt
+
+dirty
+grun --max-iterations 1
+printf 7 > "$d/view-issue.9.rc"; printf 'rate-limited reset=9100\n' > "$d/view-issue.9.err"
+sleeper ''
+PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 grun --wait-retry --max-iterations 1
+assert_contains "$OUT" 'reason=stop-requested' 'AC73 a rate-limited read of the held issue does not end a retry run' "$(cat "$ERR")"
+git checkout -q -- tracked.txt
+
+# A person blocks A (which has a review finding) while the run sleeps on a quota mark.
+dirty
+grun --max-iterations 1
+printf '{"number":9,"body":"- [ ] AC1 every row is kept (prose: fixture)","labels":[{"name":"pipeline:ready"}],"state":"open"}' > "$d/view-issue.9"
+printf '{"comments":[{"body":"**Agent:** reviewer (talos)\\n\\n**Blocked** \342\200\224 1 blocking"}]}' > "$d/read-comments.12"
+mkdir -p "$SANDBOX/.talos"
+printf '{"claude":{"reason":"provider-quota","down_until":"%s"}}' \
+  "$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=300)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" > "$SANDBOX/.talos/providers.json"
+blocked_list="[$(listed 12 fix/issue-9-x "$head_a" "$NOQA,{\"name\":\"pipeline:blocked\"}"),$(listed 13 fix/issue-10-y "$other" "$NOQA")]"
+sleeper "rm -f '$SANDBOX/.talos/providers.json'; printf 'LIST_PRS=%q\n' '$blocked_list' > '$d/hook.list-prs'"
+PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0.001 grun --wait-retry --max-iterations 1
+assert_not_contains "$(journal)" 'agent developer' 'AC72 a block added while a held run sleeps is not lifted' "$OUT $(cat "$ERR")"
+assert_eq 1 "$(ran 10:13)" 'AC71 a held issue that waits on a person lets the checkout go' "$OUT $(cat "$ERR")"
+git checkout -q -- tracked.txt
+
+# A recorded CI wait speaks before a lower blocked PR and a walked in-flight wait.
+routed "$ALL,{\"name\":\"pipeline:blocked\"}" "$ALL"; pending 13
+LIST_ISSUES="${LIST_ISSUES%]},{\"number\":11,\"title\":\"v\",\"labels\":[{\"name\":\"pipeline:dev\"},{\"name\":\"pipeline:blocked\"}],\"body\":\"\"}]"
+assert_contains "$(nxt 9000)" 'action=wait reason=ci' 'AC72 a CI wait speaks before a lower blocked PR' "$(cat "$ERR")"
+sleeper ''
+PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 grun --wait-retry --max-iterations 1
+assert_contains "$(cat "$ERR")" 'wait-retry sleep=60 reason=ci ' 'AC72 a retry run sleeps to the CI wait' "$OUT"
+assert_not_contains "$(cat "$ERR")" 'sleep=120' 'AC72 and never past its due time'
 finish
