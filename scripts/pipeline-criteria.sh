@@ -1422,7 +1422,9 @@ _slots_wanted() {
   case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 1 ;; esac
 }
 _admitted() {
-  python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_SLOTS" -- bash "$SCRIPT_DIR/pipeline-criteria.sh" "$@"
+  # $2 is the issue (both verbs): it names this run's place in the queue.
+  TALOS_ADMISSION_ISSUE="${2:-}" \
+    python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_SLOTS" -- bash "$SCRIPT_DIR/pipeline-criteria.sh" "$@"
 }
 
 # _qa_unverifiable_line N_PROSE (#1095): beside prose criteria, what
@@ -2372,7 +2374,10 @@ cmd_qa_run() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-qa-run.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: qa-run: no scratch directory" >&2; return 1; }
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
-  # #1737: teardown never waits for a slot, so it runs before the claim.
+  # #1737: teardown never waits for a slot, so it runs before the claim. The
+  # admitted run is told so, once: no test command it starts inherits that.
+  local _torn="${TALOS_QA_TORN_DOWN:-}"
+  unset TALOS_QA_TORN_DOWN
   if _slots_wanted; then
     local _c
     _QA_TEARDOWN=()
@@ -2502,7 +2507,7 @@ EOF
 
   # verify.teardown (#1229): once per call, before the first verify.ready and
   # the head run; never again before the re-run, regression, red or frozen run.
-  [ -n "${TALOS_QA_TORN_DOWN:-}" ] || _qa_teardown
+  [ -n "$_torn" ] || _qa_teardown
 
   # The red commit, resolved before the head run: per-case selection (#1303) needs
   # its merge-base to tell the cases this branch added from the ones that predate

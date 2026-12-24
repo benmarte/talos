@@ -263,6 +263,7 @@ done <<'TALOS_endingsRk4Pz9Vd2Ma'
 3 timeout|BLOCKED: the suite needs a secret|stop reason=stage-blocked
 TALOS_endingsRk4Pz9Vd2Ma
 fx 600000 '' "$QA"
+printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "- [ ] AC1 the suite is green (prose: fixture)", "state": "open"}' > "$STUB_DIR/view-issue.9"
 printf '%s\n' 'printf "3 timeout\n" > "${TALOS_ADMISSION_WAIT_DIR:?}/00000000000000000001-1"' > "$STUB_DIR/hook.qa.1"
 printf 'FAIL: AC1 broke\n' > "$STUB_DIR/message.qa"
 rn --issue 9 --max-iterations 1
@@ -340,7 +341,7 @@ printf '%s\n' '#!/usr/bin/env bash' 'd="${STUB_DIR:?}"; echo "criteria $*" >> "$
 DEV='action=dispatch stage=developer issue=9'
 owed="$SANDBOX/.git/talos-red-owed.12"
 devfx() {
-  rm -f "${SANDBOX:?}/.git"/talos-red-owed.*
+  rm -f "${SANDBOX:?}/.git"/talos-red-owed.* "${SANDBOX:?}/.git"/talos-fix-resume.*
   fx 600000 '' "$DEV"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:dev"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
   printf 'https://github.com/acme/widget/pull/12\nimplemented\n' > "$STUB_DIR/message.developer"
@@ -357,8 +358,7 @@ printf 'APPROVED: ok\n' > "$STUB_DIR/message.reviewer"
 rn --issue 9 --max-iterations 1
 assert_eq "criteria red-check agent reviewer" \
   "$(journal | grep -oE '^(criteria red-check|agent reviewer)' | tr '\n' ' ' | sed 's/ $//')" \
-  "AC4 the next run does it before the review" "$(cat "$ERR")"
-assert_file_absent "$owed" "AC4 once done it is no longer owed"
+  "AC4 the next run does it before the review" "$(cat "$ERR")"assert_file_absent "$owed" "AC4 once done it is no longer owed"
 printf 'printf "closed\\n" > "$d/pr-state.12"\n' > "$SANDBOX/gone.closed"
 printf 'printf "open\\npipeline:blocked\\n" > "$d/pr-state.12"\n' > "$SANDBOX/gone.blocked"
 for gone in closed blocked; do
@@ -373,6 +373,10 @@ done
 mv "$GS/criteria-real.sh" "$GS/pipeline-criteria.sh"
 
 # AC5: the unfinished work of a developer that got no slot leaves the checkout.
+# What may be saved is the PR gate's rule: the real script answers it.
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""
+  cat "$GS/pipeline-vcs.sh"; } > "$SANDBOX/vcs-stub"
+mv "$SANDBOX/vcs-stub" "$GS/pipeline-vcs.sh"
 git init -q --bare "$HOME/origin-1737.git"
 git remote set-url origin "$HOME/origin-1737.git" 2>/dev/null || git remote add origin "$HOME/origin-1737.git"
 printf '/*\n!/work.txt\n' >> .git/info/exclude

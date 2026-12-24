@@ -10,10 +10,21 @@ provider. It ends with exit 76, nothing run, after TALOS_ADMISSION_WAIT_S second
 (default: half of verify.timeout_ms as a claude stage caps it) or when `run
 --stop` asked (TALOS_ADMISSION_STOP, `<since-ns> <stop file>`).
 
+A place in the queue belongs to the run and issue (TALOS_RUN_PID, else
+TALOS_LEASE_PID, and TALOS_ADMISSION_ISSUE), not to one claim: the next claim of
+a waiter that gave up takes it again, and it ends with the run. While such a
+waiter is away its turn is held for TALOS_ADMISSION_HOLD_S seconds (120).
+
+A claim with a place may come from a stage's tool call, whose timeout the wait
+must not use up: one that queued longer than TALOS_ADMISSION_HANDOVER_S seconds
+(5) exits 76 when its turn comes, and the next call has the slot at once. The
+driver's own verification has no such timeout (TALOS_ADMISSION_DIRECT).
+
 A wait is not part of the work, so it is recorded for the code around it: with
 TALOS_ADMISSION_WAIT_DIR set, each claim keeps a file `<seconds waited> <state>`
-there (held, waiting, timeout or stop). The stage supervisor adds the seconds to
-the stage timeout; `run` reads `status DIR` (`<total seconds> <latest state>`).
+there (held, waiting, ready, timeout or stop). The stage supervisor adds the
+seconds to the stage timeout; `run` reads `status DIR` (`<total seconds> <latest
+state>`).
 
 With admission.mode `adaptive` the limit may drop below N, never below one, while
 the load stays high, and rises again only after sustained headroom.
@@ -34,6 +45,7 @@ GAVE_UP = 76
 SLOT_MAX = 64  # the upper bound of admission.verify_slots
 SUSTAIN_S = 120
 HIGH_LOAD, LOW_LOAD = 1.0, 0.75  # load average per CPU
+HOLD_S, HANDOVER_S = 120, 5
 HELD = "TALOS_ADMISSION_HELD"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -42,6 +54,11 @@ def config(key):
     out = subprocess.run(["bash", os.path.join(HERE, "pipeline-config.sh"), key],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
     return out.stdout.strip()
+
+
+def seconds(name, default):
+    raw = os.environ.get(name, "")
+    return int(raw) if raw.isdigit() else default
 
 
 def directory():
@@ -113,17 +130,103 @@ def take(root, limit):
     return keep
 
 
+def owner():
+    """The key of this run and issue's place, `<run pid or 0> <issue>...`, or ""
+    with no issue: a place that ends with its claim."""
+    issue = os.environ.get("TALOS_ADMISSION_ISSUE", "")
+    if not issue.isdigit():
+        return ""
+    pid = os.environ.get("TALOS_RUN_PID") or os.environ.get("TALOS_LEASE_PID") or ""
+    if pid.isdigit() and int(pid) > 0:
+        return "%s %s" % (pid, issue)
+    return "0 %s %s" % (issue, os.getcwd())  # no run to name: the checkout
+
+
+def running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True
+    return True
+
+
+def tickets(root):
+    return sorted(glob.glob(os.path.join(glob.escape(root), "ticket.*")))
+
+
+def opened(path):
+    """(fd, its key) of a ticket that is still there, else (None, ""). It is
+    never created here: another process may remove one at any moment."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return None, ""
+    return fd, os.read(fd, 8192).decode("utf-8", "surrogateescape")
+
+
+def forget(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
 def is_head(root, ticket):
-    """Whether no live waiter queued before `ticket`. A dead one's is removed."""
-    for other in sorted(glob.glob(os.path.join(glob.escape(root), "ticket.*"))):
+    """The turns held ahead of `ticket` by waiters that are away, or None while a
+    waiter is queued ahead of it. A place whose run is gone is removed."""
+    held = 0
+    for other in tickets(root):
         if other >= ticket:
             break
-        fd = lock(other, wait=False)
+        fd, key = opened(other)
         if fd is None:
-            return False
-        os.unlink(other)
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            away = time.time() - os.fstat(fd).st_mtime
+            pid = key.partition(" ")[0]
+            gone = not pid.isdigit() or (pid != "0" and not running(int(pid)))
+            if not gone and away < seconds("TALOS_ADMISSION_HOLD_S", HOLD_S):
+                held += 1
+            elif gone or pid == "0":
+                forget(other)
+        except BlockingIOError:
+            return None
+        finally:
+            os.close(fd)
+    return held
+
+
+def place(root, key):
+    """(ticket, its locked fd): the place `key` already has, else a new one at
+    the back. The caller holds the queue lock."""
+    for path in tickets(root) if key else ():
+        fd, found = opened(path)
+        if fd is None:
+            continue
+        if found == key:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return path, fd
+            except BlockingIOError:
+                pass  # another claim of this run and issue is waiting on it
         os.close(fd)
-    return True
+    seq_path = os.path.join(root, "seq")
+    try:
+        with open(seq_path, encoding="utf-8") as f:
+            seq = int(f.read()) + 1
+    except (OSError, ValueError):
+        seq = 1
+    # Renamed into place: a half-written number would restart the order.
+    with open(seq_path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(str(seq))
+    os.replace(seq_path + ".tmp", seq_path)
+    path = os.path.join(root, "ticket.%015d" % seq)
+    fd = lock(path)
+    os.write(fd, key.encode("utf-8", "surrogateescape"))
+    return path, fd
 
 
 def stop_asked():
@@ -142,52 +245,54 @@ class Record:
         where = os.environ.get("TALOS_ADMISSION_WAIT_DIR")
         self.path = where and os.path.join(where, "%020d-%d" % (time.time_ns(), os.getpid()))
 
-    def write(self, seconds, state):
+    def write(self, waited, state):
         if not self.path:
             return
         try:
             tmp = os.path.join(os.path.dirname(self.path), ".%d.tmp" % os.getpid())
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write("%d %s\n" % (seconds, state))
+                f.write("%d %s\n" % (waited, state))
             os.replace(tmp, self.path)
         except OSError:
             pass
 
 
 def claim(root, slots, mode, max_wait):
-    """(fd, seconds waited, "held") or (None, seconds waited, "timeout"|"stop")."""
+    """(fd, seconds waited, "held") or (None, seconds waited, why), why being
+    "timeout", "stop" or "ready" (the turn came: the next call takes it)."""
     record, began = Record(), time.monotonic()
     queue = os.path.join(root, "queue.lock")
+    key = owner()
+    hand_over = bool(key) and not os.environ.get("TALOS_ADMISSION_DIRECT")
     guard = lock(queue)
-    seq_path = os.path.join(root, "seq")
     try:
-        with open(seq_path, encoding="utf-8") as f:
-            seq = int(f.read()) + 1
-    except (OSError, ValueError):
-        seq = 1
-    with open(seq_path, "w", encoding="utf-8") as f:
-        f.write(str(seq))
-    ticket = os.path.join(root, "ticket.%015d" % seq)
-    mine = lock(ticket)
-    os.close(guard)
-    waited, queued = 0, False
+        ticket, mine = place(root, key)
+    finally:
+        os.close(guard)
+    waited, queued, keep = 0, False, False
     try:
         while True:
             guard = lock(queue)
             try:
                 limit = adaptive(root, slots, load_averages(), time.time()) if mode == "adaptive" else slots
-                if is_head(root, ticket):
-                    fd = take(root, limit)
-                    if fd is not None:
-                        record.write(waited, "held")
-                        return fd, waited, "held"
+                ahead = is_head(root, ticket)
+                fd = None if ahead is None else take(root, limit - ahead)
             finally:
                 os.close(guard)
             elapsed = time.monotonic() - began
+            if fd is not None:
+                if hand_over and queued and elapsed > seconds("TALOS_ADMISSION_HANDOVER_S", HANDOVER_S):
+                    os.close(fd)
+                    keep = True
+                    record.write(waited, "ready")
+                    return None, waited, "ready"
+                record.write(waited, "held")
+                return fd, waited, "held"
             waited = int(elapsed) + 1
             why = "stop" if stop_asked() else "timeout" if elapsed >= max_wait else None
             if why:
+                keep = bool(key)
                 record.write(waited, why)
                 return None, waited, why
             record.write(waited, "waiting")
@@ -196,8 +301,15 @@ def claim(root, slots, mode, max_wait):
                 print("talos:admission waiting for a verification slot", file=sys.stderr, flush=True)
             time.sleep(0.1 if elapsed < 2 else 0.5)
     finally:
-        os.unlink(ticket)
-        os.close(mine)
+        guard = lock(queue)
+        try:
+            if keep:
+                os.utime(ticket)  # its turn is held from now
+            else:
+                forget(ticket)
+        finally:
+            os.close(guard)
+            os.close(mine)
 
 
 def max_wait_s():
@@ -208,8 +320,23 @@ def max_wait_s():
     return min(int(timeout) if timeout.isdigit() else 600000, 600000) // 2000
 
 
+NO_SLOT = "no verification slot after %ds: nothing ran, exit %d."
+NOT_A_RESULT = " This is neither a test failure nor a timeout: post nothing and add no label. "
+ENDINGS = {
+    "stop": NO_SLOT + NOT_A_RESULT + "`run --stop` was asked: end your stage now with "
+            "`BLOCKED: environment: stop-requested`.",
+    "timeout": NO_SLOT + NOT_A_RESULT + "Run the same command once more; if that call gets no slot "
+               "either, end with `BLOCKED: environment: verify-slot`.",
+    "ready": "your turn for a verification slot came after %ds in the queue: nothing ran, exit %d, so "
+             "the wait does not come out of this verification's timeout." + NOT_A_RESULT +
+             "Run the same command again now.",
+}
+
+
 def run(slots, command):
     env = dict(os.environ)
+    for name in ("TALOS_ADMISSION_DIRECT", "TALOS_ADMISSION_ISSUE"):
+        env.pop(name, None)  # this claim's, not one the command makes
     fd = None
     # A nested claim would wait on its own parent.
     if "verify" not in env.get(HELD, "").split():
@@ -219,13 +346,7 @@ def run(slots, command):
             print("talos:admission unavailable, running unadmitted: %s" % e, file=sys.stderr)
         else:
             if fd is None:
-                end = ("`run --stop` was asked: end your stage now with `BLOCKED: environment: stop-requested`."
-                       if state == "stop" else
-                       "Run the same command once more; if it exits 76 again, end with "
-                       "`BLOCKED: environment: verify-slot`.")
-                print("talos:admission no verification slot after %ds: nothing ran, exit %d. This is neither "
-                      "a test failure nor a timeout: post nothing and add no label. %s" % (waited, GAVE_UP, end),
-                      file=sys.stderr)
+                print("talos:admission " + ENDINGS[state] % (waited, GAVE_UP), file=sys.stderr)
                 return GAVE_UP
             env[HELD] = "verify"
     child = subprocess.Popen(command, env=env)  # the lock fd is not inherited
@@ -245,8 +366,8 @@ def status(where):
     for path in sorted(glob.glob(os.path.join(glob.escape(where), "*"))):
         try:
             with open(path, encoding="utf-8") as f:
-                seconds, latest = f.read().split()
-            total += int(seconds)
+                waited, latest = f.read().split()
+            total += int(waited)
         except (OSError, ValueError):
             continue
     print(total, latest)

@@ -279,7 +279,9 @@ _admit() {
   case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 0 ;; esac
   # `exec` runs no EXIT hook, so the config cache goes now.
   [ -z "${_CFG_CACHE_DIR:-}" ] || rm -rf "${_CFG_CACHE_DIR:?}"
-  exec python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_slots" -- bash "$0" ${_argv[@]+"${_argv[@]}"}
+  # The issue names this run's place in the queue, which a retry takes again.
+  TALOS_ADMISSION_ISSUE="${_issue:-${TALOS_ISSUE:-}}" \
+    exec python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_slots" -- bash "$0" ${_argv[@]+"${_argv[@]}"}
 }
 
 if [ "${#_cmd[@]}" -gt 0 ]; then
