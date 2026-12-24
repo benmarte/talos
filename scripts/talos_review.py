@@ -22,6 +22,7 @@ FINDING = '- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; tes
 SHAPE = re.compile(rf'- \[Important\] ({SITE}) — \S.*?(?: \[cause=({SLUG}); fix=({SLUG}); test=({SLUG})\])?')
 # Lines that start so are evidence: they cite files but name no finding.
 EVIDENCE = ('Coverage ', 'Policy ', 'Origin ', 'Resolved ')
+TWO_SITES = re.compile(r':\d+(?:-\d+)?[,;\s]')  # `a.sh:10, b.sh:20` is not one path
 ATTEMPT = re.compile(r'\s*(?:(?:[-*+]|\d+\.)\s+)?\**\[Important\]')  # meant as a finding
 UNSURE = {'unknown', 'uncertain', 'none'}  # such a slug groups nothing
 REPORTED = ('unresolved', 'duplicate')  # what a stage itself said at a head
@@ -54,7 +55,7 @@ def findings(lines):
     for line in lines:
         line = line.rstrip()
         match = SHAPE.fullmatch(line)
-        if match:
+        if match and not TWO_SITES.search(match[1]):
             site, *slugs = match.groups()
             found.append((site, line, None if slugs[0] is None or UNSURE & set(slugs) else tuple(slugs)))
         elif ATTEMPT.match(line):

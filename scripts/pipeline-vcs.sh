@@ -4279,9 +4279,10 @@ VALID_ROLES = set(APPROVAL_LABELS.values())
 MARKER_RE = re.compile(r'<!--\s*talos:approval\s+sha=([0-9a-f]+)\s+role=(\S+?)\s*-->')
 # A findings comment's last line (#1673): its role is the comment's own Agent header line.
 REVIEWED_RE = re.compile(r'<!--\s*talos:reviewed\s+sha=([0-9a-f]{40}|[0-9a-f]{64})\s*-->')
-# The header is comments.header, as the other readers of a stage's comment take it.
+# The header is comments.header, as the other readers of a stage's comment take it;
+# a re-stamp appends ` — re-stamp` to it (#1722).
 _pre, _, _post = (os.environ.get('TALOS_COMMENT_HEADER') or '**Agent:** {role} (talos)').partition('{role}')
-AGENT_RE = re.compile(re.escape(_pre.strip()) + r'\s*([a-z0-9_-]+)\s*' + re.escape(_post.strip()))
+AGENT_RE = re.compile(re.escape(_pre.strip()) + r'\s*([a-z0-9_-]+)\s*' + re.escape(_post.strip()) + r'(?: — re-stamp)?')
 
 # Author trust set (#187): _vcs_shared_trust_py, the same definition
 # read-attempt and the needs-owner reader use (see there for the rationale).
