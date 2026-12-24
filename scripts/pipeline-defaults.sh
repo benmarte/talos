@@ -278,6 +278,7 @@ agents.mode	enum		-	-	any
 projects.*	map		-	-	any
 limits.max_fix_attempts	int	3	-	MAX_FIX_ATTEMPTS	any
 limits.max_total_dispatches	int	8	-	-	any
+limits.max_conflict_rounds	int	3	-	-	any
 limits.same_area_rounds	int	2	-	-	any
 limits.max_retries	int	5	-	-	any
 limits.tokens_per_issue	int		-	-	any

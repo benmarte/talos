@@ -144,6 +144,7 @@ TALOS_MISC_LABELS=(
 TALOS_MARKERS=(
   talos:approval
   talos:attempt
+  talos:refused          # the comment of a round a ceiling refused (#1688); no reader
   talos:needs-owner
   talos:reviewed
   talos:test-budget

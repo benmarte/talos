@@ -1144,6 +1144,11 @@
           "default": 8,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "max_conflict_rounds": {
+          "type": "integer",
+          "default": 3,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "same_area_rounds": {
           "type": "integer",
           "default": 2,

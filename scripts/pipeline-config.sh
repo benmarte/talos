@@ -1385,6 +1385,7 @@ _INT_KEYS = {
     "notifications.buzz_timeout_s": ("seconds", 1, 3600),
     "limits.max_fix_attempts": ("attempts", 1, 100),
     "limits.max_total_dispatches": ("dispatches", 1, 1000),
+    "limits.max_conflict_rounds": ("rounds", 1, 100),
     "limits.same_area_rounds": ("rounds", 1, 100),
     "execution.worktree_warn_threshold": ("worktrees", 0, 10000),
     "execution.context_budget_tokens": ("tokens", 0, 100000000),
