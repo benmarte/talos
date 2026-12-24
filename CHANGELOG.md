@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - feat(review): require head-specific coverage, group matching fixes across reviewers, and report repeat findings and cost per successful issue.
+- perf(verify): `admission.verify_slots` (opt-in) limits how many test runs go at once on one machine; a wait for a slot costs no stage timeout and blocks no PR. `admission.mode: adaptive` lowers the limit under sustained load.
 - feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
 - fix(limits): a cap now allows one round more than before (N means N), a refused round is not recorded, and merge-conflict rounds have their own cap, `limits.max_conflict_rounds` (default 3). (#1688)
 - fix(queue): under `merge.queue_lock: remote`, a PR queued during a pass is no longer stranded: the holder releases the lock between passes, takes it again and drains the queue (#1732).

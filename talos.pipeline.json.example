@@ -263,6 +263,12 @@
     "on_wait": "exit"
   },
 
+  "_note_admission": "Opt-in limit on concurrent test runs on one machine; set it in the user config, the same for every driver. verify_slots (default 0 = off) is how many pipeline-verify.sh, qa-run and red-check runs go at once; the rest queue. mode \"adaptive\" (default \"static\") lowers that limit, never below one, while the load stays high. Turn it off with verify_slots 0 or by removing the block.",
+  "admission": {
+    "mode": "static",
+    "verify_slots": 0
+  },
+
   "_note_retro": "retro.propose (default false, repo file only) switches on `talos.sh retro --propose`, which files at most three model-proposed issues from the retro report. retro.every_merges (a number, default unset = off, repo file only) makes `talos.sh run` do the retro every that many merges: it compares landed proposals and, with propose on, files new ones.",
   "retro": {
     "propose": false
