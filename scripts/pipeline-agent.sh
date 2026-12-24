@@ -2147,6 +2147,9 @@ read -r -d '' _TMO_PL <<'PLEOF' || true
 use strict; use warnings; use POSIX ();
 my ($secs, $role, @cmd) = @ARGV;
 my ($status, $reaped, $fired, $sig) = (0, 0, 0, 0);
+# Waits recorded so far belong to earlier attempts: counted before the fork, so a
+# command that records its own first is still credited.
+my $credited = slot_waited();
 my $pid = fork();
 if (!defined $pid) { print STDERR "pipeline-agent: stage timeout: fork failed: $!\n"; exit 1; }
 if (!$pid) {
@@ -2182,7 +2185,6 @@ sub slot_waited {
   }
   return $sum;
 }
-my $credited = slot_waited();
 $SIG{ALRM} = sub {
   return if $reaped;
   my $waited = slot_waited();

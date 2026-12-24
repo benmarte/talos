@@ -125,7 +125,8 @@ cat > "$RA/scripts/pipeline-agent.sh" <<'TALOS_agentstubW4nQz8Lm2Rt'
 cat >/dev/null
 printf '%s:%s\n' "$1" "${TALOS_SHAPE-<unset>}"
 TALOS_agentstubW4nQz8Lm2Rt
-{ printf '_talos_relay() { :; }\n'
+{ printf '_talos_relay() { :; }\n_talos_run_slot_begin() { :; }\n_talos_run_renew_while() { :; }\n'
+  sed -n "/^_TALOS_SIGDFL_PY='\$/,/^os\\.execvp.*'\$/p" "$TALOS_ROOT/scripts/talos.sh"
   sed -n '/^_run_agent() {$/,/^}$/p' "$TALOS_ROOT/scripts/talos.sh"
 } > "$RA/fn.sh"
 shape_seen() {  # <shape>

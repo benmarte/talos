@@ -274,6 +274,8 @@ echo "talos:verify issue=$_issue worktree=$_worktree" >&2
 # `run --stop` was asked. A nested verify does not claim again.
 _admit() {
   local _slots
+  # A copy of this script without the config loader has no limit to read.
+  [ -f "$SCRIPT_DIR/pipeline-config.sh" ] || return 0
   _slots="$(cfg admission.verify_slots)"
   case "$_slots" in '' | 0 | *[!0-9]*) return 0 ;; esac
   case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 0 ;; esac
