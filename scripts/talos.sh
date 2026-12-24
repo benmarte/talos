@@ -413,8 +413,9 @@
 #         `git diff` of the sha to the head limited to the PR's paths at either
 #         commit, from local git (DIFF section); no spec. No PR file changed since: said so, no diff. With
 #         no usable sha the whole change follows one `Re-review: full diff
-#         (no-reviewed-sha|read-failed|not-ancestor|commit-missing)` line; over
-#         the cap the delta is the same `Change: not embedded (too-large)` line.
+#         (no-reviewed-sha|read-failed|not-ancestor|commit-missing|evidence-changed|
+#         unverified-authors|ambiguous-evidence|base-changed|base-unresolved)` line;
+#         over the cap the delta is the same `Change: not embedded (too-large)` line.
 #         QA, reviewer, security and adversarial pin the PR head before any
 #         evidence is read. A moved head requires a fresh dispatch, not a stamp.
 # prompt-reasons: usage unknown-role unknown-shape shape-unsupported draft-unverified head-unresolved head-moved file-unreadable template-missing unknown-placeholder value-missing render-failed isolation-invalid scripts-missing python-missing scratch-unavailable config-unreadable budget-exceeded budget-unknown
@@ -1969,10 +1970,17 @@ def lines(b):
     return ls
 def last_line(b):
     return lines(b)[-1].strip()
+RESTAMP = " — re-stamp"
+def first_line(b):  # the header of a stage comment, a re-stamp suffix dropped (#1722)
+    s = b.lstrip().split("\n", 1)[0].strip()
+    return s[:-len(RESTAMP)] if s.endswith(RESTAMP) else s
 def login(c):
     a = c.get("author")
     return a.get("login") if isinstance(a, dict) else None
 '
+# The re-stamp suffix the prompt header carries, read from its one definition above.
+_TALOS_RESTAMP="${_TALOS_COMMENT_PY#*RESTAMP = \"}"
+_TALOS_RESTAMP="${_TALOS_RESTAMP%%\"*}"
 
 # The names of the labels in a view-pr / view-issue JSON object, one per line.
 _TALOS_LABELS_PY='
@@ -2237,7 +2245,7 @@ def head(b):
     return m.group(1) if m else None
 bodies = []
 for b in cs:
-    if b.lstrip().split("\n", 1)[0].strip() == header and "<!-- talos:" not in REVIEWED.sub("", b):
+    if first_line(b) == header and "<!-- talos:" not in REVIEWED.sub("", b):
         if bodies and head(b) and head(b) == head(bodies[-1]):
             bodies.pop()
         bodies.append(b)
@@ -6493,7 +6501,7 @@ for c in json.load(sys.stdin)["comments"]:
     if not isinstance(b, str) or (enforce and login(c) not in trusted):
         continue
     last = last_line(b)
-    m = FOUND.fullmatch(last) if b.lstrip().split("\n", 1)[0].strip() == header else None
+    m = FOUND.fullmatch(last) if first_line(b) == header else None
     if not m:
         m = APPROVED.fullmatch(last)
         m = m if m and m.group(2) == role else None
@@ -6800,7 +6808,7 @@ _talos_prompt() {
   _talos_pv INSTALL_LINES "Talos scripts: $SCRIPT_DIR"$'\n'"Talos templates: $_td$_pin"
   _h="$(cfg comments.header)"
   _h="${_h//\{role\}/$_role}"
-  [ "$_shape" != restamp ] || _h="$_h — re-stamp"
+  [ "$_shape" != restamp ] || _h="$_h$_TALOS_RESTAMP"
   _talos_pv HEADER "$_h"
   _talos_pf STOP_RULE "$_tpl/_stop-rule.md"
   _talos_pf RATE_RULE "$_tpl/_rate-rule.md"
@@ -12984,7 +12992,7 @@ cs = [c["body"] for c in json.load(sys.stdin)["comments"]
       if isinstance(c.get("body"), str) and (not enforce or login(c) in trusted)]
 asked = max([k for k, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
 def answers():
-    return [b for b in cs[asked + 1:] if b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
+    return [b for b in cs[asked + 1:] if b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(first_line(b))]
 # A qa-flaky question (#1242): its flaky lines are the finding; a reply whose
 # first non-blank line has `re-run`/`rerun` as its first word (then end of line,
 # whitespace or punctuation) sends the PR back to QA, so `Rerunning ...` is a fix.
@@ -13004,7 +13012,7 @@ if q and q.group(1) == "qa":
                          + "\n\n".join(delimited(b, token) for b in replies) + "\n")
     print("qa")
     sys.exit(0)
-stage = [(i, m.group(1)) for i, b in enumerate(cs) for m in [HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())] if m]
+stage = [(i, m.group(1)) for i, b in enumerate(cs) for m in [HEAD.fullmatch(first_line(b))] if m]
 if not stage:
     sys.exit(0)
 REVIEW = ("reviewer", "security", "adversarial")

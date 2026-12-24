@@ -15,7 +15,7 @@ import talos_events
 ROLES = ('reviewer', 'security', 'adversarial')
 SHA = r'[0-9a-f]{40}'
 SLUG = r'[a-z][a-z0-9-]{2,63}'
-SITE = r'[^\s|][^|]*?:[1-9]\d*(?:-[1-9]\d*)?'  # path (spaces allowed):line or range
+SITE = r'[^\s|](?:(?! — )[^|])*?:[1-9]\d*(?:-[1-9]\d*)?'  # path (spaces, no ` — `):line or range
 # The one finding line: stated to every review stage, and read by `findings`
 # alone. The slug suffix is optional: without it the finding is its own task.
 FINDING = '- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]'
