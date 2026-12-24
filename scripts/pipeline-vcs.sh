@@ -15533,7 +15533,8 @@ if [ "$VERB" = "previous-comment" ]; then
     echo "pipeline-vcs: usage: previous-comment <pr> <sha256>" >&2
     exit 2
   fi
-  _pc="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "${ARGS[0]}")" || exit 1
+  # The child's own code: a rate limit stays 7, so the stage waits.
+  _pc="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "${ARGS[0]}")" || exit $?
   printf '%s' "$_pc" | python3 -I "$SCRIPT_DIR/change_evidence.py" previous "${ARGS[1]}"
   exit
 fi

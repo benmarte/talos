@@ -60,6 +60,7 @@ in the same comment. Notes alone are CLEAR (`post-approval`, notes in the body);
 message gives their count.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+A blocking one is `- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]`; the suffix is optional and groups duplicates.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed

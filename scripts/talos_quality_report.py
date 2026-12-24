@@ -166,6 +166,7 @@ class _Convergence:
         self.developers = Counter()
         self.legacy = 0
         self.duplicates = set()
+        self.unreadable = set()  # judgments whose findings could not be read
 
     def developer(self, rec, inside):
         """A PR's fix rounds are its developer runs after the first, over the
@@ -185,6 +186,8 @@ class _Convergence:
                 and isinstance(head, str) and re.fullmatch('[0-9a-f]{40}', head)):
             self.legacy += 1
             return
+        if rec.get('outcome') == 'unreadable':
+            self.unreadable.add((pair, head, stage))
         if rec.get('outcome') not in ('unresolved', 'duplicate'):
             return
         kind = rec.get('discovery')
@@ -239,6 +242,9 @@ class _Convergence:
         for (key, head, _) in self.duplicates:
             if counts[key, head] == 1:
                 totals['duplicates'] += 1
+        for _, _, role in self.unreadable:
+            roles.setdefault(role, Counter())['unreadable_reports'] += 1
+        totals['unreadable_reports'] = len(self.unreadable)
         if self.developers:
             totals['developer_rounds'] = sum(self.developers.values())
             roles.setdefault('developer', Counter())['developer_rounds'] = totals['developer_rounds']
@@ -248,6 +254,7 @@ class _Convergence:
                       'newly-in-scope', 'repeat', 'unknown', 'missing_tokens', 'missing_duration')}
             result['duplicates'] = row['duplicates']
             result['tasks'] = row['tasks']
+            result['unreadable_reports'] = row['unreadable_reports']  # missing data
             for name, missing in [('recorded_tokens', 'missing_tokens'), ('seconds', 'missing_duration'),
                                   ('developer_rounds', None)]:
                 value = row.get(name)

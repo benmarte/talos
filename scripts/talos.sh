@@ -410,8 +410,8 @@
 #         `talos:approval role=<stage>`, newest by list order, trusted authors
 #         only) the change is the delta since that sha instead: `reviewed_sha=`,
 #         `head_sha=`, the stage's previous comment (PREVIOUS section) and the
-#         `git diff` of the sha to the head limited to the `pr-files` (DIFF
-#         section); no spec. No PR file changed since: said so, no diff. With
+#         `git diff` of the sha to the head limited to the PR's paths at either
+#         commit, from local git (DIFF section); no spec. No PR file changed since: said so, no diff. With
 #         no usable sha the whole change follows one `Re-review: full diff
 #         (no-reviewed-sha|read-failed|not-ancestor|commit-missing)` line; over
 #         the cap the delta is the same `Change: not embedded (too-large)` line.
@@ -2192,7 +2192,8 @@ _talos_roles_record() {
 #                     (the list-needs-owner rule)
 # Only the findings comments after the newest owner question count.
 # argv: the rounds (0: never `ask`, #1242), the stage's header, 1 or 0 for "only trusted authors count",
-# the trusted logins one per line. Prints `open` (the newest question has no
+# the trusted logins one per line, the scripts dir (talos_review.EVIDENCE: the
+# lines that cite files but name no finding, #1722). Prints `open` (the newest question has no
 # reply), `ask <file>[,<file>...]` (the newest <rounds> findings comments share
 # those files; one `- round <i>: <summary line>` line per round follows),
 # `answered` (a question with its reply, nothing to ask) or an empty line.
@@ -2206,11 +2207,16 @@ END = ("**Non-blocking notes", "**Outside this PR", "**Human-attention", "**Huma
 # The cloud-session footer (#640) after the marker: the same rule as
 # strip_footer in pipeline-vcs.sh (_vcs_shared_trust_py), one --- line and the
 # attribution line, blank lines around both.
+sys.path.insert(0, sys.argv[5])
+sys.dont_write_bytecode = True
+from talos_review import EVIDENCE
 def files(body):
     out = set()
     for line in body.split("\n"):
         if line.startswith(END):
             break
+        if line.startswith(EVIDENCE):
+            continue  # evidence cites what was checked, not what was found
         out.update(p for p in REF.findall(line) if "/" in p or "." in p)
     return out
 cs = [c["body"] for c in json.load(sys.stdin)["comments"]
@@ -2259,7 +2265,7 @@ _talos_same_area() {
   _talos_trust
   _talos_cap _vcs read-comments "$_pr"
   [ "$_RC" -eq 0 ] \
-    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)" \
+    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" "$SCRIPT_DIR" <<< "$_OUT" 2>/dev/null)" \
     || { _talos_emit warn "reason=area-check-failed"; return 0; }
   case "$_a" in
     answered) _AREA_ANSWERED=1; return 0 ;;
@@ -2297,7 +2303,7 @@ _talos_owner_answered() {
   _talos_trust
   _talos_cap _vcs read-comments "$2"
   [ "$_RC" -eq 0 ] || return 0
-  _a="$(python3 -I -c "$_TALOS_AREA_PY" 0 "${_h//\{role\}/$1}" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)" || return 0
+  _a="$(python3 -I -c "$_TALOS_AREA_PY" 0 "${_h//\{role\}/$1}" "$_TRUST_ON" "$_TRUST_SET" "$SCRIPT_DIR" <<< "$_OUT" 2>/dev/null)" || return 0
   [ "$_a" != answered ] || _AREA_ANSWERED=1
 }
 
@@ -6550,7 +6556,7 @@ _talos_restamp_scope() {
 }
 
 # _talos_review_delta <role> <pr> (#785): what a review stage that already looked
-# at this PR has not seen. It uses the dispatch head, `read-comments`, `pr-files` and
+# at this PR has not seen. It uses the dispatch head, `read-comments` and
 # the local git, nothing provider-specific. _RR is
 #   full:<reason>  no usable sha, so the whole change (reason: no-reviewed-sha,
 #                  read-failed, not-ancestor, commit-missing, evidence-changed,
@@ -6560,10 +6566,12 @@ _talos_restamp_scope() {
 #   delta          $_CFG_CACHE_DIR/rereview holds the PREVIOUS section and, unless
 #                  _RR_EMPTY is 1 (no PR file changed since), the DIFF section;
 #                  _RR_SHA and _RR_HEAD are the two commits
-# The delta is the docs-delta recipe: `git diff <sha>..<head>` limited to the
-# files the PR changes, so a merge of the base branch shows nothing it brought in.
+# The delta is `git diff <sha>..<head>` limited to the paths the PR had at
+# either commit (each from its own merge base with the base tip, --no-renames):
+# a file reverted, deleted or renamed since is shown, and a merge of the base
+# branch shows nothing it brought in.
 _talos_review_delta() {
-  local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _p _args=() _own=() _w _tip _fork _pfork
+  local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _p _own=() _w _tip _fork _pfork
   _RR=full:no-reviewed-sha; _RR_SHA=""; _RR_HEAD=""; _RR_DIGEST=""; _RR_EMPTY=0
   _h="$(cfg comments.header)"
   { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$_h" ]; } || return 0
@@ -6604,15 +6612,16 @@ _talos_review_delta() {
   _tip="$(git -C "$_top" rev-parse --verify -q "$_tip^{commit}")" \
     && _fork="$(git -C "$_top" merge-base "$_RR_SHA" "$_tip" 2> /dev/null)" \
     || { _RR=full:base-unresolved; return 0; }
-  if [ "$_fork" != "$_tip" ]; then
-    # The base moved. The PR's paths come from local git, its fork point to the
-    # head: both names of a rename, which no provider's file list promises.
-    _pfork="$(git -C "$_top" merge-base "$_RR_HEAD" "$_tip" 2> /dev/null)" \
-      && git -C "$_top" diff --name-only --no-renames -z "$_pfork" "$_RR_HEAD" > "$_d/rereview.paths" 2> /dev/null \
-      || { _RR=full:base-unresolved; return 0; }
-    while IFS= read -r -d '' _p; do _own+=("$_p"); done < "$_d/rereview.paths"
-    # No pathspec would be the whole repo's diff.
-    if [ "${#_own[@]}" -gt 0 ]; then
+  # The PR's paths at the reviewed commit and at the head, from local git: no
+  # provider's file list names a reverted file or the old name of a rename.
+  _pfork="$(git -C "$_top" merge-base "$_RR_HEAD" "$_tip" 2> /dev/null)" \
+    && git -C "$_top" diff --name-only --no-renames -z "$_fork" "$_RR_SHA" > "$_d/rereview.paths" 2> /dev/null \
+    && git -C "$_top" diff --name-only --no-renames -z "$_pfork" "$_RR_HEAD" >> "$_d/rereview.paths" 2> /dev/null \
+    || { _RR=full:base-unresolved; return 0; }
+  while IFS= read -r -d '' _p; do _own+=("$_p"); done < "$_d/rereview.paths"
+  # No pathspec would be the whole repo's diff: no path is an empty delta.
+  if [ "${#_own[@]}" -gt 0 ]; then
+    if [ "$_fork" != "$_tip" ]; then
       git -C "$_top" --literal-pathspecs diff --quiet --no-renames --no-ext-diff --no-textconv \
         "$_fork" "$_tip" -- "${_own[@]}" 2> /dev/null
       case $? in
@@ -6621,20 +6630,8 @@ _talos_review_delta() {
         *) _RR=full:base-unresolved; return 0 ;;
       esac
     fi
-  fi
-  # An identical commit has no delta for any path list. The previous comment and
-  # the post-render head fence still apply.
-  if [ "$_RR_SHA" != "$_RR_HEAD" ]; then
-    _talos_cap _vcs pr-files "$_pr"
-    [ "$_RC" -eq 0 ] || { _RR=full:read-failed; return 0; }
-    while IFS= read -r _p; do
-      [ -z "$_p" ] || _args+=("$_p")
-    done <<< "$_OUT"
-    # An empty file list is an empty delta, never the whole repo's diff.
-    if [ "${#_args[@]}" -gt 0 ]; then
-      git -C "$_top" --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color \
-        "$_RR_SHA..$_RR_HEAD" -- "${_args[@]}" > "$_d/rereview.diff" 2> /dev/null || { _RR=full:read-failed; return 0; }
-    fi
+    git -C "$_top" --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color \
+      "$_RR_SHA..$_RR_HEAD" -- "${_own[@]}" > "$_d/rereview.diff" 2> /dev/null || { _RR=full:read-failed; return 0; }
   fi
   [ -s "$_d/rereview.diff" ] || _RR_EMPTY=1
   _w="$(python3 -I "$SCRIPT_DIR/change_evidence.py" render "$_d/rereview.diff" "$_d/rereview.prev" "" "$_d/rereview" PREVIOUS 2> /dev/null)"

@@ -15,10 +15,13 @@ import talos_events
 ROLES = ('reviewer', 'security', 'adversarial')
 SHA = r'[0-9a-f]{40}'
 SLUG = r'[a-z][a-z0-9-]{2,63}'
-SITE = r'\S+:[1-9]\d*(?:-[1-9]\d*)?'  # a line or a line range
-# The one finding line: stated to every review stage, and read by `findings` alone.
+SITE = r'[^\s|][^|]*?:[1-9]\d*(?:-[1-9]\d*)?'  # path (spaces allowed):line or range
+# The one finding line: stated to every review stage, and read by `findings`
+# alone. The slug suffix is optional: without it the finding is its own task.
 FINDING = '- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]'
-SHAPE = re.compile(rf'- \[Important\] ({SITE}) — (?:(?!\[cause=).)+ \[cause=({SLUG}); fix=({SLUG}); test=({SLUG})\]')
+SHAPE = re.compile(rf'- \[Important\] ({SITE}) — \S.*?(?: \[cause=({SLUG}); fix=({SLUG}); test=({SLUG})\])?')
+# Lines that start so are evidence: they cite files but name no finding.
+EVIDENCE = ('Coverage ', 'Policy ', 'Origin ', 'Resolved ')
 ATTEMPT = re.compile(r'\s*(?:(?:[-*+]|\d+\.)\s+)?\**\[Important\]')  # meant as a finding
 UNSURE = {'unknown', 'uncertain', 'none'}  # such a slug groups nothing
 REPORTED = ('unresolved', 'duplicate')  # what a stage itself said at a head
@@ -53,7 +56,7 @@ def findings(lines):
         match = SHAPE.fullmatch(line)
         if match:
             site, *slugs = match.groups()
-            found.append((site, line, None if UNSURE & set(slugs) else tuple(slugs)))
+            found.append((site, line, None if slugs[0] is None or UNSURE & set(slugs) else tuple(slugs)))
         elif ATTEMPT.match(line):
             unread += 1
     return found, unread
@@ -87,7 +90,9 @@ def brief(data):
         pos = stop + len(end)
         while data[pos:pos+1] == '\n':
             pos += 1
-    if not tasks:
+    # A report after text that is no frame (an owner reply) is in no task, so
+    # the batch goes on whole. A reply that only quotes a header does too.
+    if not tasks or BLOCK.search(data, pos):
         return data
     index = []
     for n, (key, sites) in enumerate(tasks.items(), 1):
@@ -255,7 +260,7 @@ if __name__ == '__main__':
         # Drop boilerplate from clean approvals, never the findings or the
         # original comment (its digest still selects it on demand).
         if body.rstrip().splitlines()[-1].startswith('<!-- talos:approval ') and '[Important]' not in body:
-            keep = ('Coverage ', 'Policy ', 'Origin ', 'Resolved ', '<!-- talos:approval ')
+            keep = EVIDENCE + ('<!-- talos:approval ',)
             Path(path).write_text('\n'.join(s for s in body.splitlines() if s.startswith(keep)) + '\n',
                                   encoding='utf-8')
     elif mode != 'coverage' or not coverage(body, head):

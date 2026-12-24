@@ -63,6 +63,7 @@ duplicating an existing test's coverage: blocking `Important`.
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+A blocking one is `- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]`; the suffix is optional and groups duplicates.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed
