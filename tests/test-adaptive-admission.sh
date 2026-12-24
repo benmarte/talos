@@ -9,7 +9,8 @@ TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 exec < /dev/null
 # This suite may itself run under an admitted verify.
 unset TALOS_RUN_PID TALOS_LEASE_PID TALOS_ADMISSION_HELD TALOS_ADMISSION_STOP \
-  TALOS_ADMISSION_WAIT_DIR TALOS_ADMISSION_WAIT_S TALOS_ADMISSION_LOAD TALOS_QA_TORN_DOWN
+  TALOS_ADMISSION_WAIT_DIR TALOS_ADMISSION_WAIT_S TALOS_ADMISSION_LOAD TALOS_QA_TORN_DOWN \
+  TALOS_ADMISSION_ISSUE TALOS_ADMISSION_DIRECT TALOS_ADMISSION_HOLD_S TALOS_ADMISSION_HANDOVER_S TALOS_ISSUE_NUMBER
 
 ADM="$GS/pipeline-admission.py"
 export TALOS_ADMISSION_DIR="$SANDBOX/admission"
@@ -108,6 +109,59 @@ assert_file_absent "$SANDBOX/never.ran" "AC4 nothing ran"
 assert_contains "$out" "BLOCKED: environment: verify-slot" "AC4 the message says how the stage ends"
 release t "$HOLDER"
 
+# AC2: a place belongs to the run and issue. as <issue> <cmd...>: a claim of it.
+as() { local _i="$1"; shift; TALOS_RUN_PID="$$" TALOS_ADMISSION_ISSUE="$_i" TALOS_ADMISSION_DIRECT=1 python3 -I "$ADM" run --slots 1 -- "$@"; }
+hold p
+TALOS_ADMISSION_WAIT_S=1 as 1 true 2>/dev/null
+: > "$SANDBOX/order"
+as 2 bash -c 'echo later >> "$1"' _ "$SANDBOX/order" 2> "$SANDBOX/w.l" &
+l=$!; queued "$SANDBOX/w.l"
+as 1 bash -c 'echo first >> "$1"; sleep 1' _ "$SANDBOX/order" 2> "$SANDBOX/w.f" &
+f=$!; queued "$SANDBOX/w.f"
+release p "$HOLDER"; wait "$f" "$l"
+assert_eq "first later" "$(tr '\n' ' ' < "$SANDBOX/order" | sed 's/ $//')" "AC2 a waiter that gave up and tries again keeps its place"
+hold q1; TALOS_ADMISSION_WAIT_S=1 as 1 true 2>/dev/null; release q1 "$HOLDER"
+TALOS_ADMISSION_WAIT_S=1 as 2 true 2>/dev/null
+assert_eq "76" "$?" "AC2 a later claim does not overtake a place that has just given up"
+TALOS_ADMISSION_HOLD_S=0 TALOS_ADMISSION_WAIT_S=1 as 2 true 2>/dev/null
+assert_eq "0" "$?" "AC2 an absent place stops holding the slot after a while"
+rm -rf "${TALOS_ADMISSION_DIR:?}"
+hold q2
+bash -c 'TALOS_RUN_PID=$$ TALOS_ADMISSION_ISSUE=1 TALOS_ADMISSION_WAIT_S=1 python3 -I "$1" run --slots 1 -- true; :' _ "$ADM" 2>/dev/null
+release q2 "$HOLDER"
+TALOS_ADMISSION_WAIT_S=1 as 2 true 2>/dev/null
+assert_eq "0" "$?" "AC2 the place ends when its run is gone"
+
+# AC4: a wait inside a stage's tool call never comes out of the verify's timeout:
+# the call that queued runs nothing, and the next one has the slot at once.
+rm -rf "${TALOS_ADMISSION_DIR:?}"; rm -f "$SANDBOX/turn.ran"
+hold h1
+TALOS_RUN_PID="$$" TALOS_ADMISSION_HANDOVER_S=0 bash "$GS/pipeline-verify.sh" --issue 1 -- touch "$SANDBOX/turn.ran" 2> "$SANDBOX/w.h" &
+h=$!; queued "$SANDBOX/w.h"; release h1 "$HOLDER"; wait "$h"
+assert_eq "76 absent" "$? $([ -e "$SANDBOX/turn.ran" ] && echo ran || echo absent)" "AC4 a stage call that queued runs nothing"
+assert_contains "$(cat "$SANDBOX/w.h")" "Run the same command again now" "AC4 and says to run it again"
+TALOS_RUN_PID="$$" TALOS_ADMISSION_HANDOVER_S=0 TALOS_ADMISSION_WAIT_S=1 bash "$GS/pipeline-verify.sh" --issue 1 -- touch "$SANDBOX/turn.ran" >/dev/null 2>&1
+assert_eq "0 ran" "$? $([ -e "$SANDBOX/turn.ran" ] && echo ran || echo absent)" "AC4 the next call takes its turn at once"
+
+# AC1: a ticket its owner removes under our feet is not an unusable directory.
+cat > "$SANDBOX/race.py" <<'TALOS_raceHn5Tq8Wb3Kd'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("adm", sys.argv[1])
+adm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adm)
+root = sys.argv[2]
+open(os.path.join(root, "ticket.000000000000001"), "w").close()
+real = os.unlink
+def gone(path, *a, **k):
+    real(path, *a, **k)
+    raise FileNotFoundError(path)
+adm.os.unlink = gone
+adm.is_head(root, os.path.join(root, "ticket.000000000000002"))
+print("ok")
+TALOS_raceHn5Tq8Wb3Kd
+mkdir -p "$SANDBOX/race"
+assert_eq "ok" "$(python3 -I "$SANDBOX/race.py" "$ADM" "$SANDBOX/race" 2>&1 | tail -n 1)" "AC1 a ticket removed by its owner does not end the claim"
+
 # A stage's timeout does not count the wait: the supervisor adds it back.
 TMO="$(sed -n "/read -r -d '' _TMO_PL <<'PLEOF'/,/^PLEOF\$/p" "$TALOS_ROOT/scripts/pipeline-agent.sh" | sed '1d;$d')"
 mkdir -p "$SANDBOX/waited"
@@ -196,13 +250,40 @@ assert_eq "76" "$(cat "$STUB_DIR/vrc" 2>/dev/null)" "AC4 QA's verification behin
 assert_contains "$OUT" "stop action=wait reason=verify-slot" "AC4 the run ends on a retryable wait" "$(cat "$ERR")"
 assert_eq "" "$(labelled)" "AC4 no label, no attempt, no BLOCKED verdict"
 
-# A verify timeout after a wait is the wait's fault, not the PR's.
+# The ending decides, not the record: <record>|<final message>|<stop line>.
+while IFS='|' read -r rec msg want; do
+  fx 600000 '' "$QA"
+  printf 'printf "%%s\\n" "%s" > "${TALOS_ADMISSION_WAIT_DIR:?}/00000000000000000001-1"\n' "$rec" > "$STUB_DIR/hook.qa.1"
+  printf '%s\n' "$msg" > "$STUB_DIR/message.qa"
+  rn --issue 9 --max-iterations 1
+  assert_contains "$OUT" "$want" "AC4 record '$rec', ending '$msg'" "$(cat "$ERR")"
+done <<'TALOS_endingsRk4Pz9Vd2Ma'
+3 waiting|BLOCKED: verify: timed out after 600000 ms|stop action=wait reason=verify-slot
+3 held|BLOCKED: verify: timed out after 600000 ms|stop reason=verify-timeout
+3 timeout|BLOCKED: the suite needs a secret|stop reason=stage-blocked
+TALOS_endingsRk4Pz9Vd2Ma
 fx 600000 '' "$QA"
-printf '%s\n' 'printf "3 held\n" > "${TALOS_ADMISSION_WAIT_DIR:?}/00000000000000000001-1"' > "$STUB_DIR/hook.qa.1"
-printf 'BLOCKED: verify: timed out after 600000 ms\n' > "$STUB_DIR/message.qa"
-rn --issue 9 --max-iterations 3
-assert_contains "$OUT" "stop action=wait reason=verify-slot" "AC4 a timeout after a slot wait is a wait, not a block" "$(cat "$ERR")"
-assert_eq "" "$(labelled)" "AC4 and writes no label"
+printf '%s\n' 'printf "3 timeout\n" > "${TALOS_ADMISSION_WAIT_DIR:?}/00000000000000000001-1"' > "$STUB_DIR/hook.qa.1"
+printf 'FAIL: AC1 broke\n' > "$STUB_DIR/message.qa"
+rn --issue 9 --max-iterations 1
+assert_contains "$(journal)" "agent developer" "AC4 a QA FAIL after a slot timeout still gets its fix round" "$(cat "$ERR")"
+
+# The driver retries a verify-slot wait soon, never further and further apart.
+fx 600000 '' "$QA" "$QA"
+printf 'BLOCKED: environment: verify-slot\n' > "$STUB_DIR/message.qa"
+TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --issue 9 --max-iterations 3
+assert_contains "$(cat "$ERR")" "wait-retry sleep=60 reason=verify-slot attempt=2" "AC2 the retried wait does not back off past its place"
+
+# `done`, for the LLM loop: the ending is a wait, nothing is recorded.
+while IFS='|' read -r msg want; do
+  fx 600000 '' "$QA"; : > "$STUB_DIR/journal"
+  out="$(printf '%s\n' "$msg" | bash "$GS/talos.sh" done developer --issue 9 --verdict BLOCKED --summary-file - 2>"$ERR")"
+  assert_contains "$out" "next=$want" "AC4 done answers $want to '$msg'" "$(cat "$ERR")"
+  assert_eq "" "$(labelled)$(journal | grep '^hooks post_stage' || :)" "AC4 done records nothing for '$msg'"
+done <<'TALOS_doneQx7Lm3Ns8Jw'
+BLOCKED: environment: verify-slot|redispatch
+BLOCKED: environment: stop-requested|stop
+TALOS_doneQx7Lm3Ns8Jw
 
 # AC6: the driver's teardown after a timed-out verify never waits.
 fx 600000 ', "teardown": ["touch torn.driver"]' "$QA"
@@ -251,5 +332,60 @@ assert_contains "$(cat "$SANDBOX/run.out")" "stop reason=stop-requested" "AC5 th
 assert_contains "$(head -n 2 "$SANDBOX/.git/talos-fix-resume.12" 2>/dev/null | tr '\n' ' ')" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa qa" \
   "AC5 the fix round is kept for the next run" "$(cat "$SANDBOX/run.out" "$SANDBOX/run.err")"
 release s "$HOLDER"
+
+# A red check that got no slot is still owed, and after any wait it looks again.
+mv "$GS/pipeline-criteria.sh" "$GS/criteria-real.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'd="${STUB_DIR:?}"; echo "criteria $*" >> "$d/journal"' \
+  '[ "$1" != red-check ] || [ ! -f "$d/hook.red" ] || . "$d/hook.red"' > "$GS/pipeline-criteria.sh"
+DEV='action=dispatch stage=developer issue=9'
+owed="$SANDBOX/.git/talos-red-owed.12"
+devfx() {
+  rm -f "${SANDBOX:?}/.git"/talos-red-owed.*
+  fx 600000 '' "$DEV"
+  printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:dev"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
+  printf 'https://github.com/acme/widget/pull/12\nimplemented\n' > "$STUB_DIR/message.developer"
+}
+devfx
+# No slot three times over, so a driver that only loops on it still ends.
+echo 'echo x >> "$d/red.n"; [ "$(grep -c . "$d/red.n")" -gt 3 ] || exit 76' > "$STUB_DIR/hook.red"
+rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop action=wait reason=verify-slot" "AC4 a red check with no slot ends the run on the wait" "$(cat "$ERR")"
+assert_file_exists "$owed" "AC4 and the check is still owed"
+rm -f "$STUB_DIR/hook.red"; : > "$STUB_DIR/journal"
+printf '%s\n' 'action=dispatch stage=reviewer pr=12 issue=9' > "$STUB_DIR/next.seq"
+printf 'APPROVED: ok\n' > "$STUB_DIR/message.reviewer"
+rn --issue 9 --max-iterations 1
+assert_eq "criteria red-check agent reviewer" \
+  "$(journal | grep -oE '^(criteria red-check|agent reviewer)' | tr '\n' ' ' | sed 's/ $//')" \
+  "AC4 the next run does it before the review" "$(cat "$ERR")"
+assert_file_absent "$owed" "AC4 once done it is no longer owed"
+printf 'printf "closed\\n" > "$d/pr-state.12"\n' > "$SANDBOX/gone.closed"
+printf 'printf "open\\npipeline:blocked\\n" > "$d/pr-state.12"\n' > "$SANDBOX/gone.blocked"
+for gone in closed blocked; do
+  devfx
+  { printf '%s\n' 'printf "3 held\n" > "${TALOS_ADMISSION_WAIT_DIR:?}/00000000000000000001-1"'
+    cat "$SANDBOX/gone.$gone"
+    printf '%s\n' 'echo "red-check: MISMATCH AC1"; exit 1'; } > "$STUB_DIR/hook.red"
+  rn --issue 9 --max-iterations 1
+  assert_eq "0" "$(journal | grep -cE '^(criteria revise-spec|vcs comment-issue 9|vcs label-pr 12 --add pipeline:blocked)')" \
+    "AC4 after a wait a $gone PR gets no write" "$(cat "$ERR")"
+done
+mv "$GS/criteria-real.sh" "$GS/pipeline-criteria.sh"
+
+# AC5: the unfinished work of a developer that got no slot leaves the checkout.
+git init -q --bare "$HOME/origin-1737.git"
+git remote set-url origin "$HOME/origin-1737.git" 2>/dev/null || git remote add origin "$HOME/origin-1737.git"
+printf '/*\n!/work.txt\n' >> .git/info/exclude
+printf 'one\n' > work.txt
+git add -f work.txt && git commit -qm work && git branch -qM main && git push -q origin main
+fx 600000 '' 'action=dispatch stage=qa pr=12 issue=9'
+printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "- [ ] AC1 the suite is green (prose: fixture)", "state": "open"}' > "$STUB_DIR/view-issue.9"
+printf 'FAIL: the suite broke\n' > "$STUB_DIR/message.qa.1"
+printf '%s\n' "cd '$SANDBOX' && git checkout -qb fix/issue-9-x && git push -q origin fix/issue-9-x 2>/dev/null && printf 'unfinished\n' >> work.txt" > "$STUB_DIR/hook.developer.1"
+printf 'BLOCKED: environment: verify-slot\n' > "$STUB_DIR/message.developer"
+rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop action=wait reason=verify-slot" "AC5 the developer's slot wait ends the run" "$(cat "$ERR")"
+assert_eq "one refs/talos/wip/9/developer" "$(tail -n 1 work.txt) $(git for-each-ref --format='%(refname)' refs/talos/wip)" \
+  "AC5 its uncommitted work is saved and out of the checkout" "$(cat "$ERR")"
 
 finish
