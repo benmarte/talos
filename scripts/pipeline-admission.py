@@ -102,6 +102,7 @@ def adaptive(root, slots, loads, now):
         limit, changed = slots, 0.0
     if loads is None:
         return limit
+    last = limit
     one, five, fifteen = loads
     if one > HIGH_LOAD and five > HIGH_LOAD and limit > 1 and now - changed >= SUSTAIN_S:
         limit -= 1
@@ -109,8 +110,12 @@ def adaptive(root, slots, loads, now):
         limit += 1
     else:
         return limit
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"limit": limit, "changed": now}, f)
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"limit": limit, "changed": now}, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        return last  # not recorded, so not applied: the slots still work
     return limit
 
 
@@ -335,7 +340,8 @@ ENDINGS = {
 
 def run(slots, command):
     env = dict(os.environ)
-    for name in ("TALOS_ADMISSION_DIRECT", "TALOS_ADMISSION_ISSUE"):
+    # The wait records too: a test could otherwise extend its stage's timeout.
+    for name in ("TALOS_ADMISSION_DIRECT", "TALOS_ADMISSION_ISSUE", "TALOS_ADMISSION_WAIT_DIR"):
         env.pop(name, None)  # this claim's, not one the command makes
     fd = None
     # A nested claim would wait on its own parent.

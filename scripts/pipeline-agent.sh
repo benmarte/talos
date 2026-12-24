@@ -2170,8 +2170,8 @@ sub stop_group {
   kill 'KILL', -$pid;
 }
 # A wait for a verify slot is not the stage's work (#1737): when the alarm fires,
-# the seconds pipeline-admission.py recorded since the last one are added.
-my $credited = 0;
+# the seconds pipeline-admission.py recorded since the last one are added. The
+# records outlive a failover: those of an earlier attempt are counted as credited.
 sub slot_waited {
   my ($dir, $sum) = ($ENV{TALOS_ADMISSION_WAIT_DIR}, 0);
   return 0 unless $dir && opendir(my $dh, $dir);
@@ -2182,6 +2182,7 @@ sub slot_waited {
   }
   return $sum;
 }
+my $credited = slot_waited();
 $SIG{ALRM} = sub {
   return if $reaped;
   my $waited = slot_waited();

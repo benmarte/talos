@@ -12510,9 +12510,13 @@ _talos_run_record_pr_opened() {
 #     fault never blocks it.
 # With admission.verify_slots set (#1737) it queues for a slot, the lease
 # renewed. Until it has run it is owed, on disk, to whichever run next touches
-# the PR: a wait that gets no slot ends the run on `wait reason=verify-slot`, or
-# with `later` (a wait follows anyway) just returns. After any wait the issue and
-# the PR are read again, and nothing is written on a closed or blocked one.
+# the PR, and that run goes on to no stage or merge without it: no slot ends the
+# run on `wait reason=verify-slot`, an issue another run holds on `wait
+# reason=lease`, an unreadable head on `stop reason=head-unresolved`, a ledger,
+# lock or owed marker that cannot be used on `stop reason=state-unavailable`.
+# With `later` (a wait follows anyway) it just returns, still owed. After any wait
+# the issue and the PR are read again, and nothing is written on a closed or
+# blocked one.
 _talos_run_owed_file() {
   local _l
   _l="$(_talos_lease_file)" || return 1
@@ -12534,14 +12538,21 @@ _talos_run_red_check() {
   [ ! -f "$_f" ] || return 0
   : > "$_f" || _talos_stop scratch-unavailable
   if _talos_run_slots_on; then
-    _o="$(_talos_run_owed_file "$_pr")" && : > "$_o" || _talos_warn red-owed-unwritten "pr=$_pr"
+    # A run that then gets no slot would forget a check it could not record.
+    _o="$(_talos_run_owed_file "$_pr")" && : > "$_o" || _talos_stop state-unavailable
   fi
   while :; do
     _talos_cap _vcs pr-head "$_pr"
     _head="${_OUT%%$'\n'*}"
     if [ "$_RC" -ne 0 ] || [ -z "$_head" ]; then
-      _talos_relay red-check "pr-head unreadable for PR #$_pr; red-check skipped"
-      return 0
+      if ! _talos_run_slots_on; then
+        _talos_relay red-check "pr-head unreadable for PR #$_pr; red-check skipped"
+        return 0
+      fi
+      rm -f "$_f"
+      _talos_relay red-check "pr-head unreadable for PR #$_pr; red-check still owed"
+      [ -z "$_later" ] || return 0
+      _talos_stop head-unresolved
     fi
     if ! _talos_run_slots_on; then
       _talos_run_capture red-check bash "$SCRIPT_DIR/pipeline-criteria.sh" red-check "$_n" "$_head" < /dev/null
@@ -12549,8 +12560,18 @@ _talos_run_red_check() {
     fi
     _mine=0
     ! _talos_lease_mine "$_n" || _mine=1
-    # Another run holds the issue: the check stays owed, to that run.
-    [ "$_mine" -eq 1 ] || _talos_lease acquire "$_n" >/dev/null 2>&1 || { rm -f "$_f"; return 0; }
+    if [ "$_mine" -eq 0 ]; then
+      _rc=0
+      _talos_lease acquire "$_n" > "$_CFG_CACHE_DIR/lease.line" || _rc=$?
+      if [ "$_rc" -ne 0 ]; then
+        rm -f "$_f"
+        [ -z "$_later" ] || return 0
+        [ "$_rc" -eq 1 ] || _talos_stop state-unavailable
+        # Another run holds the issue: the check stays owed, to that run.
+        _talos_emit stop "action=wait reason=lease retry_after_s=$(_talos_lease_retry_s "$(cat "$_CFG_CACHE_DIR/lease.line")" "$(_talos_now)")"
+        _talos_end
+      fi
+    fi
     _talos_run_slot_begin
     _talos_run_capture red-check _talos_run_renewing "$_n" bash "$SCRIPT_DIR/pipeline-criteria.sh" red-check "$_n" "$_head" < /dev/null
     [ "$_mine" -eq 1 ] || _talos_lease_release "$_n"
