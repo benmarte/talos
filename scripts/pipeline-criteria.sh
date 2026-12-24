@@ -225,7 +225,9 @@
 #       entry uses the runner above. A malformed entry is skipped with one
 #       stderr note naming its index. A path outside [A-Za-z0-9_./()[]-] that an
 #       entry matches is `verdict BLOCKED spec`, exit 4; nothing runs.
-#   pipeline-criteria.sh spec-check <spec-file>|-
+#   pipeline-criteria.sh spec-check <spec-file>|-|--document
+#       --document (#1726) reads a `view-issue --spec` JSON object from stdin
+#       instead: the latest PM spec, else the issue body.
 #       Would qa-run accept this spec's `Tests:` line (#594)? Pure text, the
 #       parser qa-run uses; `talos.sh done pm` runs it on the spec the PM just
 #       posted. `-`, /dev/stdin or a named pipe reads the spec from stdin (#892);

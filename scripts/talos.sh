@@ -932,7 +932,9 @@
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
 # run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread label-failed
-#   stop: label-failed (#1726: a parked spec's block label was not written) usage scripts-missing python-missing scratch-unavailable config-unreadable
+#   stop: label-failed (#1726: a parked spec's block label was not written; a `done`
+#         that fails after a spec repair ends the run on its own stop line, so
+#         label-failed there is pipeline:dev not removed) usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
 #         budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread
@@ -7833,6 +7835,14 @@ else:
     print(" ".join([qa, keys[0], mks[0] if len(mks) == 1 else "", tss[0] if len(tss) == 1 else ""]))
 '
 
+# _talos_token_login (#1726): the login the claim read from `current-user`, so
+# the token's own. An issues.assignee or identity.name claim may name anyone and
+# is never an author to trust: nothing is printed then.
+_talos_token_login() {
+  case "${TALOS_CURRENT_USER:-}" in '' | *[!A-Za-z0-9._@-]*) return 0 ;; esac
+  [ "${TALOS_CLAIM_STATE:-}" != "on:$TALOS_CURRENT_USER" ] || printf '%s' "$TALOS_CURRENT_USER"
+}
+
 # _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
 # routing read that must never stop or print: an identity that cannot be
 # resolved counts markers.trusted_authors alone (none with that unset) and
@@ -7849,10 +7859,8 @@ _talos_spec_trust() {
   [ "$(cfg markers.verify_authors)" != "false" ] || return 0
   _TRUST_ON=1
   _TRUST_SET="$(cfg markers.trusted_authors)"
-  # The login the collect already resolved (claiming on) costs no second read.
-  _u="$(python3 -I -c 'import json, sys
-m = json.load(open(sys.argv[1])).get("me")
-print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null)" || _u=""
+  # The login the claim already read costs no second read.
+  _u="$(_talos_token_login)"
   [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
   _u="${_u%%$'\n'*}"
   if [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]]; then
@@ -7871,13 +7879,11 @@ _talos_route_document() {
     _OUT="$(cat "$_file")" && [ -n "$_OUT" ]
     return
   fi
-  # The login collect already read vets the spec's authors: one /user per next.
+  # The token's login, already read, vets the spec's authors: one /user per next.
+  # Unknown, the verb reads it itself, so `done pm` judges the same document.
   if [ "${_TALOS_RL_MODE:-}" = next ]; then
-    _me="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("me") or "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null)"
-    case "$_me" in
-      '' | *[!A-Za-z0-9._@-]*) ;;
-      *) mkdir -p "$_d" && printf '%s' "$$" > "$_d/owner" && printf '%s\n' "$_me" > "$_d/user" && _pass="$_d" ;;
-    esac
+    _me="$(_talos_token_login)"
+    [ -z "$_me" ] || { mkdir -p "$_d" && printf '%s' "$$" > "$_d/owner" && printf '%s\n' "$_me" > "$_d/user" && _pass="$_d"; }
   fi
   TALOS_PASS_CACHE="$_pass" _talos_cap _vcs view-issue "$1" --spec
   if [ "${_TALOS_RL_MODE:-}" = next ]; then
@@ -11822,6 +11828,16 @@ _talos_run_dispatch() {
   _talos_run_warns "$_dout"
   rm -f "${_f:?}"
   _talos_run_map stage
+
+  # #1726: a `done` that fails after a spec repair leaves labels `next` would
+  # misread (pipeline:dev on a finished PR), so its own stop ends the run.
+  case "$_rc:$_a" in
+    0:*) ;;
+    *:"dispatch stage=pm reason=spec-repair "*)
+      _line="$(grep -m 1 '^stop reason=' <<< "$_dout")" || _run_fail decision-write
+      _talos_emit stop "${_line#stop }"
+      _talos_end "$_rc" ;;
+  esac
 
   # 5. What follows, the pass ends the same way the playbook's Step 2 reads
   # `next=`: `stop` ends the run clean; `continue` goes back to `next`. A

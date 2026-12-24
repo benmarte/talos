@@ -144,8 +144,7 @@ assert_contains "$(cat log)" 'label-pr 12 --remove pipeline:blocked' 'AC53 and t
 # The same repair, where pipeline:dev cannot be removed: nothing runs after it.
 issue pipeline:blocked "$bad"; rm -f .git/talos-lease.ledger prompts; : > log; touch nodev
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 3 2>err)
-assert_contains "$out" 'stop reason=label-failed' 'AC53 a repair that keeps pipeline:dev ends the run'
-assert_eq 1 "$(grep -c '^record-attempt 9 ' log)" 'AC53 and starts no developer or review'
+assert_eq 'stop reason=label-failed' "$(tail -n 1 <<< "$out")" 'AC53 a repair that keeps pipeline:dev ends the run, with nothing after it'
 rm nodev
 # Conditional QA as the only PR stage, on a conflicting PR: the gate answers the
 # same on every turn of the repair loop.
@@ -179,7 +178,7 @@ assert_contains "$out" 'stage=developer' 'AC53 claim login differs: the spec the
 as_token 'Greet politely.' "$bad"; nx --issue 9
 assert_contains "$out" 'stage=pm' 'AC51 claim login differs: an unmapped PM spec is refused'
 printf '%s' '{"comments":[{"author":{"login":"talos-user"},"body":"x\n\nspec: key=spec-0123456789abcdef\n\n<!-- talos:spec -->"}]}' > comments
-pr reviewer; mine alice; issue pipeline:review "$good"; nx
+pr reviewer; mine alice; as_token "$good" "$good"; issue pipeline:review "$good"; nx
 assert_contains "$out" 'reason=spec-changed pr=12' 'AC52 claim login differs: the token still authors the PR stamp'
 state; mine talos-user; claim self; as_token "$bad" "$good"; nx --issue 9
 assert_eq '1' "$(grep -c ' user$' "$GH_LOG")" 'AC54 a claim by the token login reads it once'
