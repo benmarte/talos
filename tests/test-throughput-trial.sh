@@ -66,6 +66,7 @@ issues() { python3 -I -c 'import json, sys; print(" ".join(str(json.loads(l)["is
 assert_eq "8 9" "$(emit | issues)" \
   "AC61 stale approvals, blocked, owner-held and leased PRs are not handed off"
 assert_eq "8 9 14" "$(emit --qa-after-ci | issues)" "AC61 QA that waits on CI is a handoff"
+assert_eq "9/" "$(emit --only 9 | issues)/$(emit --only '' | issues)" "AC61 only the proven PRs are recorded"
 emit >> "$EMITTED"
 assert_eq "" "$(emit)" "AC61 the same head is handed off once"
 # A failed head is not evidence again until it moves or the failed gate passes.
@@ -127,7 +128,7 @@ assert_eq "$(printf 'ready qa\nqa qa,reviewer')" "$out" "AC61 the roles with no 
 
 # The driver writes the evidence while it routes: the real collect, router and
 # provider verbs over PR 109 (issue 9), with a small fake GitHub behind `gh`.
-export TALOS_RETRY_SLEEP_SCALE=0 GH_WORLD="$SANDBOX/world.json" TMPDIR="$SANDBOX/tmp"
+export TALOS_RETRY_SLEEP_SCALE=0 GH_WORLD="$SANDBOX/world.json" TMPDIR="$SANDBOX/tmp" XDG_RUNTIME_DIR="$SANDBOX/run"
 mkdir -p "$SANDBOX/bin" "$TMPDIR"
 cat > "$SANDBOX/bin/gh" <<'TALOS_ghfakeHs7pLq3Nd'
 #!/usr/bin/env python3
@@ -148,7 +149,8 @@ while i < len(argv):
         path, i = argv[i], i + 1
 world = json.load(open(os.environ["GH_WORLD"]))
 rest = re.sub(r"^repos/[^/]+/[^/]+/?", "", path)
-sha = "%040x" % 9
+sha = world.get("head") or "%040x" % 9
+second = world.get("second")
 repo = {"full_name": "o/r"}
 ROLES = {"qa:pass": "qa", "docs:done": "docs", "review:approved": "reviewer", "security:approved": "security"}
 pr = {"number": 109, "title": "PR", "state": "open", "draft": world["draft"], "body": "Closes #9",
@@ -156,9 +158,11 @@ pr = {"number": 109, "title": "PR", "state": "open", "draft": world["draft"], "b
       "labels": [{"name": l} for l in world["labels"]]}
 issue = {"number": 9, "title": "t", "body": "- [ ] AC1. x (test)", "labels": [], "state": "open",
          "user": {"login": "tester"}, "assignees": [{"login": "tester"}]}
+pr2 = dict(pr, number=110, body="Closes #10", head=dict(pr["head"], ref="fix/issue-10-x"))
+issue2 = dict(issue, number=10)
 status, body = 200, None
 if rest.startswith("pulls?"):
-    body = [pr]
+    body = [pr, pr2] if second else [pr]
 elif rest == "pulls/109":
     # Each read takes the next answer; the last one repeats.
     seen = world["mergeable"]
@@ -166,18 +170,21 @@ elif rest == "pulls/109":
     if len(seen) > 1:
         world["mergeable"] = seen[1:]
         json.dump(world, open(os.environ["GH_WORLD"], "w"))
-elif rest.startswith("pulls/109/files"):
+elif rest == "pulls/110":
+    body = dict(pr2, mergeable=True)
+elif rest.startswith(("pulls/109/files", "pulls/110/files")):
     body = []
 elif rest.startswith("issues?"):
-    body = [issue]
-elif rest.startswith("issues/109/comments"):
+    body = [issue, issue2] if second else [issue]
+elif rest.startswith(("issues/109/comments", "issues/110/comments")):
     texts = ["ok\n<!-- talos:approval sha=%s role=%s -->" % (sha, ROLES[l]) for l in world["labels"]]
+    texts += [second] if rest.startswith("issues/110/") else world["comments"]
     body = [{"id": k, "body": b, "user": {"login": "tester"}, "created_at": "2026-01-01T00:00:00Z"}
-            for k, b in enumerate(texts + world["comments"], 1)]
-elif rest.startswith("issues/9/comments"):
+            for k, b in enumerate(texts, 1)]
+elif rest.startswith(("issues/9/comments", "issues/10/comments")):
     body = []
-elif rest == "issues/9":
-    body = issue
+elif rest in ("issues/9", "issues/10"):
+    body = issue if rest == "issues/9" else issue2
 elif rest.startswith("commits/%s/check-runs" % sha):
     if world["checks"] == "unreadable":
         status = 500
@@ -213,6 +220,7 @@ json.dump({"draft": draft == "true", "labels": labels.split(), "checks": checks,
   printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","markers":{"verify_authors":false},"merge":{"auto":true,"required_checks":["ci"]},"verify":{"qa_mode":"ci"},"roles":{"adversarial":false},"pr":{"draft":%s}}' \
     "$1" > "$PIPELINE_CONFIG"
   rm -f "${SANDBOX:?}/.git/talos/events.jsonl"
+  rm -rf "${SANDBOX:?}/run"   # `next` reuses the assignee map for two minutes
 }
 next_() {
   rm -f "${SANDBOX:?}/.git/talos-lease.ledger"   # a leased issue is never a candidate
@@ -258,6 +266,91 @@ world false "$ALL" pending
 bash "$GS/pipeline-status-file.sh" collect > "$SANDBOX/collect.cache" 2>"$SANDBOX/err"
 TALOS_COLLECT_CACHE="$SANDBOX/collect.cache" next_
 assert_eq_ctx "ci" "$(recorded)" "AC61 a state cached by run is as good as next's own" "$(cat "$SANDBOX/err")"
+
+# patch <file> <python statement over the loaded JSON `d`>
+patch() {
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+exec(sys.argv[2])
+json.dump(d, open(sys.argv[1], "w"))' "$1" "$2"
+}
+world false "$ALL" pending
+patch "$GH_WORLD" 'd["head"] = "b" * 40'   # pushed since the collect
+TALOS_COLLECT_CACHE="$SANDBOX/collect.cache" next_
+assert_eq_ctx "" "$(recorded)" "AC61 a head that moved since the collect is not recorded" "$(cat "$SANDBOX/err")"
+
+# Two PRs in one state, `next` answers the first: only the proof reads the
+# second one's spec stamp.
+world false "$ALL" success
+patch "$GH_WORLD" 'd["second"] = "ok"'
+next_
+assert_eq_ctx "merge merge" "$(recorded)" "AC61 two proven PRs are both recorded" "$ANSWER | $(cat "$SANDBOX/err")"
+world false "$ALL" success
+patch "$GH_WORLD" 'd["second"] = "spec: key=spec-0000000000000000\n<!-- talos:spec -->"'
+next_
+assert_eq_ctx "merge" "$(recorded)" "AC61 a second PR built from an older spec is not" "$ANSWER | $(cat "$SANDBOX/err")"
+
+world false "$ALL" success
+patch "$PIPELINE_CONFIG" 'd["merge"]["required_checks"] = []'
+next_
+assert_eq_ctx "merge" "$(recorded)" "AC61 GitHub with no required checks records as before" "$(cat "$SANDBOX/err")"
+
+# GitLab and Azure through `next`, over a collected state of one PR (9).
+HEAD9=1111111111111111111111111111111111111111
+CACHE="$SANDBOX/provider.cache"
+# provider <provider> <stage> <required checks, JSON>
+provider() {
+  printf '{"prs":[{"n":9,"issue":9,"head":"%s","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"inflight":[],"owners":[],"capped":[],"priority":{},"me":"tester","theirs":[],"unassigned":[]}' \
+    "$HEAD9" "$2" > "$CACHE"
+  printf '{"vcs":{"provider":"%s","repo":"widget","azure":{"org_url":"https://dev.azure.com/acme","project":"proj"}},"base_branch":"main","markers":{"verify_authors":false},"merge":{"auto":true,"required_checks":%s},"verify":{"qa_mode":"ci"},"roles":{"adversarial":false}}' \
+    "$1" "$3" > "$PIPELINE_CONFIG"
+  rm -f "${SANDBOX:?}/.git/talos/events.jsonl"
+}
+cached_next() { touch "$CACHE"; TALOS_COLLECT_CACHE="$CACHE" next_; }
+
+export STUB_GITLAB_MR_NOTES='[]'
+export STUB_GITLAB_MR_VIEW='{"iid":9,"sha":"'"$HEAD9"'","state":"opened"}'
+for status in failed success; do
+  provider gitlab ci '[]'
+  export STUB_GITLAB_MR_API='{"sha":"'"$HEAD9"'","merge_status":"can_be_merged","head_pipeline":{"id":501,"sha":"'"$HEAD9"'","status":"'"$status"'"}}'
+  cached_next
+  want=ci; [ "$status" != failed ] || want=""
+  assert_eq_ctx "$want" "$(recorded)" "AC61 gitlab, empty list: head pipeline $status" "$ANSWER | $(cat "$SANDBOX/err")"
+done
+
+# `az` answers the mergeStatus query in tsv; the shared stub does not.
+printf '#!/usr/bin/env bash\ncase "$*" in *"--query mergeStatus"*) echo succeeded; exit 0 ;; esac\nexec "%s" "$@"\n' \
+  "$TALOS_ROOT/tests/stubs/az" > "$SANDBOX/bin/az"
+chmod +x "$SANDBOX/bin/az"
+export STUB_AZURE_PR_THREADS='{"value":[]}'
+export STUB_AZURE_PR_9='{"pullRequestId":9,"status":"active","repository":{"id":"r1","project":{"id":"6ce954b1-ce1f-45d1-b94d-e6bf2464ba2c"}},"lastMergeSourceCommit":{"commitId":"'"$HEAD9"'"}}'
+# evals <status>: one blocking Build policy, never a build attached.
+evals() {
+  export STUB_AZURE_PR_EVALUATIONS='{"value":[{"configuration":{"isBlocking":true,"type":{"id":"0609b952-1397-4640-95ec-e00a01b2c241"},"settings":{"displayName":"CI build"}},"status":"'"$1"'","evaluationId":"00000001-0000-0000-0000-000000000000"}]}'
+}
+for status in rejected approved; do
+  provider azure ci '[]'
+  evals "$status"
+  cached_next
+  want=ci; [ "$status" != rejected ] || want=""
+  assert_eq_ctx "$want" "$(recorded)" "AC61 azure, empty list: blocking policy $status" "$ANSWER | $(cat "$SANDBOX/err")"
+done
+
+# A queued evaluation with no build: measuring never requeues it.
+MARKERS="$SANDBOX/.git/talos/azure-requeue"
+patches() { grep -c -- '\[--method\] \[patch\]' "$GH_LOG" || :; }
+evals queued
+for stage in ready qa; do
+  provider azure "$stage" '["CI build"]'
+  rm -rf "${MARKERS:?}"
+  : > "$GH_LOG"
+  cached_next
+  assert_eq_ctx "$stage 0 no" "$(recorded) $(patches) $([ -d "$MARKERS" ] && echo yes || echo no)" \
+    "AC61 azure at $stage: the proof sends no patch and writes no marker" "$ANSWER | $(cat "$SANDBOX/err")"
+done
+checks() { bash "$GS/pipeline-vcs.sh" pr-checks-required 9 "$@" >/dev/null 2>&1; echo "$?"; }
+assert_eq "2 1" "$(checks) $(patches)" "AC61 the next normal read still requeues once"
+assert_eq "1 1" "$(checks --no-requeue) $(patches)" "AC61 a requeued, still stuck check reads failed without a patch"
 
 # ── AC62: follow-through ─────────────────────────────────────────────────────
 : > "$LOG"
@@ -330,5 +423,34 @@ assert_eq '["o/r#2","o/r#6"]' "$(get "$R" pending)" \
   "AC62 pending is the window's unfinished work, an unrepaired failure included, rejected issues apart"
 assert_eq '["o/r#7"]' "$(get "$R" unknown)" "AC62 unknown lists the window's merges only"
 assert_eq '{"eligible":2,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 backlog is judged at the window's end"
+
+# A QA FAIL the run stops on as flaky or environment, written by the real
+# writers: `done` adds `qa` and the card's `blocked`, then the run its `run_end`.
+export PIPELINE_CONFIG="$SANDBOX/events.pipeline.json"
+printf '{"vcs":{"provider":"github","repo":"o/r"}}' > "$PIPELINE_CONFIG"
+EVENTS="$SANDBOX/.git/talos/events.jsonl"
+hook() { bash "$GS/pipeline-hooks.sh" "$@" >/dev/null 2>&1; }
+qa_() { hook post_stage qa qa "$1" --pr "$1" --verdict "$2" --summary x; }
+qa_fail() { qa_ "$1" FAIL; hook post_stage blocked orchestrator "$1" --pr "$1" --summary x; }
+later() { python3 -I "$TP" report --since 2000-01-01T00:00:00Z --until 2099-01-01T00:00:00Z --log "$EVENTS"; }
+rm -f "${EVENTS:?}"
+mkdir -p "${EVENTS%/*}"
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+for n in 1 2 3; do
+  printf '{"ts":"%s","event":"engineering_handoff","repo":"o/r","issue":%s,"pr":%s,"sha":"a%s"}\n' \
+    "$now" "$n" "$n" "$n" >> "$EVENTS"
+done
+qa_fail 1; hook run_end "stop reason=qa-flaky issue=1 pr=1"
+qa_fail 2; hook run_end "stop reason=environment issue=2 pr=2"
+qa_fail 3; hook stage_start developer 3 --pr 3                  # a real failure
+R="$(later)"
+assert_eq '{"product_failures":1,"infrastructure_failures":2}' "$(get "$R" failures)" \
+  "AC62 a flaky or environment QA failure is not a product defect"
+assert_eq "0" "$(get "$R" engineering.completed)" "AC62 it still leaves completed until QA passes"
+assert_eq "$(python3 -I -c 'print(2 / 3)')" "$(get "$R" engineering.first_pass_yield)" \
+  "AC62 and does not lower first-pass yield"
+qa_ 1 PASS; qa_ 2 PASS; qa_ 3 PASS
+assert_eq '["o/r#1","o/r#2"]' "$(get "$(later)" engineering.issues)" \
+  "AC62 a QA PASS on that head brings it back, a real defect stays out"
 
 finish
