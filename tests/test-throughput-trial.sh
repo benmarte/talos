@@ -220,7 +220,8 @@ json.dump({"draft": draft == "true", "labels": labels.split(), "checks": checks,
   printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","markers":{"verify_authors":false},"merge":{"auto":true,"required_checks":["ci"]},"verify":{"qa_mode":"ci"},"roles":{"adversarial":false},"pr":{"draft":%s}}' \
     "$1" > "$PIPELINE_CONFIG"
   rm -f "${SANDBOX:?}/.git/talos/events.jsonl"
-  rm -rf "${SANDBOX:?}/run"   # `next` reuses the assignee map for two minutes
+  # next reuses the assignee map for two minutes
+  rm -rf "${SANDBOX:?}/run"
 }
 next_() {
   rm -f "${SANDBOX:?}/.git/talos-lease.ledger"   # a leased issue is never a candidate
