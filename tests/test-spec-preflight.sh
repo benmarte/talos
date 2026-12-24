@@ -15,7 +15,8 @@ echo "$*" >> "$FX/log"
 # The real spec read and author filter, for the cases about who is trusted.
 if [ -f "$FX/real" ]; then case "$*" in current-user | 'view-issue '*' --spec') exec bash "$REAL_VCS" "$@" ;; esac; fi
 case "$1" in
-  view-issue) [ "${3:-}" != --spec ] || [ ! -f "$FX/offline" ] || exit 3; cat "$FX/$2" ;;
+  view-issue) [ "${3:-}" != --spec ] || [ ! -f "$FX/once" ] || { rm "$FX/once"; exit 3; }
+    [ "${3:-}" != --spec ] || [ ! -f "$FX/offline" ] || exit 3; cat "$FX/$2" ;;
   read-comments) cat "$FX/comments" ;;
   current-user) echo tester ;;
   record-attempt) [ ! -f "$FX/full" ] && { [ ! -f "$FX/max" ] || [ "$(grep -c "^record-attempt $2 $3" "$FX/log")" -le "$(cat "$FX/max")" ]; } ;;
@@ -28,6 +29,7 @@ case "$1" in
   pr-head) printf '%040d\n' 0 ;;
   batch-members) cat "$FX/members" 2>/dev/null ;;
   label-issue) [ ! -f "$FX/nolabel" ] || exit 1
+    [ ! -f "$FX/undev" ] || [ "$*" != "label-issue 9 --remove pipeline:dev" ] || cp "$FX/undev" "$FX/9"
     [ ! -f "$FX/nodev" ] || [ "$*" != "label-issue 9 --remove pipeline:dev" ] || exit 1
     case "$*" in "label-issue 9 --add pipeline:blocked") [ ! -f "$FX/drop9" ] || cp "$FX/drop9" "$FX/state" ;; esac ;;
 esac
@@ -35,7 +37,10 @@ TALOS_Ja3tUv6xkgpQ82
 cat > gs/pipeline-agent.sh <<'TALOS_Hn4wPz8cVbT1'
 cat > "$FX/prompt"; cat "$FX/prompt" >> "$FX/prompts"
 # The PM asked for a repair posts the corrected spec.
-if grep -q 'Correct only the Tests' "$FX/prompt" && [ -f "$FX/fixed" ]; then cp "$FX/fixed" "$FX/9"; fi
+if grep -q 'Correct only the Tests' "$FX/prompt" && [ -f "$FX/fixed" ]; then
+  cp "$FX/fixed" "$FX/9"
+  [ ! -f "$FX/flaky" ] || mv "$FX/flaky" "$FX/once"
+fi
 echo corrected
 TALOS_Hn4wPz8cVbT1
 cfg() { printf '{"vcs":{"provider":"github"},"pr":{"draft":true},"roles":{"pm":%s,"qa":%s,"pm_skip_when_spec_present":true,"validator":false,"docs":true,"security":true,"adversarial":true},"pipeline":{%s}}' "$1" "$2" "${3:-}" > "$PIPELINE_CONFIG"; }
@@ -146,6 +151,18 @@ issue pipeline:blocked "$bad"; rm -f .git/talos-lease.ledger prompts; : > log; t
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 3 2>err)
 assert_eq 'stop reason=label-failed' "$(tail -n 1 <<< "$out")" 'AC53 a repair that keeps pipeline:dev ends the run, with nothing after it'
 rm nodev
+# Only the spec read inside `done` fails after a repair, on a PR with no stamp.
+echo '{}' > comments; pr reviewer; issue pipeline:ready "$bad"
+issue pipeline:dev "$good" '' fixed; issue spec:ready "$good" '' undev
+printf '{"state":"open","labels":[],"headRefName":"fix/issue-9-x","comments":[]}' > pr
+rm -f .git/talos-lease.ledger prompts; : > log; touch flaky
+out=$(bash gs/talos.sh run --issue 9 --max-iterations 3 2>err)
+assert_contains "$(cat log)" 'label-issue 9 --remove pipeline:dev' 'AC53 an unread spec still drops pipeline:dev'
+assert_eq 'stop reason=state-unavailable' "$(tail -n 1 <<< "$out")" 'AC53 and ends the run, with nothing after it'
+nx --issue 9
+assert_contains "$out" 'pr=12' 'AC53 the next run adopts the PR'
+assert_not_contains "$out" 'stage=developer' 'AC53 and sends no developer to an open PR'
+rm undev
 # Conditional QA as the only PR stage, on a conflicting PR: the gate answers the
 # same on every turn of the repair loop.
 printf 'exit 3\n' > gs/pipeline-mergebase.sh
@@ -168,7 +185,7 @@ done
 # issues.assignee names someone other than the token: that login claims, but only
 # the token's login and trusted_authors may author the spec.
 rm -f conflicts max; touch real; export REAL_VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh" STUB_CURRENT_USER=talos-user
-as_token() { issue pipeline:dev "$1"; export STUB_ISSUE_BODY="$1"STUB_ISSUE_LABELS_JSON='[{"name":"pipeline:dev"}]'
+as_token() { issue pipeline:dev "$1"; export STUB_ISSUE_BODY="$1" STUB_ISSUE_LABELS_JSON='[{"name":"pipeline:dev"}]'
   export STUB_ISSUE_COMMENTS_JSON="$(python3 -I -c 'import json,sys; print(json.dumps([{"user":{"login":"talos-user"},"body":"**PM spec:**\n"+sys.argv[1]}]))' "$2")"; }
 claim() { printf '{"vcs":{"provider":"github","repo":"o/r"},"issues":{"assignee":"%s"},"roles":{"validator":false}}' "$1" > "$PIPELINE_CONFIG"; : > "$GH_LOG"; }
 mine() { sed "s/^{/{\"me\":\"$1\",/" state > drop9; mv drop9 state; }  # as collect answers
