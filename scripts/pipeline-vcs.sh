@@ -312,7 +312,17 @@
 #                                             ready_for_review run replaces it.
 #                                             It never passes, so a persistent
 #                                             skip ends exit 2 at the deadline.
-#              <n> --wait <seconds>           ...poll (30, 60, then 120 s steps) until not 2 or
+#                                             A GitHub read that fails is exit 2
+#                                             too, never a pass, with a
+#                                             `pr-checks-required: unread:` stderr
+#                                             line that tells it from pending
+#                                             (#1727).
+#              <n> --no-requeue               ...read only (#1727): azure sends
+#                                             no requeue of a stuck policy
+#                                             evaluation (it reads as pending)
+#                                             and writes no marker; other
+#                                             providers answer as without it
+#              <n> --wait <seconds>          ...poll (30, 60, then 120 s steps) until not 2 or
 #                                             <seconds> (digits, <= 3600, read in
 #                                             base 10: 08 and 09 are valid, 0010
 #                                             is 10; #449) pass;
@@ -7885,14 +7895,15 @@ print(json.dumps({"body": sys.stdin.read(), "event": "APPROVE"}))')" >/dev/null 
       # Scoped to merge.required_checks (#205): an unrelated optional check stuck
       # pending must not burn the wait, and a required check GitHub has not
       # scheduled yet is pending, never an absent "pass". A read that fails reads
-      # as "nothing reported": exit 2, never a pass.
+      # as "nothing reported": exit 2, never a pass, and says `unread:` (#1727).
       local _n="${1:-}" _required _tbl
       _gh_num "$verb" PR "$_n"
       _required="$(cfg merge.required_checks)"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$_n; GET $_GH_API/commits/<sha>/check-runs; evaluate against merge.required_checks"; return 0; }
       # Empty config never passes vacuously and needs no CI data to say so.
       [ -z "$_required" ] && { printf '' | _eval_required_checks "$_required"; return; }
-      _tbl="$(_gh_check_table "$_n" "$_required")" || _tbl=""
+      _tbl="$(_gh_check_table "$_n" "$_required")" \
+        || { _tbl=""; echo "pr-checks-required: unread: could not read the checks of PR #$_n" >&2; }
       printf '%s\n' "$_tbl" | awk -F'\t' 'NF >= 2 { s = ($2 == "pass") ? "pass" : (($2 == "pending" || $2 == "skipping") ? "pending" : "fail"); print $1 "\t" s }' \
         | _eval_required_checks "$_required"
       ;;
@@ -12755,6 +12766,8 @@ for r in builds:
       # dir, leaves it plain pending; a failed PATCH exits 1, no marker.
       local n="${1:-}" _required _azpc_json _azpc_norm _azpc_fallback="" _azpc_py
       local _azpc_stuck _azpc_hdr _azpc_proj _azpc_src _azpc_sd _azpc_id _azpc_name _azpc_marker _azpc_org _azpc_fail=""
+      local _azpc_ro=""
+      case " $* " in *" --no-requeue "*) _azpc_ro=1 ;; esac
       _az_require_id pr-checks-required "$n" || exit 1
       _required="$(cfg merge.required_checks)"
       if [ "$DRY_RUN" = "true" ]; then
@@ -12851,6 +12864,7 @@ TALOS_hQ4vNz8cXp1Rw
             _azpc_fail="$_azpc_fail $_azpc_id"
             continue
           fi
+          [ -z "$_azpc_ro" ] || continue   # --no-requeue: stays pending
           _azpc_org="$(_azure_org)" || {
             echo "pipeline-vcs: pr-checks-required: needs the organization (vcs.azure.org_url)" >&2; exit 1; }
           az rest --method patch --resource "$ADO_RESOURCE" \
