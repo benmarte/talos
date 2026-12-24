@@ -373,7 +373,7 @@ world() {
   printf '{"vcs": {"provider": "%s"}, "issues": {"max_parallel": 1}, "roles": {"reviewer": true}, "pr": {"draft": false}, "comments": {"enabled": false}%s}' \
     "${VCS_P:-github}" "${1:+, \"tests\": $1}" > "$PIPELINE_CONFIG"
   printf 'bot\n' > "$STUB_DIR/current-user"
-  printf '{"number":9,"title":"t","body":"- [ ] an item","labels":[{"name":"pipeline:dev"}],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9"
+  printf '{"number":9,"title":"t","body":"- [ ] an item\\nTests: `tests/test_a.py`","labels":[{"name":"pipeline:dev"}],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9"
   printf '{"number":12,"labels":[]}' > "$STUB_DIR/view-pr.12"
   printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
   printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
@@ -382,7 +382,7 @@ world() {
   printf '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
   printf '%s' "$AT_REVIEW" > "$STUB_DIR/collect.dev"
   # The developer's done moves the issue off pipeline:dev; the PR is at reviewer.
-  printf '{"number":9,"title":"t","body":"- [ ] an item","labels":[],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9.after"
+  printf '{"number":9,"title":"t","body":"- [ ] an item\\nTests: `tests/test_a.py`","labels":[],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9.after"
   printf 'cp "$d/collect.dev" "$d/collect.json"; cp "$d/view-issue.9.after" "$d/view-issue.9"\n' > "$STUB_DIR/hook.developer.1"
   printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.2"
   printf 'https://github.com/acme/widget/pull/12\nopened\n' > "$STUB_DIR/message.developer"

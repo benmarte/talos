@@ -87,6 +87,7 @@ TALOS_STAGE_LABELS=(
   "pipeline:review|fbca04|PR open — QA then reviewer/security/docs"
   "pipeline:approved|0e8a16|All stages passed — orchestrator merges when CI is green"
   "pipeline:blocked|b60205|Halted — a human needs to act (see comments)"
+  "pipeline:spec-unusable|b60205|With pipeline:blocked: parked on its own spec, holds no other issue"
   "pipeline:needs-owner|d93f0b|Waiting on an owner decision — the marker comment holds the question"
   "pipeline:merged|fbca04|Merged, but the issue close failed — the next sweep retries it"
   "pipeline:epic-decomposed|c5def5|Epic split into sub-issues — never routed to developer"

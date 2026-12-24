@@ -28,15 +28,18 @@ wait_for() {
 }
 # free [<slots>]: whether a slot can be had now, without waiting.
 free() { TALOS_ADMISSION_WAIT_S=0 python3 -I "$ADM" run --slots "${1:-1}" -- true >/dev/null 2>&1 && echo free || echo full; }
-# hold <tag> [<slots>]: a holder that keeps a slot until `release <tag>`.
+# hold <tag> [<slots>]: a holder that keeps a slot until `release <tag>`. HOLDER is
+# the wrapper; the command under it writes its own pid to <tag>.in.
+LOOP='echo "$$" > "$1.in"; i=0; while [ ! -f "$1.go" ] && [ "$i" -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done'
 hold() {
   rm -f "$H/$1.in" "$H/$1.go"
-  python3 -I "$ADM" run --slots "${2:-1}" -- bash -c '
-    : > "$1.in"; i=0; while [ ! -f "$1.go" ] && [ "$i" -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done' \
-    _ "$H/$1" >/dev/null 2>&1 &
+  python3 -I "$ADM" run --slots "${2:-1}" -- bash -c "$LOOP" _ "$H/$1" >/dev/null 2>&1 &
   HOLDER=$!
-  wait_for test -f "$H/$1.in"
+  wait_for test -s "$H/$1.in"
 }
+# alive <tag>: whether that command still runs (a zombie does not).
+alive() { case "$(ps -o stat= -p "$(cat "$H/$1.in")" 2>/dev/null)" in '' | *Z*) return 1 ;; esac; }
+ended() { ! alive "$1"; }
 release() { : > "$H/$1.go"; wait "$2" 2>/dev/null; }
 # queued <file>: the waiter whose stderr is <file> is waiting. waiting: a claim
 # of anyone is queued (its ticket).
@@ -86,9 +89,26 @@ bash "$GS/pipeline-verify.sh" -- bash -c 'exit 3' >/dev/null 2>&1
 assert_eq "3 free" "$? $(free)" "AC2 a failing holder keeps its status and frees the slot"
 hold k
 assert_eq "full" "$(free)" "AC2 the slot is taken while its holder runs"
+# #1741: the slot lives as long as the command, not as the wrapper around it.
 kill -9 "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
-assert_eq "free" "$(free)" "AC2 a killed holder frees the slot"
+got="$(free) $(free 2)"
+assert_eq "full free alive" "$got $(alive k && echo alive || echo ended)" \
+  "AC2 a killed wrapper's slot stays taken, as one slot, while its command runs"
 : > "$H/k.go"
+wait_for ended k
+assert_eq "0 free" "$? $(free)" "AC2 and is free once that command has ended"
+
+# #1741: a process the command left behind keeps no slot, and its end does not
+# release the slot of whoever has it by then.
+python3 -I "$ADM" run --slots 1 -- bash -c 'bash -c "$2" _ "$1" >/dev/null 2>&1 &' _ "$H/left" "$LOOP"
+wait_for test -s "$H/left.in"
+got="$(free)"
+assert_eq "free alive" "$got $(alive left && echo alive || echo ended)" "AC2 a command that ended frees the slot although a process it left still runs"
+hold n
+: > "$H/left.go"
+wait_for ended left
+assert_eq "0 full" "$? $(free)" "AC2 the end of that process does not release the next holder's slot"
+release n "$HOLDER"
 
 hold f
 : > "$SANDBOX/order"

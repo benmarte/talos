@@ -30,9 +30,11 @@ TALOS_stubstatusQh5vNc2Lp8
 
 cat > "$GS/pipeline-vcs.sh" <<'TALOS_stubvcsJt3xBw9Kd6'
 #!/usr/bin/env bash
-# Verb-level provider stub: $STUB_DIR/<verb>.<arg>.json, else no output.
+# Verb-level provider stub: $STUB_DIR/<verb>.<arg>.json, else no output (an
+# issue always reads: a provider never answers view-issue with nothing).
 FX="${STUB_DIR:?}"
-[ -f "$FX/$1.${2:-}.json" ] && cat "$FX/$1.${2:-}.json"
+if [ -f "$FX/$1.${2:-}.json" ]; then cat "$FX/$1.${2:-}.json"
+elif [ "$1" = view-issue ]; then echo '{"body": ""}'; fi
 exit 0
 TALOS_stubvcsJt3xBw9Kd6
 

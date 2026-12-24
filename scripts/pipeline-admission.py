@@ -4,7 +4,8 @@
     python3 -I pipeline-admission.py status DIR
 
 `run` holds one of the host's N verify slots while CMD runs. A slot is a kernel
-lock on a file, so a holder that exits or is killed frees it. Waiters are served
+lock on a file that CMD inherits. `run` unlocks it when CMD ends. If `run` is
+killed first, the last inherited descriptor closes the lock. Waiters are served
 in the order they queued. A wait looks at local files only: no model, no
 provider. It ends with exit 76, nothing run, after TALOS_ADMISSION_WAIT_S seconds
 (default: half of verify.timeout_ms as a claude stage caps it) or when `run
@@ -356,7 +357,9 @@ def run(slots, command):
                 return GAVE_UP
         # Unadmitted too: CMD is the calling script, which would claim again.
         env[HELD] = "verify"
-    child = subprocess.Popen(command, env=env)  # the lock fd is not inherited
+    # The child shares the lock, so killing this process alone frees no slot
+    # while the command still runs (#1741).
+    child = subprocess.Popen(command, env=env, pass_fds=() if fd is None else (fd,))
     # Ctrl-C reaches the child through the process group: forwarding it too
     # would interrupt the child twice.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -364,6 +367,9 @@ def run(slots, command):
         signal.signal(number, lambda n, _frame: child.send_signal(n))
     code = child.wait()
     if fd is not None:
+        # Unlocked, not only closed: a process the command left behind still has
+        # the fd. Its later close releases nothing, whoever has the slot by then.
+        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
     return 128 - code if code < 0 else code
 
