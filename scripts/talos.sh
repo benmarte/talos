@@ -885,7 +885,10 @@
 #         puts a changed guarded config file back). A run that was killed too
 #         saves nothing: a later lane claim, or `run` in this checkout before its
 #         first dispatch, saves tracked changes left on an issue's branch under
-#         that issue, unless the checkout is in use (_TALOS_INUSE_PY). A docs
+#         that issue. No run starts in a checkout another run or its agent is
+#         using (_TALOS_INUSE_PY), clean or not, or whose run record it cannot
+#         lock or write: `stop action=wait reason=checkout-in-use`, exit 0, nothing
+#         moved; --wait-retry waits. A docs
 #         change not proven on origin after the docs stage ends `stop
 #         reason=docs-work-unpushed` (`post-approval docs` refuses its stamp).
 #         Not covered: a checkout with a checked-out submodule or a nested
@@ -9252,17 +9255,21 @@ _talos_lane() {
   _sd="$(_talos_state_dir 2>/dev/null)" || return 0
   _wt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
   python3 -I -c '
-import datetime, hashlib, json, os, sys
+import datetime, fcntl, hashlib, json, os, sys
 mode, sd, wt, role, issue, pid = sys.argv[1:7]
 d = os.path.join(sd, "lanes")
 path = os.path.join(d, hashlib.sha1(wt.encode("utf-8")).hexdigest()[:12] + ".json")
+# A successor may already be displaying its stage when a stop finishes.
+# Serialize the owner check and unlink with publication and stale cleanup.
+if mode == "write":
+    os.makedirs(d, exist_ok=True)
+fcntl.flock(os.open(d, os.O_RDONLY), fcntl.LOCK_EX)
 if mode == "clear":
-    try:
+    with open(path) as f:
+        owner = json.load(f).get("pid")
+    if pid.isdigit() and owner == int(pid):
         os.unlink(path)
-    except OSError:
-        pass
     sys.exit(0)
-os.makedirs(d, exist_ok=True)
 for name in os.listdir(d):
     p = os.path.join(d, name)
     try:
@@ -9610,29 +9617,80 @@ _talos_stop_pending() {  # <file> <since-ns>: 0 the request is newer
   _talos_isnum "$_t" && [ "$_t" -gt "$2" ]
 }
 
-# _talos_run_pidfile <write|clear|path> (#1134, from #1139): this checkout's run,
+# _talos_run_pidfile <clear|path> (#1134, from #1139): this checkout's run,
 # <state dir>/runs/<key>.pid holding "<pid> <pgid>", <key> the first 12 hex of the
 # sha1 of the worktree's top-level path (as the lane record). Written once the run
-# starts, removed by its exit hook. Best effort for write and clear.
+# starts (_talos_run_take_checkout), removed by its exit hook. clear is best
+# effort and removes only this run's own record (#1687). path: rc 1 when it
+# cannot be told.
 _talos_run_pidfile() {
   local _sd _wt _f
   _sd="$(_talos_state_dir 2>/dev/null)" || return 1
   _wt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
-  _f="$_sd/runs/$(printf '%s' "$_wt" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])').pid"
+  _f="$_sd/runs/$(printf '%s' "$_wt" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])').pid" || return 1
   case "$1" in
     path) printf '%s\n' "$_f" ;;
-    clear) rm -f "$_f" 2>/dev/null; return 0 ;;
-    write)
-      mkdir -p "${_f%/*}" 2>/dev/null || return 0
-      printf '%s %s\n' "$$" "$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" > "$_f.$$" 2>/dev/null \
-        && mv "$_f.$$" "$_f" 2>/dev/null
-      return 0 ;;
+    clear) _talos_run_record_drop "$_f" "$$" ;;
   esac
 }
 
+# _talos_run_record_drop <record> <pid> (#1687): removes a run record while it
+# still names <pid>, under the lock it is written under: the record of a run that
+# took the checkout since stays. Best effort, a record left behind frees itself.
+_talos_run_record_drop() {
+  python3 -I -c '
+import fcntl, os, sys
+record, pid = sys.argv[1:3]
+try:
+    fcntl.flock(os.open(os.path.dirname(record), os.O_RDONLY), fcntl.LOCK_EX)
+    with open(record) as f:
+        mine = f.read(64).split()[:1] == [pid]
+    if mine:
+        os.unlink(record)
+except (OSError, UnicodeError):
+    pass' "$1" "$2" || :
+}
+
+# _talos_run_take_checkout (#1687): no run starts in a checkout that another live
+# run or its agent is using, clean or not: it ends on a wait that names why, and
+# writes and moves nothing; under --wait-retry it sleeps and asks again. Else
+# this run's record is written, under an flock so two starts cannot both take it.
+# A run that cannot place, lock or write its record has not taken the checkout
+# and does not start: the next run could not see it.
+_talos_run_take_checkout() {
+  local _f _r
+  while :; do
+    _r="unclaimed: its run record has no place"
+    ! _f="$(_talos_run_pidfile path)" || _r="$(python3 -I -c "$_TALOS_INUSE_PY"'
+import fcntl, sys
+record, me, group = sys.argv[1:4]
+try:
+    if not group.isdigit():
+        raise OSError(0, "no process group")
+    os.makedirs(os.path.dirname(record), exist_ok=True)
+    fcntl.flock(os.open(os.path.dirname(record), os.O_RDONLY), fcntl.LOCK_EX)
+    r = in_use(record, me)
+    if r:
+        print("%s free=%s" % (r[0], r[1] or "talos.sh run --stop --now"))
+    else:
+        with open(record + "." + me, "w") as f:
+            f.write("%s %s\n" % (me, group))
+        os.replace(record + "." + me, record)
+except OSError as e:
+    print("unclaimed: its run record cannot be locked or written (%s): %s" % (e.strerror, record))
+' "$_f" "$$" "$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')")" || _r="unclaimed: the check failed"
+    [ -n "$_r" ] || return 0
+    echo "talos.sh run: checkout-in-use path=$PWD reason=$_r" >&2
+    [ "${_RUN_ON_WAIT:-}" = retry ] || break
+    _talos_run_wait_retry "action=wait reason=checkout-in-use"
+  done
+  _talos_emit stop "action=wait reason=checkout-in-use"
+  _talos_end
+}
+
 # ── run --lane, run --wait-retry (#1217) ─────────────────────────────────────
-# _TALOS_INUSE_PY (#1687): in_use(record, me), shared by the lane claim, the
-# driver checkout's rescue and `run --stop --now`. <record> is a checkout's
+# _TALOS_INUSE_PY (#1687): in_use(record, me), shared by the lane claim, a run's
+# start and `run --stop --now`. <record> is a checkout's
 # `<pid> <pgid>` run record (_talos_run_pidfile). None when it is free: no
 # record, <me>'s own, or no member of that process group alive (a dead driver
 # with a live agent is not free). Else (why, the command that frees it, or None
@@ -10701,7 +10759,7 @@ _talos_run_stop_now() {
   if ! _talos_run_of "$_pid" "$_f"; then
     # A pid that is dead or no run at all leaves a stale file; a run's is kept,
     # and so is one whose process group still lives (#1687).
-    _talos_run_alive "$_pid" || { [ -n "$(_talos_run_busy "$_f")" ] || rm -f "$_f"; _pid=""; }
+    _talos_run_alive "$_pid" || { [ -n "$(_talos_run_busy "$_f")" ] || _talos_run_record_drop "$_f" "$_pid"; _pid=""; }
     ! _talos_run_live "${_f%/*}" || return 0
     [ -z "$_pid" ] || { printf 'stop reason=not-this-repo pid=%s\n' "$_pid"; return 0; }
     printf 'stop=none\n'
@@ -10728,7 +10786,8 @@ _talos_run_stop_now() {
   # What the killed run's exit hook may not have done: its leases, its records, the event.
   _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-lock.sh pipeline-hooks.sh >/dev/null 2>&1 || :
   ( TALOS_RUN_PID="$_pid"; _talos_lease_release_run_all ) >/dev/null 2>&1 || :
-  rm -f "$_f" "$_lane" 2>/dev/null
+  _talos_run_record_drop "$_f" "$_pid"
+  TALOS_RUN_PID="$_pid" _talos_lane clear
   [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "stop reason=aborted" ${_issue:+--issue "$_issue"} >/dev/null 2>&1 || :
   printf 'stop=aborted pid=%s\n' "$_pid"
@@ -10807,18 +10866,12 @@ _talos_run_docs_pushed() {
 
 # _talos_run_rescue (#1687): a run that was killed saved nothing. This checkout,
 # left with tracked changes on an issue's branch, is saved under that issue before
-# anything is dispatched; one still in use (_TALOS_INUSE_PY) is left as it is.
+# anything is dispatched. No one else is using it: _talos_run_take_checkout.
 _talos_run_rescue() {
-  local _f _why _n
+  local _n
   [[ "$(git symbolic-ref -q --short HEAD 2>/dev/null)" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-([0-9]+)(-|$) ]] || return 0
   _n="${BASH_REMATCH[2]}"
   [ -n "$(git --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" ] || return 0
-  if _f="$(_talos_run_pidfile path)"; then _why="$(_talos_run_busy "$_f")"
-  else _why="claimed: its run record cannot be read"; fi
-  if [ -n "$_why" ]; then
-    echo "talos.sh run: work left in place issue=$_n path=$PWD reason=$_why" >&2
-    return 0
-  fi
   _talos_run_save "$_n" developer . || echo "talos.sh run: work-unsaved issue=$_n path=$PWD" >&2
 }
 
@@ -11073,11 +11126,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   [ "${_RUN_ON_WAIT:-}" = retry ] || [ "$(cfg run.on_wait)" != retry ] || _RUN_ON_WAIT=retry
   # Once per run: the pass after a merge's exec is the same run.
   . "$SCRIPT_DIR/pipeline-contract.sh"
+  # #1134: this checkout's run, for `run --stop --now`: "<pid> <pgid>". Another
+  # live run's checkout is not taken (#1687); a record naming this pid is its own.
+  _talos_run_take_checkout
   [ "$_fresh" -eq 0 ] || _talos_run_rescue
   [ "$_fresh" -eq 0 ] || _talos_run_dirty
   TALOS_RUN_PID="$$"; export TALOS_RUN_PID
-  # #1134: this checkout's run, for `run --stop --now`: "<pid> <pgid>".
-  _talos_run_pidfile write
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE. A refused
   # lookup under `self` stops here (#1592); a failed one waits (#1605).
@@ -12024,6 +12078,12 @@ _talos_run_dispatch() {
     _talos_end 1
   fi
   _RUN_BACK=""   # the stage ended in a verdict
+  # Restored work was this stage's: its mark goes with the verdict, or it would
+  # keep later stage-start records of this checkout from taking any file.
+  case "$_role:$_v" in
+    developer:BLOCKED | docs:BLOCKED) : ;;
+    developer:* | docs:*) (cd "${_cwd:-.}" && rm -f "$(git rev-parse --git-path talos-restored)") ;;
+  esac
 
   # #1127: the planner has no verdict word; its answer is the plan to act on. One
   # that cannot be acted on in full blocks the epic and ends the run in there.

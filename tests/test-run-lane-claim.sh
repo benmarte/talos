@@ -343,18 +343,47 @@ for _case in "pid=$LIVE|$LIVE $LIVE" "pgid=$GRP|$GRP $GRP"; do
     "$(saved "$SANDBOX")|$(cat "$SANDBOX/tracked.txt")|$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)|$(cat "$(record_of "$SANDBOX")")" \
     "AC11 $_who: the edit, the branch and the first run's record are unchanged"
 done
-assert_eq "0" "$(next_count)" "AC11 no refused run asks next"
+assert_eq "0" "$(journal | grep -c '^next ')" "AC11 no refused run asks next"
 # --wait-retry waits and asks again, a clean checkout too.
 git -C "$SANDBOX" checkout -q tracked.txt
 record "$SANDBOX" "$LIVE $LIVE"
 TALOS_RETRY_SLEEP_SCALE=0.05 bash "$RUN" run --issue 7 --wait-retry --max-iterations 1 > "$SANDBOX/out.u" 2> "$SANDBOX/err.u" & PU=$!
 wait_for 15 grep -q 'wait-retry sleep=60 reason=checkout-in-use' "$SANDBOX/err.u"
-assert_eq "0" "$(next_count)" "AC11 --wait-retry: a clean checkout in use is waited for" "$(cat "$SANDBOX/err.u")"
+assert_eq "0" "$(journal | grep -c '^next ')" "AC11 --wait-retry: a clean checkout in use is waited for" "$(cat "$SANDBOX/err.u")"
 kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
 wait_for 30 grep -q '^next ' "$STUB_DIR/journal"
 assert_eq "1" "$([ "$(next_count)" -ge 1 ] && echo 1)" "AC11 and the run starts once it is free" "$(cat "$SANDBOX/err.u")"
 (cd "$SANDBOX" && bash "$RUN" run --stop >/dev/null 2>&1)
 reap "$PU" 30
+# A run that cannot place, lock or write its record has not taken the checkout.
+_sd="$SANDBOX/.git/talos"
+printf 'unfinished\n' > "$SANDBOX/tracked.txt"
+for _case in place lock write; do
+  [ "$_case" = place ] || [ "$(id -u)" -ne 0 ] || continue   # root ignores the modes
+  : > "$STUB_DIR/journal"; rm -f "$(record_of "$SANDBOX")"
+  case "$_case" in
+    place) mv "$_sd" "$_sd.away"; : > "$_sd" ;;
+    lock)  chmod 300 "$_sd/runs" ;;   # it could still write there
+    write) chmod 500 "$_sd/runs" ;;
+  esac
+  rn --issue 7
+  if [ "$_case" = place ]; then rm -f "$_sd"; mv "$_sd.away" "$_sd"; else chmod 700 "$_sd/runs"; fi
+  assert_eq "stop action=wait reason=checkout-in-use|0||unfinished" \
+    "$OUT|$(journal | grep -c '^next ')|$(saved "$SANDBOX")|$(cat "$SANDBOX/tracked.txt")" "AC11 no $_case for the run record: the run does not start" "$(cat "$ERR")"
+  assert_contains "$(cat "$ERR")" "reason=unclaimed: " "AC11 no $_case: it says so"
+done
+# `run --stop --now` leaves the record of a run that took the checkout since.
+_rec="$(record_of "$SANDBOX")"
+(cd "$SANDBOX" && exec bash -c 'trap "echo \"$2\" > \"$3\"; exit 0" TERM; while :; do sleep 0.1; done' talos.sh run "$GRP $GRP" "$_rec") & LIVE=$!
+wait_for 10 sh -c "ps -o command= -p $LIVE | grep -q 'talos.sh run'"
+record "$SANDBOX" "$LIVE $GRP"
+_card="$_sd/lanes/$(basename "$_rec" .pid).json"
+mkdir -p "$_sd/lanes"
+printf '{"pid":%s,"issue":8}\n' "$GRP" > "$_card"
+(cd "$SANDBOX" && bash "$RUN" run --stop --now) > "$SANDBOX/out.n" 2>&1
+assert_eq "{\"pid\":$GRP,\"issue\":8}" "$(cat "$_card" 2>/dev/null)" "AC11 stop leaves a successor's dashboard lane intact"
+assert_eq "stop=aborted pid=$LIVE|$GRP $GRP" "$(grep '^stop=' "$SANDBOX/out.n")|$(cat "$_rec" 2>/dev/null)" "AC11 run --stop --now: the next run's record stays" "$(cat "$SANDBOX/out.n")"
+wait "$LIVE" 2>/dev/null
 kill -TERM -- "-$GRP" 2>/dev/null
 git -C "$SANDBOX" checkout -qf -
 

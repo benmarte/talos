@@ -191,7 +191,9 @@
 #                           A guarded config file the stage changed is not put
 #                           back (#1687): the commit is then also kept under
 #                           refs/talos/kept/, and a `state=held why=guarded-config
-#                           path=<file> ref=<ref>` line follows.
+#                           path=<file> base=<sha> ref=<ref>` line follows. A
+#                           config change the stage committed is undone in one
+#                           commit on top of it.
 #                           One stdout line, exit 0: `talos:saved-work state=none`,
 #                           `state=restored commit=<sha> branch=<name|none>
 #                           [merge=<sha>]`, or
@@ -286,7 +288,8 @@
 #                           missing from <sha>, the PR head (default: origin's
 #                           branch, fetched): no local commit it lacks, and, in
 #                           the worktree that holds <branch>, no uncommitted change
-#                           and no new file the stage-start baseline does not list
+#                           or new file the stage-start record (<N>.dirty) does
+#                           not hold with the same content
 #                           (with TALOS_DOCS_SKIP=1, `docs-gate`'s own stamp, only
 #                           uncommitted *.md or docs/ edits). Exit 1 with one
 #                           stderr line otherwise, or when it cannot tell.
@@ -738,7 +741,7 @@ _wt_remove_body() {
   # worktree keeps it).
   if [ "$removed" -gt 0 ]; then
     hf_dir="$(_wt_handoff_dir)" && [ -n "$hf_dir" ] \
-      && rm -f "$hf_dir/$n.json" "$hf_dir/$n.baseline" \
+      && rm -f "$hf_dir/$n.json" "$hf_dir/$n.baseline" "$hf_dir/$n.dirty" \
       || echo "pipeline-worktree: could not resolve the handoff directory; handoff for #$n left in place"
   fi
   # #1687: only `restore` removes saved work, and only what it put back. What no
@@ -1573,26 +1576,58 @@ _wt_wip_keep() {
   kept="refs/talos/kept/$1/${role%%-*}-${3:0:8}"
   _wt_wip_git update-ref "$kept" "$3" && printf '%s\n' "$kept"
 }
-# _wt_wip_held <commit> <start> (#1687): the guarded config files of this
-# checkout whose saved version the stage made: it is not the version at <start>,
-# the commit the work began on, on the base branch, or of a merge parent.
+# _wt_wip_held <commit> <start> <at> (#1687): the guarded config files of this
+# checkout whose version in <commit> or in <at>, the stage's own HEAD, the stage
+# made: it is not the version at <start>, the commit the work began on, on the
+# base branch, or of a merge parent. A file reached through a link is both the
+# link and its target, each only when it is inside the checkout. One `<sha> <file>`
+# line each, <sha> the commit whose version the checkout goes back to: <start>, or
+# the base branch as the work had merged it, when the base changed the file since.
 _wt_wip_held() {
-  local wip="$1" start="$2" f rel new c base
+  local wip="$1" start="$2" at="$3" rels rel v new c base was now from
   base="refs/remotes/origin/$(_wt_configured_base_branch)"
+  was="$(git merge-base "$start" "$base")" && now="$(git merge-base "$wip" "$base")" || was="$start" now="$start"
   _guard_collect
-  for f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
-    rel="$(python3 -I -c 'import os, sys
-top, f = os.path.realpath("."), sys.argv[1]
-p = os.path.join(os.path.realpath(os.path.dirname(f)), os.path.basename(f))
-print(os.path.relpath(p, top) if p.startswith(top + os.sep) else "")' "$f")" || return 1
+  rels="$(python3 -I -c 'import os, sys
+top, seen = os.path.realpath("."), []
+for f in sys.argv[1:]:
+    for p in (os.path.join(os.path.realpath(os.path.dirname(f)), os.path.basename(f)), os.path.realpath(f)):
+        if p.startswith(top + os.sep) and p not in seen:
+            seen.append(p)
+            print(os.path.relpath(p, top))' ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"})" || return 1
+  while IFS= read -r rel; do
     [ -n "$rel" ] || continue
-    new="$(git rev-parse -q --verify "$wip:$rel")" || new=-
-    for c in "$start" "$base" $(_wt_wip_merge "$wip"); do
-      [ "$new" != "$(git rev-parse -q --verify "$c:$rel" || echo -)" ] || continue 2
+    for v in "$wip" "$at"; do
+      new="$(git rev-parse -q --verify "$v:$rel")" || new=-
+      for c in "$start" "$base" $(_wt_wip_merge "$wip"); do
+        [ "$new" != "$(git rev-parse -q --verify "$c:$rel" || echo -)" ] || continue 2
+      done
+      from="$start"
+      [ "$(git rev-parse -q --verify "$was:$rel")" = "$(git rev-parse -q --verify "$now:$rel")" ] || from="$now"
+      printf '%s %s\n' "$from" "$rel"
+      break
     done
-    printf '%s\n' "$rel"
-  done
+  done <<<"$rels"
 }
+# _wt_wip_unhold <at> <held lines> (#1687): <at>, or one commit on top of it with
+# those files as _wt_wip_held says, so a push carries no config change.
+_wt_wip_unhold() (
+  export GIT_INDEX_FILE="$_CFG_CACHE_DIR/held.index"
+  git read-tree "$1" || exit 1
+  while IFS=' ' read -r from p; do
+    [ -n "$p" ] || continue
+    entry="$(git --literal-pathspecs ls-tree "$from" -- "$p")" || exit 1
+    if [ -n "$entry" ]; then
+      read -r mode _ sha _ <<<"$entry"
+      git update-index --add --cacheinfo "$mode,$sha,$p" || exit 1
+    else
+      git update-index --force-remove -- "$p" || exit 1
+    fi
+  done <<<"$2"
+  tree="$(git write-tree)" || exit 1
+  if [ "$tree" = "$(git rev-parse "$1^{tree}")" ]; then printf '%s\n' "$1"; exit 0; fi
+  printf 'chore(talos): leave the guarded config as it was\n' | _wt_wip_commit "$tree" -p "$1"
+)
 _wt_wip_field() { git log -1 --format=%B "$1" | sed -n "s/^Talos-$2: //p" | head -n 1; }
 
 # Index entries (`ls-files -s -z`) to entries of that tree, and (`ls-tree -r -z`)
@@ -1803,7 +1838,7 @@ _wt_restore_body() {
       # A guarded config file the stage changed is never put back (#1687); read
       # before the checkout moves. It stays in the commit, under a kept name.
       start="$(git merge-base "${org:-HEAD}" "$wip")" || start="$(git rev-parse HEAD)"
-      held="$(_wt_wip_held "$wip" "$start")" || { echo "pipeline-worktree: restore: cannot read the config files (the work is in $ref)" >&2; exit 1; }
+      held="$(_wt_wip_held "$wip" "$start" "$at")" || { echo "pipeline-worktree: restore: cannot read the config files (the work is in $ref)" >&2; exit 1; }
       if [ -n "$held" ]; then
         kept="$(_wt_wip_keep "$n" "$ref" "$wip")" || { echo "pipeline-worktree: restore: git update-ref failed (the work is in $ref)" >&2; exit 1; }
       fi
@@ -1815,12 +1850,14 @@ _wt_restore_body() {
       # Docs skips its push on a clean tree, so its own commits come back as
       # changes too.
       [ "$role" != docs ] || [ -z "$org" ] || at="$org"
+      [ -z "$held" ] || at="$(_wt_wip_unhold "$at" "$held")" \
+        || { echo "pipeline-worktree: restore: cannot leave the config as it was (the work is in $kept)" >&2; exit 1; }
       _wt_wip_unpack "$wip" "$branch" "$at" || { echo "pipeline-worktree: restore: could not go back to ${branch:-$at} (the work is in $ref)" >&2; exit 1; }
       [ -z "$org" ] || _wt_wip_git branch -q --set-upstream-to="origin/$branch" "$branch" >/dev/null 2>&1 || :
-      while IFS= read -r p; do
+      while IFS=' ' read -r from p; do
         [ -n "$p" ] || continue
-        if git cat-file -e "$start:$p" 2>/dev/null; then
-          _wt_wip_git --literal-pathspecs checkout -q "$start" -- "$p"
+        if git cat-file -e "$from:$p" 2>/dev/null; then
+          _wt_wip_git --literal-pathspecs checkout -q "$from" -- "$p"
         else
           _wt_wip_git --literal-pathspecs rm -q -f --cached --ignore-unmatch -- "$p" && rm -f "./$p"
         fi || { echo "pipeline-worktree: restore: could not leave $p as it was (the work is in $kept)" >&2; exit 1; }
@@ -1833,8 +1870,8 @@ _wt_restore_body() {
       merge="$(_wt_wip_merge "$wip" | head -n 1)"
       _wt_wip_git update-ref -d "$ref" "$wip"
       echo "talos:saved-work state=restored commit=$wip branch=${branch:-none}${merge:+ merge=$merge}"
-      while IFS= read -r p; do
-        [ -z "$p" ] || echo "talos:saved-work state=held why=guarded-config path=$p ref=$kept commit=$wip"
+      while IFS=' ' read -r from p; do
+        [ -z "$p" ] || echo "talos:saved-work state=held why=guarded-config path=$p base=$from ref=$kept commit=$wip"
       done <<<"$held"
     fi
   fi
@@ -1916,33 +1953,26 @@ _wt_to_base_body() {
   exit 0
 }
 
-# _wt_docs_new <worktree> <baseline> (#1687): the untracked, non-ignored files
-# there that the stage-start baseline of that checkout does not list, Talos's own
-# left out; the first three names, on one line.
-_wt_docs_new() {
-  python3 -I -c '
-import os, subprocess, sys
-top, baseline = sys.argv[1:3]
-new = subprocess.run(["git", "-C", top, "ls-files", "--others", "--exclude-standard", "-z"],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout.split(b"\0")
-old = set()
-try:
-    with open(baseline, "rb") as fh:
-        records = fh.read().split(b"\0")
-    if os.path.realpath(records[0]) == os.path.realpath(os.fsencode(top)):
-        old = set(records[1:-1])
-except FileNotFoundError:
-    pass
+# _wt_docs_left <worktree> <record> (#1687): what changed there since the docs
+# stage started: the files its stage-start record (_TALOS_DIRTY_PY) does not hold
+# with the same content, Talos's own left out. Two lines, the first three names
+# of each: the tracked ones, then the untracked ones.
+_wt_docs_left() {
+  python3 -I -c "$_TALOS_DIRTY_PY"'
+import sys
+top, record = sys.argv[1:3]
+old = load(record, top)
+left = [(s, p) for s, p, h in changed(top) if h is None or old.get(p) != h]
 own = (b".talos/", b".claude/worktrees/", b".talos-lane-")
-new = [p for p in new if p and p not in old and not p.startswith(own)]
-print(", ".join("".join(c if c.isprintable() else "?" for c in p.decode("utf-8", "replace")) for p in new[:3]))' "$1" "$2"
+for names in ([p for s, p in left if s != b"??"], [p for s, p in left if s == b"??" and not p.startswith(own)]):
+    print(", ".join("".join(c if c.isprintable() else "?" for c in p.decode("utf-8", "replace")) for p in names[:3]))' "$1" "$2"
 }
 # _wt_docs_pushed_body <branch> [<sha>] (#1687) -- the work of `docs-pushed`: is
 # the docs change of <branch> in <sha>, the PR head (default: origin's branch,
 # fetched here)? Anything that cannot be read is a no.
 _wt_docs_pushed_no() { echo "pipeline-worktree: docs-pushed: $*" >&2; exit 1; }
 _wt_docs_pushed_body() {
-  local b="$1" sha="${2:-}" at="refs/remotes/origin/$1" base ahead dirty line cur="" holder="" list rc=0 n="" hdir new
+  local b="$1" sha="${2:-}" at="refs/remotes/origin/$1" base ahead dirty line cur="" holder="" list rc=0 n="" hdir left new
   git rev-parse --git-dir >/dev/null 2>&1 || _wt_docs_pushed_no "git cannot read this checkout"
   base="$(_wt_configured_base_branch)"
   case "$b" in main | master | "$base") exit 0 ;; esac   # docs never commits there
@@ -1974,12 +2004,11 @@ _wt_docs_pushed_body() {
     [ -z "$dirty" ] || _wt_docs_pushed_no "$holder has documentation edits that are not committed (commit-docs)"
     exit 0
   fi
-  dirty="$(git -C "$holder" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" \
-    || _wt_docs_pushed_no "cannot read $holder"
-  [ -z "$dirty" ] || _wt_docs_pushed_no "$holder has changes that are not committed (commit-docs)"
   [[ "$b" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-([0-9]+)(-|$) ]] && n="${BASH_REMATCH[2]}"
-  hdir="$(_wt_handoff_dir)" && new="$(_wt_docs_new "$holder" "$hdir/$n.baseline")" \
+  hdir="$(_wt_handoff_dir)" && left="$(_wt_docs_left "$holder" "$hdir/$n.dirty")" \
     || _wt_docs_pushed_no "cannot read $holder"
+  { IFS= read -r dirty; IFS= read -r new || :; } <<<"$left"
+  [ -z "$dirty" ] || _wt_docs_pushed_no "$holder has changes that are not committed: $dirty (commit-docs)"
   [ -z "$new" ] || _wt_docs_pushed_no "$holder has new files that were never committed: $new (commit-docs)"
   exit 0
 }

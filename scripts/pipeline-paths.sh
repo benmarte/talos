@@ -123,35 +123,92 @@ _talos_saved_work_note() {
   done
 }
 
+# _TALOS_DIRTY_PY (#1687): the files of a checkout that differ from HEAD or are
+# untracked, with what each holds, and the stage-start record of them,
+# <state>/handoff/<issue>.dirty: the checkout's top-level path, then path and
+# hash pairs, NUL-terminated. `docs-pushed` counts only what that record does not
+# hold with the same content.
+_TALOS_DIRTY_PY='
+import hashlib, os, subprocess
+
+def digest(f):
+    # "-": no file there. None: not a file that can be compared, so it counts.
+    try:
+        if os.path.islink(f):
+            return b"l" + hashlib.sha1(os.readlink(f)).hexdigest().encode()
+        if not os.path.lexists(f):
+            return b"-"
+        h = hashlib.sha1()
+        with open(f, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest().encode()
+    except OSError:
+        return None
+
+def changed(top):
+    out = subprocess.run(["git", "--no-optional-locks", "-C", top, "status", "--porcelain", "-z", "--no-renames",
+                          "--untracked-files=all"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout
+    return [(e[:2], e[3:], digest(os.path.join(os.fsencode(top), e[3:]))) for e in out.split(b"\0") if e]
+
+def load(record, top):
+    # Empty for no record, one of another checkout, or one that cannot be read.
+    try:
+        with open(record, "rb") as fh:
+            words = fh.read().split(b"\0")
+    except OSError:
+        return {}
+    if len(words) % 2 or words[-1] or os.path.realpath(words[0]) != os.path.realpath(os.fsencode(top)):
+        return {}
+    return dict(zip(words[1:-1:2], words[2:-1:2]))
+'
+
 # _talos_write_baseline <issue> (#1116) -- the stage-start baseline: the
 # untracked, non-ignored paths of the current checkout, which
 # `pipeline-worktree.sh checkpoint <issue>` then leaves unstaged in that
 # checkout. <state>/handoff/<issue>.baseline, mode 0600, NUL-terminated records:
 # the checkout's top-level path, then one path (relative to it) each. Replaces
-# the issue's earlier baseline. Rc 0 and nothing written outside a git work
-# tree; rc 1 when it could not be written (an earlier one is kept).
+# the issue's earlier baseline, and its <issue>.dirty record (_TALOS_DIRTY_PY);
+# while the checkout holds restored work (`talos-restored`) the new record only
+# keeps what the earlier one has, so restored work still counts (#1687). Rc 0 and
+# nothing written outside a git work tree; rc 1 when it could not be written (an
+# earlier baseline is kept, the record is not).
 _talos_write_baseline() {
   local top state
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -n "$top" ] || return 0
   state="$(_talos_state_dir)" || return 1
-  python3 -I -c '
-import os, subprocess, sys
+  python3 -I -c "$_TALOS_DIRTY_PY"'
+import sys
 hdir, issue, top = sys.argv[1:4]
 target = os.path.join(hdir, issue + ".baseline")
+record = os.path.join(hdir, issue + ".dirty")
 tmp = os.path.join(hdir, ".%s.baseline.%d.tmp" % (issue, os.getpid()))
+
+def write(to, data):
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, to)
+
 try:
+    if any(os.path.islink(p) for p in (os.path.dirname(hdir), hdir, target, record)):
+        sys.exit(1)
+    earlier = load(record, top)
+    if os.path.lexists(record):
+        os.unlink(record)
     paths = subprocess.run(["git", "-C", top, "ls-files", "--others", "--exclude-standard", "-z"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout
-    if any(os.path.islink(p) for p in (os.path.dirname(hdir), hdir, target)):
-        sys.exit(1)
+    now = {p: h for _, p, h in changed(top) if h is not None}
+    mark = subprocess.run(["git", "-C", top, "rev-parse", "--git-path", "talos-restored"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout.rstrip(b"\n")
+    if os.path.lexists(os.path.join(os.fsencode(top), mark)):
+        now = {p: h for p, h in earlier.items() if now.get(p) == h}
     os.umask(0o077)
     os.makedirs(hdir, mode=0o700, exist_ok=True)
     os.chmod(hdir, 0o700)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(os.fsencode(top) + b"\0" + paths)
-    os.replace(tmp, target)
+    write(target, os.fsencode(top) + b"\0" + paths)
+    write(record, b"".join(w + b"\0" for w in [os.fsencode(top)] + [w for kv in now.items() for w in kv]))
 except (OSError, subprocess.SubprocessError):
     sys.exit(1)
 finally:

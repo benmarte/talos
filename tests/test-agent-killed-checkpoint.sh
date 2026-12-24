@@ -195,13 +195,36 @@ for merge in "" merge; do
     "AC10 ${merge:-no merge}: the printed base and ref show it"
 done
 
+# A newer base version the stage had merged is kept: going back to the version
+# before the merge would make the PR undo the base branch's change.
+for merge in done open; do
+  co="$SANDBOX/newbase-$merge"
+  new_checkout "$co" 74
+  cd "$co" || exit 1
+  git checkout -q main; printf '{"base": 1}\n' > talos.pipeline.json; git commit -qam 'base config'; git push -q origin main
+  git checkout -q fix/issue-74-x
+  if [ "$merge" = done ]; then git merge -q --no-edit --no-ff main; else git merge -q --no-commit --no-ff main; fi
+  printf '{"x": 1}\n' > talos.pipeline.json; printf 'mine\n' > src.txt
+  [ "$merge" = open ] || git commit -qam 'stage config'
+  wt save 74 developer >/dev/null 2>"$ERR"
+  out="$(wt restore 74 developer 2>"$ERR")"
+  [ "$merge" = done ] || git commit -q --no-edit
+  assert_eq '{"base": 1}|{"base": 1}|' \
+    "$(git show HEAD:talos.pipeline.json)|$(cat talos.pipeline.json)|$(git diff origin/main...HEAD -- talos.pipeline.json)" \
+    "AC10 merge $merge: the base branch's newer config stays" "$out $(cat "$ERR")"
+  from="$(sed -n 's/.*state=held .* base=\([0-9a-f]*\).*/\1/p' <<<"$out")"
+  assert_eq "$(git rev-parse origin/main)" "$from" "AC10 merge $merge: the printed base is that version"
+done
+
 # ── AC10: a guarded config file reached through a link is held too ───────────
 co="$SANDBOX/linked"
 new_checkout "$co" 73
 cd "$co" || exit 1
+git checkout -q main
 printf '{}\n' > real.json; printf '{}\n' > personal.json
 rm talos.pipeline.json; ln -s real.json talos.pipeline.json
-git add real.json personal.json talos.pipeline.json; git commit -qm links; git push -q origin HEAD
+git add real.json personal.json talos.pipeline.json; git commit -qm links; git push -q origin main
+git checkout -q -B fix/issue-73-x; git push -qf origin fix/issue-73-x
 mkdir -p "$co.home"; ln -s "$co/personal.json" "$co.home/talos.pipeline.json"
 printf '{"a": 1}\n' > real.json; printf '{"b": 1}\n' > personal.json; printf 'work\n' >> src.txt
 TALOS_HOME="$co.home" wt save 73 developer >/dev/null 2>"$ERR"
