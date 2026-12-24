@@ -10,8 +10,43 @@ export FX="$SANDBOX" PIPELINE_CONFIG="$SANDBOX/config.json" CLAUDE_CONFIG_DIR="$
 mkdir gs; cp -R "$TALOS_ROOT/scripts/." gs/; cp -R "$TALOS_ROOT/templates" .
 for s in budget notify hooks events status; do printf 'exit 0\n' > "gs/pipeline-$s.sh"; done
 printf 'cat "$FX/state"\n' > gs/pipeline-status-file.sh
+cat > live.py <<'TALOS_Rb6yKd2mQs9W'
+# A provider that keeps its labels, for the cases that run the real collect.
+import json, os, sys
+os.chdir(os.environ['FX'])
+verb, args = sys.argv[1], sys.argv[2:]
+def load(name):
+    return json.load(open(name)) if os.path.exists(name) else None
+def names(d):
+    return [l['name'] for l in d['labels']]
+def label(name, add, remove):
+    d = load(name)
+    keep = [x for x in names(d) if x not in remove]
+    d['labels'] = [{'name': x} for x in keep + [a for a in add if a not in keep]]
+    json.dump(d, open(name, 'w'))
+pr = load('pr')
+if verb in ('label-issue', 'label-pr'):
+    pairs = list(zip(args[1::2], args[2::2]))
+    label(args[0] if verb == 'label-issue' else 'pr',
+          [v for f, v in pairs if f == '--add'], [v for f, v in pairs if f == '--remove'])
+elif verb == 'mark-needs-owner':
+    label('pr', ['pipeline:needs-owner'], [])
+    if os.path.exists('replied'):
+        os.remove('replied')
+elif verb == 'pr-state':
+    print('\n'.join(['open'] + names(pr)))
+elif verb == 'list-needs-owner' and pr and 'pipeline:needs-owner' in names(pr):
+    print(json.dumps([{'n': 12, 'question': 'which?', 'answered': 'yes' if os.path.exists('replied') else 'no'}]))
+elif verb == 'list-issues':
+    print(json.dumps([dict(load(n), number=int(n)) for n in ('9', '10') if load(n) and ('--issue' not in args or n == args[-1])]))
+elif verb == 'list-prs' and pr:
+    print(json.dumps([dict(pr, number=12)]))
+else:
+    print('[]')
+TALOS_Rb6yKd2mQs9W
 cat > gs/pipeline-vcs.sh <<'TALOS_Ja3tUv6xkgpQ82'
 echo "$*" >> "$FX/log"
+[ ! -f "$FX/live" ] || case "$1" in list-* | label-* | mark-needs-owner | pr-state) exec python3 -I "$FX/live.py" "$@" ;; esac
 # The real spec read and author filter, for the cases about who is trusted.
 if [ -f "$FX/real" ]; then case "$*" in current-user | 'view-issue '*' --spec') exec bash "$REAL_VCS" "$@" ;; esac; fi
 case "$1" in
@@ -31,7 +66,7 @@ case "$1" in
   label-issue) [ ! -f "$FX/nolabel" ] || exit 1
     [ ! -f "$FX/undev" ] || [ "$*" != "label-issue 9 --remove pipeline:dev" ] || cp "$FX/undev" "$FX/9"
     [ ! -f "$FX/nodev" ] || [ "$*" != "label-issue 9 --remove pipeline:dev" ] || exit 1
-    case "$*" in "label-issue 9 --add pipeline:blocked") [ ! -f "$FX/drop9" ] || cp "$FX/drop9" "$FX/state" ;; esac ;;
+    ;;
 esac
 TALOS_Ja3tUv6xkgpQ82
 cat > gs/pipeline-agent.sh <<'TALOS_Hn4wPz8cVbT1'
@@ -66,7 +101,7 @@ for fault in tests-line-refused tests-line-open criterion-multi-file; do
   assert_contains "$(cat err)" "$fault" "AC51 custom order rejects $fault"
 done
 cfg true true; issue pipeline:confirmed "$bad"; nx --issue 9
-assert_contains "$out" 'stage=pm' 'AC51 skip fails closed'
+assert_contains "$out" 'stage=pm reason=spec-repair' 'AC51 skip fails closed'
 pr() { state "{\"n\":12,\"issue\":9,\"stage\":\"$1\",\"head\":\"abc\",\"owner\":${2:-false}}" "${3:-}"; }
 issue pipeline:ready "$bad"; pr reviewer false 9; nx --issue 9
 echo "adoption: $out reads=$reads"
@@ -130,22 +165,45 @@ out=$(bash gs/talos.sh run --max-iterations 3 2>err)
 assert_contains "$out" 'stop reason=label-failed' 'AC53 a failed block label ends the run'
 assert_eq 0 "$(grep -c '^comment-issue' log)" 'AC53 and posts no diagnostic'
 rm nolabel
-# Parking the offender lets the valid sibling run.
-issue pipeline:ready "$good" '' 10; state '' 10; mv state drop9; state '' '9,10'
-rm -f .git/talos-lease.ledger prompts; : > log
-out=$(bash gs/talos.sh run --max-iterations 3 2>err)
-assert_contains "$(cat log)" 'label-issue 9 --add pipeline:blocked' 'AC53 an untargeted run parks the offender'
+# Parking the offender lets the valid sibling run, with the real collect.
+cp "$PIPELINE_CONFIG" config.stubbed
+cp gs/pipeline-status-file.sh status.stubbed; cp "$TALOS_ROOT/scripts/pipeline-status-file.sh" gs/
+printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","issues":{"claim":false},"pr":{"draft":true},"roles":{"validator":false},"pipeline":{"stages":["developer","qa"]}}' > "$PIPELINE_CONFIG"
+echo '{"comments":[]}' > comments; touch live
+again() { rm -f .git/talos-lease.ledger prompts; : > log; out=$(bash gs/talos.sh run --max-iterations 3 2>err); }
+parks() { grep -c '^label-issue 9 --add pipeline:blocked' log; }
+issue pipeline:ready "$bad"; issue pipeline:ready "$good" '' 10
+again
+assert_eq 1 "$(parks)" 'AC53 an untargeted run parks the offender once'
 assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and then runs the sibling'
-rm drop9
+again
+assert_eq 0 "$(parks)" 'AC53 a second run does not park it again'
+assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and still runs the sibling'
+issue pipeline:ready,pipeline:blocked "$bad"; nx
+assert_contains "$out" 'action=wait reason=owner' 'AC53 any other block still holds the queue'
+# An answered owner PR: a new question holds it, and the sibling runs.
+pull() { printf '{"state":"open","body":"Closes #9","headRefName":"fix/issue-9-x","baseRefName":"main","isCrossRepository":false,"isDraft":false,"headRefOid":"%040d","labels":[{"name":"pipeline:needs-owner"}],"comments":[]}' 0 > pr; }
+issue pipeline:review "$bad"; issue pipeline:ready "$good" '' 10; pull; touch replied
+again
+assert_eq '1 0' "$(grep -c '^mark-needs-owner 12 ' log) $(grep -c '^comment-issue 9 ' log)" 'AC53 the park is one question, on the PR'
+assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and the sibling runs in the same pass'
+again
+assert_eq 0 "$(grep -c '^mark-needs-owner' log)" 'AC53 the question is not repeated'
+assert_eq 0 "$(grep -c '^record-attempt 9 developer' log)" 'AC52 and the PR is not dispatched'
+issue pipeline:review,pipeline:blocked,pipeline:spec-unusable "$good"; touch replied; rm -f .git/talos-lease.ledger prompts; : > log
+out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
+assert_contains "$(cat log)" 'record-attempt 9 developer' 'AC52 a new reply and a corrected spec start the developer round'
+rm live replied pr 10; cp config.stubbed "$PIPELINE_CONFIG"; cp status.stubbed gs/pipeline-status-file.sh
 # A review finding on a PR whose mapping broke: repair, then the same fix round.
 cfg true true; state '{"n":12,"issue":9,"stage":"blocked","head":"abc","owner":false}'
 printf '%s' '{"comments":[{"author":{"login":"tester"},"body":"**Agent:** reviewer (talos)\n\n**Blocked** — 1 blocking\n\n- [Important] greet.sh:1 `echo` drops the name\n\nBlocked by: greet.sh:1 `echo` (explicit)"}]}' > comments
-issue pipeline:blocked "$bad"; issue pipeline:blocked "$good" '' fixed
+issue pipeline:blocked "$bad"; issue pipeline:blocked,pipeline:spec-unusable "$good" '' fixed
 printf '{"state":"open","labels":[{"name":"pipeline:blocked"}],"headRefName":"fix/issue-9-x","comments":[]}' > pr
 rm -f .git/talos-lease.ledger prompts; : > log
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
 assert_contains "$(cat prompts 2>/dev/null)" 'greet.sh:1' 'AC52 the findings reach the fix round after the repair'
 assert_contains "$(cat log)" 'label-pr 12 --remove pipeline:blocked' 'AC53 and the PR resumes'
+assert_contains "$(cat log)" 'label-issue 9 --remove pipeline:spec-unusable' 'AC53 a usable spec clears the park label'
 # The same repair, where pipeline:dev cannot be removed: nothing runs after it.
 issue pipeline:blocked "$bad"; rm -f .git/talos-lease.ledger prompts; : > log; touch nodev
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 3 2>err)
