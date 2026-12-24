@@ -12,6 +12,8 @@ for s in budget notify hooks events status; do printf 'exit 0\n' > "gs/pipeline-
 printf 'cat "$FX/state"\n' > gs/pipeline-status-file.sh
 cat > gs/pipeline-vcs.sh <<'TALOS_Ja3tUv6xkgpQ82'
 echo "$*" >> "$FX/log"
+# The real spec read and author filter, for the cases about who is trusted.
+if [ -f "$FX/real" ]; then case "$*" in current-user | 'view-issue '*' --spec') exec bash "$REAL_VCS" "$@" ;; esac; fi
 case "$1" in
   view-issue) [ "${3:-}" != --spec ] || [ ! -f "$FX/offline" ] || exit 3; cat "$FX/$2" ;;
   read-comments) cat "$FX/comments" ;;
@@ -26,6 +28,7 @@ case "$1" in
   pr-head) printf '%040d\n' 0 ;;
   batch-members) cat "$FX/members" 2>/dev/null ;;
   label-issue) [ ! -f "$FX/nolabel" ] || exit 1
+    [ ! -f "$FX/nodev" ] || [ "$*" != "label-issue 9 --remove pipeline:dev" ] || exit 1
     case "$*" in "label-issue 9 --add pipeline:blocked") [ ! -f "$FX/drop9" ] || cp "$FX/drop9" "$FX/state" ;; esac ;;
 esac
 TALOS_Ja3tUv6xkgpQ82
@@ -138,6 +141,12 @@ rm -f .git/talos-lease.ledger prompts; : > log
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
 assert_contains "$(cat prompts 2>/dev/null)" 'greet.sh:1' 'AC52 the findings reach the fix round after the repair'
 assert_contains "$(cat log)" 'label-pr 12 --remove pipeline:blocked' 'AC53 and the PR resumes'
+# The same repair, where pipeline:dev cannot be removed: nothing runs after it.
+issue pipeline:blocked "$bad"; rm -f .git/talos-lease.ledger prompts; : > log; touch nodev
+out=$(bash gs/talos.sh run --issue 9 --max-iterations 3 2>err)
+assert_contains "$out" 'stop reason=label-failed' 'AC53 a repair that keeps pipeline:dev ends the run'
+assert_eq 1 "$(grep -c '^record-attempt 9 ' log)" 'AC53 and starts no developer or review'
+rm nodev
 # Conditional QA as the only PR stage, on a conflicting PR: the gate answers the
 # same on every turn of the repair loop.
 printf 'exit 3\n' > gs/pipeline-mergebase.sh
@@ -157,4 +166,21 @@ for label in needs-qa other; do
     assert_contains "$(cat prompts 2>/dev/null)" 'conflicts with the base' 'AC54 and the conflict round goes on'
   fi
 done
+# issues.assignee names someone other than the token: that login claims, but only
+# the token's login and trusted_authors may author the spec.
+rm -f conflicts max; touch real; export REAL_VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh" STUB_CURRENT_USER=talos-user
+as_token() { issue pipeline:dev "$1"; export STUB_ISSUE_BODY="$1"STUB_ISSUE_LABELS_JSON='[{"name":"pipeline:dev"}]'
+  export STUB_ISSUE_COMMENTS_JSON="$(python3 -I -c 'import json,sys; print(json.dumps([{"user":{"login":"talos-user"},"body":"**PM spec:**\n"+sys.argv[1]}]))' "$2")"; }
+claim() { printf '{"vcs":{"provider":"github","repo":"o/r"},"issues":{"assignee":"%s"},"roles":{"validator":false}}' "$1" > "$PIPELINE_CONFIG"; : > "$GH_LOG"; }
+mine() { sed "s/^{/{\"me\":\"$1\",/" state > drop9; mv drop9 state; }  # as collect answers
+state; mine alice; claim alice
+as_token "$bad" "$good"; nx --issue 9
+assert_contains "$out" 'stage=developer' 'AC53 claim login differs: the spec the token posted counts'
+as_token 'Greet politely.' "$bad"; nx --issue 9
+assert_contains "$out" 'stage=pm' 'AC51 claim login differs: an unmapped PM spec is refused'
+printf '%s' '{"comments":[{"author":{"login":"talos-user"},"body":"x\n\nspec: key=spec-0123456789abcdef\n\n<!-- talos:spec -->"}]}' > comments
+pr reviewer; mine alice; issue pipeline:review "$good"; nx
+assert_contains "$out" 'reason=spec-changed pr=12' 'AC52 claim login differs: the token still authors the PR stamp'
+state; mine talos-user; claim self; as_token "$bad" "$good"; nx --issue 9
+assert_eq '1' "$(grep -c ' user$' "$GH_LOG")" 'AC54 a claim by the token login reads it once'
 finish
