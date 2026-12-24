@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(run): check QA test mappings before implementation or draft review and send unusable mappings back to an eligible PM.
+- feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
 - fix(limits): a cap now allows one round more than before (N means N), a refused round is not recorded, and merge-conflict rounds have their own cap, `limits.max_conflict_rounds` (default 3). (#1688)
 - fix(queue): under `merge.queue_lock: remote`, a PR queued during a pass is no longer stranded: the holder releases the lock between passes, takes it again and drains the queue (#1732).
 - fix(run): a docs re-stamp that stamps the PR head but gives no verdict word counts as passed instead of stopping the run `verdict-unreadable`.

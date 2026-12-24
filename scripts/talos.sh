@@ -8865,6 +8865,11 @@ _talos_next() {
   # A PR built from an older spec goes back to the developer before any review,
   # QA or merge work on it (#1230); the rewritten dispatch is leased below.
   _talos_spec_route
+  # An issue this answer sends to the developer hands nothing off.
+  case "$_a" in
+    "action=dispatch stage=developer "*) _r="${_a##*issue=}"; _talos_record_handoffs "$_leased,${_r%% *}" ;;
+    *) _talos_record_handoffs "$_leased" ;;
+  esac
   _talos_context_check "$_a"
   case "$_a" in
     "action=dispatch stage="*" pr="*" issue="*) : ;;
@@ -8916,6 +8921,55 @@ _talos_next() {
   _talos_emit_next "$_a$(_talos_next_ref "$_a")"
   _talos_flush
 }
+
+# _talos_record_handoffs <leased> (#1727): the evidence the throughput report
+# counts, written from the state just collected (pipeline-hooks.sh handoffs).
+# QA's own stage is evidence only where QA waits on CI. A head is read from the
+# provider until it is recorded, so a recorded one costs nothing more.
+_talos_record_handoffs() {
+  local _args _new _pr _n _sha _ok=""
+  grep -Eq '"stage": *"(ready|ci|human-merge|merge|qa)"' "$_CFG_CACHE_DIR/state.json" 2>/dev/null || return 0
+  [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
+  _args=("$_CFG_CACHE_DIR/state.json" --leased "$1")
+  if [ "$(cfg verify.qa_mode)" = ci ] && [ -n "$(cfg merge.required_checks)" ] \
+     && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ready-gate 2>/dev/null)" != qa-local ] \
+     && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)" != candidate ]; then
+    _args+=(--qa-after-ci)
+  fi
+  _new="$(bash "$SCRIPT_DIR/pipeline-hooks.sh" handoffs "${_args[@]}" --list 2>/dev/null)" || return 0
+  [ -n "$_new" ] || return 0
+  while read -r _pr _n _sha; do
+    ! _talos_handoff_proven "$_n" "$_pr" "$_sha" </dev/null || _ok="$_ok,$_pr"
+  done <<< "$_new"
+  bash "$SCRIPT_DIR/pipeline-hooks.sh" handoffs "${_args[@]}" --only "$_ok" >/dev/null 2>&1 || :
+}
+
+# _talos_handoff_proven <issue> <pr> <head> (#1727): the one proof that a head the
+# router nominated needs no more engineering work, the same at every stage. The
+# provider says it merges cleanly, its checks were read and none is red (pending
+# or missing is CI's work), its spec stamp is not older than the spec, and the
+# head is still the collected one. It only reads (--no-requeue). A subshell:
+# unknown is not proof, so a failed or rate-limited read only leaves the head for
+# later and never ends the verb.
+_talos_handoff_proven() (
+  _talos_rate_wait() { exit 1; }
+  _talos_isnum "$1" && _talos_isnum "$2" || exit 1
+  _vcs pr-mergeable "$2" >/dev/null 2>&1 || exit 1
+  # Asked with an empty list too: gitlab and azure then judge the head pipeline
+  # or the blocking policies, as the merge gate does; github refuses.
+  _err="$(_vcs pr-checks-required "$2" --no-requeue 2>&1 >/dev/null)"
+  case "$?:$_err" in
+    *"pr-checks-required: unread:"*) exit 1 ;; # nothing was read
+    0:* | 2:*"pr-checks-required: pending or missing:"*) ;; # exit 2 alone is not proof
+    1:*"merge.required_checks is empty"*) [ -z "$(cfg merge.required_checks)" ] || exit 1 ;;
+    *) exit 1 ;;
+  esac
+  _talos_spec_state "$1" "$2" >/dev/null 2>&1
+  # A marker-only change on a PR QA passed goes back to QA.
+  case "$_SPEC_STATE:$_SPEC_QA" in none:* | same:* | keep:0) ;; *) exit 1 ;; esac
+  # Last, so a push during the reads above is seen.
+  [ "$(TALOS_PASS_CACHE= _vcs pr-head "$2" 2>/dev/null)" = "$3" ]
+)
 
 # _talos_lease_wait <rc>: `next`'s wait line for a lease _talos_lease did not
 # give: rc 1 another run holds it (its line is in lease.line), any other rc the

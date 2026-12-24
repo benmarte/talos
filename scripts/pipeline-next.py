@@ -380,6 +380,7 @@ def _label_set(item):
 
 opts = {}
 listed_draft = {}  # PR number -> the `isDraft` boolean its list-prs item carried (#1038)
+open_roles = {}  # PR number -> the applicable roles with no current approval on its head (#1727)
 _deadline = None
 _running = None  # the read verb's Popen, so a signal can stop it
 
@@ -523,7 +524,8 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
             elif rc != 1:
                 return 'unverified'
     policy = flow()
-    order = policy.active_pr(enabled, labels if labels_known else None, n, waiver_head)
+    full = policy.active_pr(enabled, labels if labels_known else None, n, waiver_head)
+    order = list(full)
     # Draft deferral is not a waiver. Keep the actual conditional decision
     # before moving QA to the ready window.
     if evidence is not None and policy.when.get('qa'):
@@ -553,6 +555,9 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         if rc != 0:
             read_failed('check-approval-sha', err, 'check-approval-sha --evidence-list failed for PR #%d (rc=%d)' % (n, rc))
         lost = set(m.group(1) for m in map(EVIDENCE_LOST_RE.match, out.splitlines()) if m)
+    # A QA deferred past the ready step is still open, whatever its label says.
+    open_roles[n] = [r for r in full
+                     if r not in order or r in stale or (APPROVAL_LABEL[r] not in labels and r not in lost)]
     for role in order:
         if role in stale or (APPROVAL_LABEL[role] not in labels and role not in lost):
             return role
@@ -1018,6 +1023,9 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         prs.append({**evidence, 'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})
+        # Only these two stages can read as handed off with work still open.
+        if stage in ('ready', 'qa') and open_roles.get(n):
+            prs[-1]['open'] = open_roles[n]
         # With merge.auto off the `human-merge` wait is what runs the hand-off:
         # until then the PR waits on Talos, not on the human (#1166).
         if stage == 'human-merge' and APPROVED_LABEL not in labels:
