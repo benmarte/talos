@@ -393,7 +393,7 @@ for gone in closed blocked; do
     cat "$SANDBOX/gone.$gone"
     printf '%s\n' 'echo "red-check: MISMATCH AC1"; exit 1'; } > "$STUB_DIR/hook.red"
   rn --issue 9 --max-iterations 1
-  assert_eq "0" "$(journal | grep -cE '^(criteria revise-spec|vcs comment-issue 9|vcs label-pr 12 --add pipeline:blocked)')" \
+  assert_eq "1 0" "$(journal | grep -c '^criteria red-check') $(journal | grep -cE '^(criteria revise-spec|vcs comment-issue 9|vcs label-pr 12 --add pipeline:blocked)')" \
     "AC4 after a wait a $gone PR gets no write" "$(cat "$ERR")"
 done
 # An owed check that cannot run lets nothing go on: <fault>|<stop line>.

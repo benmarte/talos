@@ -354,7 +354,8 @@ def run(slots, command):
             if fd is None:
                 print("talos:admission " + ENDINGS[state] % (waited, GAVE_UP), file=sys.stderr)
                 return GAVE_UP
-            env[HELD] = "verify"
+        # Unadmitted too: CMD is the calling script, which would claim again.
+        env[HELD] = "verify"
     child = subprocess.Popen(command, env=env)  # the lock fd is not inherited
     # Ctrl-C reaches the child through the process group: forwarding it too
     # would interrupt the child twice.
