@@ -8363,12 +8363,16 @@ EOF
   fi
   # The PM normally advances to dev. Return a corrected PR to adoption
   # before releasing the lease; its stamp decides whether to build a delta.
-  if [ "$_repair" = 1 ] && [ -n "$_pr" ] && [ -z "$_SPEC_SLUG$_v" ] && [ -s "$_CFG_CACHE_DIR/spec.json" ]; then
+  if [ "$_repair" = 1 ] && [ -n "$_pr" ] && [ -z "$_SPEC_SLUG$_v" ]; then
     _vcs label-issue "$_n" --remove pipeline:dev >/dev/null || _talos_stop label-failed
   fi
   # The stage's work is complete: free the issue's lease (#470, AC4) so the
   # next `next` run answers immediately, not after the TTL.
   _talos_lease_release "$_n"
+  # A repair whose spec could not be read ends the run (#1726): the next one
+  # adopts the PR, and its gate judges the spec again.
+  [ "$_repair" != 1 ] || [ -z "$_pr" ] || [ -n "$_v" ] || [ -s "$_CFG_CACHE_DIR/spec.json" ] \
+    || _talos_stop state-unavailable
   if [ -n "$_SPEC_SLUG" ]; then
     _talos_emit spec_check "$_SPEC_SLUG"
     _next="$_SPEC_NEXT"
