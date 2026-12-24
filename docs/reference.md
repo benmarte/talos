@@ -156,7 +156,7 @@ Each stage is a fresh agent. Spend is measured per run ([Hooks, events, spend an
 - `roles.*`: drop whole stages. `roles.pm_skip_when_spec_present` and `roles.docs_mode: auto` drop the PM and docs agents when code can decide.
 - `verify.qa_mode: ci` (default once `merge.required_checks` is set): QA trusts CI instead of re-running tests: with `merge.required_checks` non-empty the QA prompt tells it to skip the targeted `run-tests.sh --changed` command and write `targeted run skipped: CI is the full run (merge.required_checks)`; with the list empty the targeted run (with `--budget-s`) is kept. `verify.targeted`: the developer iterates on targeted tests and runs the full `verify` once, except that with `merge.required_checks` non-empty the developer brief carries `Final verification: Tests: files only — CI is the full run (merge.required_checks)`: before the final push it runs only the spec's `Tests:` files (through `verify.targeted_commands` where that applies) and the guard tests from `pipeline-verify.sh --guards`, never the `verify` list or the `verify.dev_tests` set, and a red CI goes through the fix round. `verify.ci_covers: false` turns both off: the developer runs the full `verify` list once before the final commit, and QA keeps its targeted run.
 - `pr.draft`: one CI run per PR. `pr.ready_gate: qa-local` also keeps that run off a head QA would reject.
-- Re-stamp: after a fix push that leaves approvals stale, a role already approved re-reviews only the delta (`agents.restamp_model`, `agents.restamp_effort`).
+- Re-stamp: after a fix push that leaves approvals stale, a role already approved re-reviews only the delta (`agents.restamp_model`, `agents.restamp_effort`); reviewer, security and adversarial get the full diff and spec when [their earlier evidence cannot be reused](#stale-approvals-and-the-delta-re-stamp).
 - `agents.roles.<role>.model`, `.effort` and `.runner`: route cheap stages to cheap models (the claude runner passes the model as `--model <m>` and the effort as `--effort <level>`; the other built-in runners take neither, and `custom` reads `$TALOS_MODEL` and `$TALOS_EFFORT`) ([Profiles, runners and fallback](#profiles-runners-and-fallback)).
 - `limits.tokens_per_issue`: optional hard budget before each fix round.
 - Prompt cache: on Claude Code, developer and QA ask for the 1-hour cache, so a wait on the test suite of up to an hour does not rebuild their context. There is no config key; start Talos with `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` to stay on five minutes ([Prompt cache lifetime](#prompt-cache-lifetime)).
@@ -1713,7 +1713,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `mark-needs-owner` | yes | yes (merge requests; issues with `--work-item`) | yes (PRs; work items with `--work-item`) | exception: local-only |
 | `list-needs-owner` | yes | yes (merge requests) | yes | exception: local-only |
 | `record-attempt`, `read-attempt`, `check-attempt` | yes | yes | yes | exception: local-only (no comments) |
-| `read-comments` | yes | yes | yes | exception: local-only (no comments) |
+| `read-comments`, `previous-comment` | yes | yes | yes | exception: local-only (no comments) |
 | `assign-issue` | yes | yes | yes | exception: local-only |
 | `assign-pr` | yes | yes (merge requests) | yes (no-op: a pull request has no assignee, its creator is the account user) | exception: local-only |
 | `comment-pr`, `pr-head`, `pr-head-ref`, `check-approval-sha` | yes | yes | yes | exception: no PRs |
