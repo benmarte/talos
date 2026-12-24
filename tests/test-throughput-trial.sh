@@ -156,10 +156,10 @@ ROLES = {"qa:pass": "qa", "docs:done": "docs", "review:approved": "reviewer", "s
 pr = {"number": 109, "title": "PR", "state": "open", "draft": world["draft"], "body": "Closes #9",
       "head": {"ref": "fix/issue-9-x", "sha": sha, "repo": repo}, "base": {"ref": "main", "repo": repo},
       "labels": [{"name": l} for l in world["labels"]]}
-issue = {"number": 9, "title": "t", "body": "- [ ] AC1. x (test)", "labels": [], "state": "open",
+issue = {"number": 9, "title": "t", "body": world.get("spec", "- [ ] AC1. x (test)\nTests: `tests/test-x.sh`"), "labels": [], "state": "open",
          "user": {"login": "tester"}, "assignees": [{"login": "tester"}]}
 pr2 = dict(pr, number=110, body="Closes #10", head=dict(pr["head"], ref="fix/issue-10-x"))
-issue2 = dict(issue, number=10)
+issue2 = dict(issue, number=10, body=world.get("spec2", issue["body"]))   # null: it cannot be read
 status, body = 200, None
 if rest.startswith("pulls?"):
     body = [pr, pr2] if second else [pr]
@@ -179,12 +179,12 @@ elif rest.startswith("issues?"):
 elif rest.startswith(("issues/109/comments", "issues/110/comments")):
     texts = ["ok\n<!-- talos:approval sha=%s role=%s -->" % (sha, ROLES[l]) for l in world["labels"]]
     texts += [second] if rest.startswith("issues/110/") else world["comments"]
-    body = [{"id": k, "body": b, "user": {"login": "tester"}, "created_at": "2026-01-01T00:00:00Z"}
+    body = [{"id": k, "body": b, "user": {"login": world.get("stamp_author", "tester") if "talos:spec" in b else "tester"}, "created_at": "2026-01-01T00:00:00Z"}
             for k, b in enumerate(texts, 1)]
 elif rest.startswith(("issues/9/comments", "issues/10/comments")):
     body = []
 elif rest in ("issues/9", "issues/10"):
-    body = issue if rest == "issues/9" else issue2
+    body = issue if rest == "issues/9" else issue2 if issue2["body"] else None
 elif rest.startswith("commits/%s/check-runs" % sha):
     if world["checks"] == "unreadable":
         status = 500
@@ -211,12 +211,14 @@ ALL="qa:pass docs:done review:approved security:approved"
 NOQA="docs:done review:approved security:approved"
 
 # world <draft> <labels> <checks> [mergeable answers, JSON] [extra PR comment]
+# The extra comment is the current spec stamp unless given; '' is none.
+STAMP=""
 world() {
   python3 -I -c 'import json, sys
 draft, labels, checks, mergeable, comment = sys.argv[1:6]
 json.dump({"draft": draft == "true", "labels": labels.split(), "checks": checks, "mergeable": json.loads(mergeable),
            "comments": [comment] if comment else []}, open(sys.argv[6], "w"))' \
-    "$1" "$2" "$3" "${4:-[true]}" "${5:-}" "$GH_WORLD"
+    "$1" "$2" "$3" "${4:-[true]}" "${5-$STAMP}" "$GH_WORLD"
   printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","markers":{"verify_authors":false},"merge":{"auto":true,"required_checks":["ci"]},"verify":{"qa_mode":"ci"},"roles":{"adversarial":false},"pr":{"draft":%s}}' \
     "$1" > "$PIPELINE_CONFIG"
   rm -f "${SANDBOX:?}/.git/talos/events.jsonl"
@@ -244,6 +246,19 @@ proof() {
   assert_eq_ctx "$want" "$(recorded)" "AC61 $label" "answer: $ANSWER | $(cat "$SANDBOX/err")"
 }
 
+# spec_stamp: the stamp `done developer` leaves on issue 9's PR, its keys taken by
+# the real parser from the spec the configured provider answers with.
+spec_stamp() {
+  local key markers tests
+  read -r key markers tests <<< "$(bash "$GS/pipeline-vcs.sh" view-issue 9 --spec 2>/dev/null \
+    | python3 -I "$GS/pipeline-next.py" spec-stamp 2>/dev/null)"
+  printf '**Built from the current spec of issue #9.**\n\nspec: key=%s\nspec: markers=%s\nspec: tests=%s\n\n<!-- talos:spec -->' \
+    "$key" "$markers" "$tests"
+}
+world false "$ALL" pending
+STAMP="$(spec_stamp)"
+assert_contains "$STAMP" "spec: key=spec-" "AC61 the fixture's stamp names a real spec key"
+
 proof ready "a draft whose CI has not run is handed off" true "$ALL" pending
 proof none "a draft with a red required check is not" true "$ALL" failure
 proof ci "a ready PR waiting on CI is handed off" false "$ALL" pending
@@ -255,6 +270,8 @@ proof none "a PR that conflicts with its base is not handed off" false "$ALL" su
 proof none "an unknown mergeability is not proof" false "$ALL" success '[null]'
 proof none "a PR built from an older spec is not handed off" false "$ALL" success '[true]' \
   $'spec: key=spec-0000000000000000\n<!-- talos:spec -->'
+proof none "a PR with no spec stamp is not handed off" false "$ALL" success '[true]' ''
+assert_eq "action=merge pr=109 issue=9" "$ANSWER" "AC61 and it still merges: the missing stamp is only no evidence"
 # The head and base just moved: the first read says null, and this pass merges.
 proof merge "mergeability asked again before the merge answer records the handoff" false "$ALL" success '[null, true]'
 assert_eq "action=merge pr=109 issue=9" "$ANSWER" "AC61 and that pass answers merge"
@@ -275,21 +292,37 @@ d = json.load(open(sys.argv[1]))
 exec(sys.argv[2])
 json.dump(d, open(sys.argv[1], "w"))' "$1" "$2"
 }
+world false "$ALL" success
+patch "$PIPELINE_CONFIG" 'd["markers"]["verify_authors"] = True'
+patch "$GH_WORLD" 'd["stamp_author"] = "stranger"'
+next_
+assert_eq_ctx "" "$(recorded)" "AC61 an untrusted current stamp is not evidence" "$ANSWER | $(cat "$SANDBOX/err")"
+world false "$ALL" success
+patch "$GH_WORLD" 'd["spec"] = "- [ ] AC1. x (test)"'
+BAD_STAMP="$(spec_stamp)"
+COMMENT="$BAD_STAMP" patch "$GH_WORLD" 'import os; d["comments"] = [os.environ["COMMENT"]]'
+next_
+assert_eq_ctx "" "$(recorded)" "AC61 a current stamp cannot cover a missing test mapping" "$ANSWER | $(cat "$SANDBOX/err")"
 world false "$ALL" pending
 patch "$GH_WORLD" 'd["head"] = "b" * 40'   # pushed since the collect
 TALOS_COLLECT_CACHE="$SANDBOX/collect.cache" next_
 assert_eq_ctx "" "$(recorded)" "AC61 a head that moved since the collect is not recorded" "$(cat "$SANDBOX/err")"
 
-# Two PRs in one state, `next` answers the first: only the proof reads the
-# second one's spec stamp.
-world false "$ALL" success
-patch "$GH_WORLD" 'd["second"] = "ok"'
-next_
-assert_eq_ctx "merge merge" "$(recorded)" "AC61 two proven PRs are both recorded" "$ANSWER | $(cat "$SANDBOX/err")"
-world false "$ALL" success
-patch "$GH_WORLD" 'd["second"] = "spec: key=spec-0000000000000000\n<!-- talos:spec -->"'
-next_
-assert_eq_ctx "merge" "$(recorded)" "AC61 a second PR built from an older spec is not" "$ANSWER | $(cat "$SANDBOX/err")"
+# Two PRs in one state, `next` answers the first, which is proven every time: only
+# the proof reads the second one's spec stamp.
+# beside <expected stages> <label> <the second PR's comment> [statement over `d`]
+beside() {
+  world false "$ALL" success
+  COMMENT="$3" patch "$GH_WORLD" "import os; d['second'] = os.environ['COMMENT']; ${4:-}"
+  next_
+  assert_eq_ctx "$1" "$(recorded)" "AC61 $2" "$ANSWER | $(cat "$SANDBOX/err")"
+}
+beside "merge merge" "two PRs with a current stamp are both recorded" "$STAMP"
+beside "merge" "a second PR with no stamp is not" "ok"
+beside "merge" "a second PR whose stamp has no key is not" $'spec: key=\n<!-- talos:spec -->'
+beside "merge" "a second PR built from an older spec is not" $'spec: key=spec-0000000000000000\n<!-- talos:spec -->'
+beside "merge" "a second PR whose spec changed after its stamp is not" "$STAMP" "d['spec2'] = '- [ ] AC1. y (test)'"
+beside "merge" "a second PR whose spec cannot be read is not" "$STAMP" "d['spec2'] = None"
 
 world false "$ALL" success
 patch "$PIPELINE_CONFIG" 'd["merge"]["required_checks"] = []'
@@ -335,21 +368,43 @@ provider() {
 }
 cached_next() { touch "$CACHE"; TALOS_COLLECT_CACHE="$CACHE" next_; }
 
-export STUB_GITLAB_MR_NOTES='[]'
+# stamped <gitlab|azure>: the PR's comments as that provider answers them, with
+# the current spec stamp.
+stamped() {
+  python3 -I -c 'import json, sys
+kind, body = sys.argv[1:]
+at = "2026-01-01T00:00:00Z"
+print(json.dumps([{"id": 1, "body": body, "author": {"username": "tester"}, "created_at": at}] if kind == "gitlab" else
+                 {"value": [{"id": 1, "comments": [{"id": 1, "content": body, "commentType": "text",
+                                                    "author": {"uniqueName": "tester"}, "publishedDate": at}]}]}))' \
+    "$1" "$(spec_stamp)"
+}
+
 export STUB_GITLAB_MR_VIEW='{"iid":9,"sha":"'"$HEAD9"'","state":"opened"}'
-for status in failed success; do
+export STUB_GITLAB_ISSUE_DESCRIPTION=$'- [ ] AC1. x (test)\nTests: `tests/test-x.sh`'
+provider gitlab ci '[]'
+NOTES="$(stamped gitlab)"
+assert_contains "$NOTES" "spec: key=spec-" "AC61 gitlab: the fixture's stamp names a real spec key"
+for c in "|failed|stamped" "ci|success|stamped" "|success|no stamp"; do
+  IFS='|' read -r want status how <<< "$c"
   provider gitlab ci '[]'
+  export STUB_GITLAB_MR_NOTES="$NOTES"
+  [ "$how" = stamped ] || export STUB_GITLAB_MR_NOTES='[]'
   export STUB_GITLAB_MR_API='{"sha":"'"$HEAD9"'","merge_status":"can_be_merged","head_pipeline":{"id":501,"sha":"'"$HEAD9"'","status":"'"$status"'"}}'
   cached_next
-  want=ci; [ "$status" != failed ] || want=""
-  assert_eq_ctx "$want" "$(recorded)" "AC61 gitlab, empty list: head pipeline $status" "$ANSWER | $(cat "$SANDBOX/err")"
+  assert_eq_ctx "$want" "$(recorded)" "AC61 gitlab, empty list: head pipeline $status, $how" "$ANSWER | $(cat "$SANDBOX/err")"
 done
 
 # `az` answers the mergeStatus query in tsv; the shared stub does not.
 printf '#!/usr/bin/env bash\ncase "$*" in *"--query mergeStatus"*) echo succeeded; exit 0 ;; esac\nexec "%s" "$@"\n' \
   "$TALOS_ROOT/tests/stubs/az" > "$SANDBOX/bin/az"
 chmod +x "$SANDBOX/bin/az"
-export STUB_AZURE_PR_THREADS='{"value":[]}'
+export STUB_AZURE_WORKITEM_JSON='{"id":9,"fields":{"System.Title":"t","System.State":"New","System.Tags":"","System.Description":"<div>- [ ] AC1. x (test)</div><div>Tests: `tests/test-x.sh`</div>"}}'
+export STUB_AZURE_WI_COMMENTS='{"comments":[]}'
+provider azure ci '[]'
+STUB_AZURE_PR_THREADS="$(stamped azure)"
+export STUB_AZURE_PR_THREADS
+assert_contains "$STUB_AZURE_PR_THREADS" "spec: key=spec-" "AC61 azure: the fixture's stamp names a real spec key"
 export STUB_AZURE_PR_9='{"pullRequestId":9,"status":"active","repository":{"id":"r1","project":{"id":"6ce954b1-ce1f-45d1-b94d-e6bf2464ba2c"}},"lastMergeSourceCommit":{"commitId":"'"$HEAD9"'"}}'
 # evals <status>: one blocking Build policy, never a build attached.
 evals() {
@@ -427,6 +482,42 @@ start 11:55 4 qa                                  # a stage that never reported
 assert_eq "null" "$(get "$(report)" tokens_per_completed_issue)" "AC62 incomplete usage is unknown"
 assert_eq "1 2" "$(get "$R" delivered.count) $(get "$(report --as-of 2026-01-01T13:00:00Z)" delivered.count)" \
   "AC62 delivery is followed past the window"
+
+# Retries: what one driver dispatch writes, joined by run, dispatch and
+# attempt_index. disp <HH:MM> <event> <issue> <dispatch> [extra JSON members]
+disp() { ev "$1" "$2" "$3" "\"run_id\":\"r1\",\"dispatch_id\":\"$4\"${5:+,$5}"; }
+began() { disp "$1" stage_start "$2" "$3" '"role":"orchestrator","stage":"developer"'; }
+# tried|ended <HH:MM> <issue> <dispatch> <attempt_index> <tokens>: a failed launch, the final one.
+tried() { disp "$1" stage_attempt "$2" "$3" "\"role\":\"developer\",\"verdict\":\"FAIL\",\"attempt_index\":$4,\"tokens\":$5"; }
+ended() { disp "$1" stage_complete "$2" "$3" "\"role\":\"developer\",\"verdict\":\"PASS\",\"attempt_index\":$4,\"tokens\":$5"; }
+opened() { disp "$1" developer "$2" "$3" "\"role\":\"developer\",\"verdict\":\"PR_OPENED\",\"pr\":12,\"tokens\":$4"; }
+docs_gate() { disp "$1" docs "$2" "$3" '"role":"docs","pr":12'; }   # a verdict the driver gives with no launch
+loose() { ev "$1" stage_attempt "$2" "\"role\":\"developer\",\"verdict\":\"FAIL\",\"tokens\":$3"; }
+# meter <tokens|null> <label>, stdin: issue 1's records, one call per line.
+meter() {
+  local line
+  : > "$LOG"
+  while read -r line; do $line; done
+  hand 10:30 1
+  assert_eq "$1" "$(get "$(report)" tokens_per_completed_issue)" "AC62 $2"
+}
+D=$'began 10:00 1 1-1\n'
+meter 150.0 "indexed retries are charged, the verdict's repeat of the usage and a verdict with no launch are not" \
+  <<< "${D}"$'tried 10:05 1 1-1 1 30\ntried 10:06 1 1-1 2 20\nended 10:20 1 1-1 3 100\nopened 10:21 1 1-1 100\ndocs_gate 10:22 1 1-2'
+meter 175.0 "each dispatch adds its own launches" \
+  <<< "${D}"$'ended 10:05 1 1-1 1 100\nbegan 10:06 1 1-2\ntried 10:07 1 1-2 1 25\nended 10:20 1 1-2 2 50'
+meter null "a missing first launch is unknown, not free" <<< "${D}ended 10:20 1 1-1 2 100"
+meter null "an indexed completion without a valid dispatch cannot be charged as a legacy completion" \
+  <<< 'ended 10:20 1 invalid/id 2 100'
+meter null "a gap between two launches is unknown" <<< "${D}"$'tried 10:05 1 1-1 1 30\nended 10:20 1 1-1 3 100'
+meter null "a retry with no recorded usage is unknown" <<< "${D}"$'tried 10:05 1 1-1 1 null\nended 10:20 1 1-1 2 100'
+meter null "a dispatch that never ended is not made up for by another one's end" \
+  <<< "${D}ended 10:20 1 1-2 1 100"
+meter null "a retry with no identity does not fill a gap" <<< "${D}"$'loose 10:05 1 30\nended 10:20 1 1-1 2 100'
+meter null "a dispatch that ended twice is a conflict, not two charges" \
+  <<< "${D}"$'ended 10:20 1 1-1 1 100\nended 10:21 1 1-1 1 100'
+meter 130.0 "older records with no identity are charged as they stand" \
+  <<< $'start 10:00 1\nloose 10:05 1 30\ndone_ 10:20 1 100'
 
 # A repaired issue, a failed re-check, and work outside the window.
 : > "$LOG"

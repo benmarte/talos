@@ -8155,6 +8155,8 @@ sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
     "1:spec-check: refused "*) : ;;
     *) _talos_stop state-unavailable ;;
   esac
+  # A throughput probe only needs the decision, never a PM retry or its budget.
+  [ "${3:-}" != probe ] || return 1
   _slug="${_check#spec-check: refused }"; _slug="${_slug%%:*}"
   # The line holds issue text and reaches comments: no `<!-- talos:` marker.
   printf '%s\n' "${_check//<!--/<!- -}" >&2
@@ -9175,10 +9177,11 @@ _talos_record_handoffs() {
 # _talos_handoff_proven <issue> <pr> <head> (#1727): the one proof that a head the
 # router nominated needs no more engineering work, the same at every stage. The
 # provider says it merges cleanly, its checks were read and none is red (pending
-# or missing is CI's work), its spec stamp is not older than the spec, and the
-# head is still the collected one. It only reads (--no-requeue). A subshell:
-# unknown is not proof, so a failed or rate-limited read only leaves the head for
-# later and never ends the verb.
+# or missing is CI's work), it carries a trusted spec stamp that matches the
+# spec as read now, and the head is still the collected one. It only reads
+# (--no-requeue). A subshell: unknown is not proof, so a PR with no stamp, or a
+# failed or rate-limited read, only leaves the head for later and never ends the
+# verb.
 _talos_handoff_proven() (
   _talos_rate_wait() { exit 1; }
   _talos_isnum "$1" && _talos_isnum "$2" || exit 1
@@ -9193,8 +9196,13 @@ _talos_handoff_proven() (
     *) exit 1 ;;
   esac
   _talos_spec_state "$1" "$2" >/dev/null 2>&1
-  # A marker-only change on a PR QA passed goes back to QA.
-  case "$_SPEC_STATE:$_SPEC_QA" in none:* | same:* | keep:0) ;; *) exit 1 ;; esac
+  # `none` routes on, but says nothing of the spec the PR was built from. A
+  # marker-only change on a PR QA passed goes back to QA.
+  case "$_SPEC_STATE:$_SPEC_QA" in same:* | keep:0) ;; *) exit 1 ;; esac
+  # A matching stamp proves identity, not usability. Check even a second PR
+  # that was not picked by next; the spec read is cached for this decision.
+  local _a=""
+  _talos_mapping_gate "$1" "$2" probe >/dev/null 2>&1 && [ -z "$_a" ] || exit 1
   # Last, so a push during the reads above is seen.
   [ "$(TALOS_PASS_CACHE= _vcs pr-head "$2" 2>/dev/null)" = "$3" ]
 )
@@ -10128,7 +10136,7 @@ def read(path):
             line = f.read(512)
     except FileNotFoundError:
         return None
-    except OSError:
+    except (OSError, UnicodeError):
         return {}
     d = {}
     for tok in line.split():
@@ -10136,16 +10144,53 @@ def read(path):
         d[k] = v
     return d
 
-def alive(p):
-    # A pid that is not a plain number counts as live: never steal a home.
-    if not p.isdigit() or len(p) > 9:
+def birth(p):
+    # Stable across exec. A missing process table or an unfamiliar ps format
+    # cannot prove reuse; never compare a claim timestamp with a process start.
+    try:
+        raw = subprocess.check_output(["ps", "-p", p, "-o", "lstart="],
+                                      env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
+                                      stderr=subprocess.DEVNULL)
+        return datetime.datetime.strptime(raw.decode("ascii").strip(), "%a %b %d %H:%M:%S %Y").strftime("%Y%m%d%H%M%S")
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return ""
+
+def own(c):
+    if not c or c.get("pid") != pid or c.get("host") != host:
+        return False
+    return "birth" not in c or c["birth"] == birth(pid)
+
+def held(c):
+    if c is None:
+        return False
+    p, group = c.get("pid", ""), c.get("pgid", "")
+    if c.get("host") != host or not re.fullmatch("[1-9][0-9]{0,8}", p):
+        return True
+    if "pgid" in c and (not re.fullmatch("[1-9][0-9]{0,8}", group) or int(group) <= 1):
         return True
     try:
         os.kill(int(p), 0)
     except ProcessLookupError:
-        return False
+        pass
     except OSError:
         return True
+    else:
+        saved = c.get("birth", "")
+        if not re.fullmatch("[0-9]{14}", saved) or not group:
+            return True
+        current = birth(p)
+        if not current or current == saved:
+            return True
+        if p == group:  # PID reuse proves the former group is gone.
+            return False
+    if not group:  # Legacy claims still have the separate run-record check.
+        return False
+    try:
+        os.killpg(int(group), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
     return True
 
 def locked(lane, fn):
@@ -10161,7 +10206,7 @@ if mode == "release":
     path = os.path.join(lane, NAME)
     def drop():
         c = read(path)
-        if c and c.get("pid") == pid and c.get("host") == host:
+        if own(c):
             os.unlink(path)
         return True
     try:
@@ -10223,12 +10268,6 @@ def same_repo(lane):
         return False
     return t[0] == mine[0] or (mine[1] != "" and t[1] == mine[1])
 
-def own(c):
-    return bool(c) and c.get("pid") == pid and c.get("host") == host
-
-def held(c):
-    return c is not None and not own(c) and (c.get("host") != host or alive(c.get("pid", "")))
-
 notes = []   # one line per home that is not free
 
 def note(lane, why, free):
@@ -10239,6 +10278,8 @@ def stop_now(lane):
     return "(cd %s && bash %s run --stop --now)" % (shlex.quote(lane), shlex.quote(talos))
 
 def note_claimed(lane, c):
+    sys.stderr.write("lane skip %s reason=held pid=%s host=%s\n" %
+                     (lane, c.get("pid") or "unknown", c.get("host") or "unknown"))
     if c.get("host") == host and c.get("pid", "").isdigit():
         note(lane, "claimed pid=%s" % c["pid"], stop_now(lane))
     else:
@@ -10354,10 +10395,13 @@ for lane in lanes:
                 return False
         if c is not None:
             os.unlink(path)
+        group = os.getpgid(int(pid))
+        start = birth(pid)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with os.fdopen(fd, "w") as f:
-            f.write("pid=%s host=%s started=%s\n" % (pid, host, now))
+            f.write("pid=%s host=%s started=%s pgid=%s%s\n" %
+                    (pid, host, now, group, " birth=" + start if start else ""))
         return True
     try:
         if locked(lane, take):
@@ -10436,12 +10480,29 @@ _talos_lane_add() {
   local _root="$1" _top="$2" _max _n _c _d _repo _base _path _out=""
   _max="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.max_lanes)" || _max=""
   case "$_max" in '' | *[!0-9]*) _max=4 ;; esac
+  _repo="$(basename "$_top")"
+  local _common _other
   _c=0
   for _d in "$_root"/*/; do
-    [ -f "${_d}.talos-lane-auto" ] && _c=$((_c + 1))
+    [ -f "${_d}.talos-lane-auto" ] || continue
+    _c=$((_c + 1))
+    # A crashed creator can leave only the auto marker. Under the creator
+    # lock, finish publication only for our own linked, detached worktree.
+    [ ! -e "${_d}.talos-lane-home" ] && [ ! -L "${_d}.talos-lane-home" ] || continue
+    _n="${_d#"$_root/$_repo-lane-"}"
+    [[ "${_n%/}" =~ ^[1-9][0-9]*$ ]] || continue
+    [ ! -L "${_d%/}" ] && [ -f "${_d}.git" ] && [ ! -L "${_d}.talos-lane-auto" ] || continue
+    [ ! -s "${_d}.talos-lane-auto" ] || continue
+    _other="$(git -C "$_d" ls-files -- .talos-lane-auto .talos-lane-home 2>/dev/null)" && [ -z "$_other" ] || continue
+    _common="$(git -C "$_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || continue
+    _other="$(git -C "$_d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || continue
+    [ "$_common" = "$_other" ] || continue
+    git -C "$_d" symbolic-ref -q HEAD >/dev/null 2>&1 && continue
+    git -C "$_d" rev-parse --verify -q HEAD >/dev/null || continue
+    ( set -C; : > "${_d}.talos-lane-home" ) 2>/dev/null || continue
+    _talos_lane_claim "${_d%/}" && return 0
   done
   [ "$_c" -lt "$_max" ] || return 1
-  _repo="$(basename "$_top")"
   _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
   [ -n "$_base" ] || _base="main"
   git -C "$_top" fetch -q origin "$_base" 2>/dev/null || :

@@ -27,6 +27,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import talos_events  # noqa: E402
+from talos_outcomes import DISPATCH, RUN, VERDICTS, count, matches, record, total_usage  # noqa: E402
 
 EVIDENCE = ("ready", "ci", "human-merge", "merge")
 # By verdict event: the verdicts that say the work failed, and those that pass it
@@ -155,21 +156,14 @@ def follow(records):
     the re-run that repairs it. A `noise` QA FAIL is no product failure: it only
     holds the handoff until QA passes (or a new handoff is recorded)."""
     row = dict(start=None, handoff=None, standing=None, failed=False, merged=None, qa_pass=None,
-               developer_starts=0, product=0, ci=None, backlog=None, rejected=False,
-               worked=[], starts=0, completions=0, tokens=0, unmetered=False)
+               developer_starts=0, product=0, ci=None, backlog=None, rejected=False, worked=[])
     held = None
     for i, (at, rec) in enumerate(records):
         event = rec.get("event")
         if event == "stage_start":
             row["start"] = row["start"] or at
-            row["starts"] += 1
             row["worked"].append(at)
             row["developer_starts"] += rec.get("stage") == "developer"
-        elif event in ("stage_complete", "stage_attempt"):
-            tokens = talos_events.num(rec.get("tokens"))
-            row["completions"] += event == "stage_complete"
-            row["unmetered"] = row["unmetered"] or tokens is None
-            row["tokens"] += tokens or 0
         elif event == "engineering_handoff":
             row["handoff"] = row["handoff"] or at
             row["standing"] = row["standing"] or at
@@ -193,6 +187,48 @@ def follow(records):
             row["failed"], held = True, None
         row["standing"], row["qa_pass"] = None, None
     return row
+
+
+def spent(records):
+    """One issue's tokens over every launch, failed retries included, or None
+    when any launch's cost is unknown. Records that name their run and dispatch
+    are joined as `effectiveness` joins them (talos_outcomes): a missing
+    attempt_index, an unmeasured launch, a conflict or a dispatch with no
+    recorded completion makes the total unknown. Older records without that
+    identity are charged as they stand; they never fill a dispatch's gap, and can
+    only be checked by count. A verdict alone is no launch."""
+    rows, tokens, starts, completions = {}, 0, 0, 0
+    for position, (_, rec) in enumerate(records, 1):
+        event, run, did = rec.get("event"), rec.get("run_id"), rec.get("dispatch_id")
+        if event not in ("stage_start", "stage_complete", "stage_attempt", "stage_effect") and event not in VERDICTS:
+            continue
+        if matches(RUN, run) and matches(DISPATCH, did) and len(did) <= 80:
+            row = rows.setdefault((run, did), {"order": {}, "usage": {}, "wait": None})
+            if not record(row, rec, event, position):
+                return None
+        elif "attempt_index" in rec:
+            # An indexed launch with no valid join key is not legacy evidence.
+            return None
+        elif event == "stage_start":
+            starts += 1
+        elif event in ("stage_complete", "stage_attempt"):
+            completions += event == "stage_complete"
+            usage = count(rec.get("tokens"))
+            if usage is None:
+                return None
+            tokens += usage
+    if completions < starts:
+        return None
+    for row in rows.values():
+        if "execution" in row["order"]:
+            usage = total_usage(row)["tokens"]
+            if usage is None:
+                return None
+            tokens += usage
+            completions += 1
+        elif "start" in row["order"] or "attempts" in row or row["usage"]:
+            return None
+    return tokens if completions else None
 
 
 def median(values):
@@ -244,8 +280,7 @@ def report(paths, since, until, as_of):
     throttled = sum(rec.get("reason") in THROTTLE for rec in stops) or None
     infra = sum(rec.get("reason") in INFRA for rec in stops) or None
     pressure = sum("hint=resource:" in str(rec.get("line")) for rec in stops) or None
-    metered = done and all(not r["unmetered"] and r["completions"] and r["completions"] >= r["starts"]
-                           for r in done.values())
+    costs = [spent(records) for key, records in issues.items() if "%s#%s" % key in done]
     iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "window": {"since": iso(since), "until": iso(until), "as_of": iso(as_of), "hours": hours},
@@ -268,7 +303,7 @@ def report(paths, since, until, as_of):
                     "oldest_age_s": int(max((until - r["backlog"] for r in waits), default=0))} if seen else None,
         "provider_throttling": throttled,
         "resource_pressure": pressure,
-        "tokens_per_completed_issue": sum(r["tokens"] for r in done.values()) / len(done) if metered else None,
+        "tokens_per_completed_issue": sum(costs) / len(costs) if costs and None not in costs else None,
     }
 
 

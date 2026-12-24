@@ -164,6 +164,14 @@ assert_eq "$BASE_SHA" "$(cat "$STUB_DIR/lane.head" 2>/dev/null)" "AC5 the lane i
 assert_eq "yes" "$(cat "$STUB_DIR/lane.home" 2>/dev/null)" "AC5 the lane carries .talos-lane-home"
 assert_eq "yes" "$(cat "$STUB_DIR/lane.auto" 2>/dev/null)" "AC5 the lane carries .talos-lane-auto"
 
+reset_lanes; lane_cfg 1
+_incomplete="$(add_lane 1 auto)"
+rm "$_incomplete/.talos-lane-home"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$_incomplete claim=pid=" "AC20 an interrupted auto lane is recovered even at the cap"
+assert_eq "yes" "$(cat "$STUB_DIR/lane.home")" "AC20 the creator completes the missing marker"
+
 # Another driver claims the new lane before its creator does (a post-checkout
 # hook writes a live claim): the creator leaves the directory alone.
 reset_lanes; lane_cfg 4

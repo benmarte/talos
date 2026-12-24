@@ -140,6 +140,19 @@ _other="$(cat "$LANES/lane1/.talos-lane-claim")"
 rn --lane auto
 assert_contains "$(journal)" "next cwd=$(lane 2) " "AC2 a claim from another host is skipped: the run takes the next home"
 assert_eq "$_other" "$(cat "$LANES/lane1/.talos-lane-claim" 2>/dev/null)" "AC2 the other host's claim is never reclaimed or touched"
+assert_contains "$(cat "$ERR")" "reason=held pid=1 host=another-host.invalid" "AC20 a foreign claim is named even with a free sibling"
+lanes_fixture 2
+printf '\377' > "$LANES/lane1/.talos-lane-claim"
+touch -t 200001010000 "$LANES/lane1/.talos-lane-claim"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$(lane 2) " "AC20 unreadable ownership is not proof of death at any age"
+assert_contains "$(cat "$ERR")" 'reason=held pid=unknown host=unknown' "AC20 an unreadable claim is identified"
+lanes_fixture 1
+printf 'pid=%s host=%s pgid=%s birth=20000101000000\n' "$$" "$HOST" "$$" > "$LANES/lane1/.talos-lane-claim"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$(lane 1) " "AC22 an unrelated live process reusing the leader's PID does not own the lane"
+assert_contains "$(journal)" " pgid=" "AC22 new claims record the process group"
+assert_contains "$(journal)" " birth=" "AC22 new claims record the driver's process start"
 lanes_fixture 1
 printf 'pid=%s host=another-host.invalid started=2026-01-01T00:00:00Z\n' "$(dead_pid)" > "$LANES/lane1/.talos-lane-claim"
 rn --lane auto
@@ -297,6 +310,17 @@ record_of() {  # <checkout>: its run record
     "$(printf '%s' "$(cd "$1" && pwd -P)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
 }
 record() { mkdir -p "$1/.git/talos/runs"; printf '%s\n' "$2" > "$(record_of "$1")"; }
+
+lanes_fixture 1
+orphan_group
+printf 'pid=%s host=%s pgid=%s birth=20000101000000\n' "$GRP" "$HOST" "$GRP" > "$LANES/lane1/.talos-lane-claim"
+rn --lane "$LANES/lane1"
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC21 a surviving group holds the claim even without a run record"
+kill -TERM -- "-$GRP" 2>/dev/null
+group_gone() { ! kill -0 -- "-$GRP" 2>/dev/null; }
+wait_for 5 group_gone
+rn --lane "$LANES/lane1"
+assert_contains "$(journal)" "next cwd=$(lane 1) " "AC21 the lane becomes available when the group exits"
 
 lanes_fixture 3
 # With no origin/main in the driver's repository, no lane can be created: the
