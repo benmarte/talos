@@ -448,14 +448,14 @@ assert_contains "$OUT" "reason=iterations-exhausted max=1" "AC12: the capped run
 assert_contains "$(journal)" "vcs ready-pr 12" "AC2: the pass continued (ready-pr called)"
 assert_eq "1" "$(journal | grep -c 'vcs ready-pr 12')" "AC4: ready-pr is called exactly once for that PR"
 assert_contains "$(journal)" "vcs pr-is-draft 12" "AC6: the Draft guard asked the PR, never memory"
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 900" "AC7: the one CI wait uses verify.ci_wait_s, no stage cap (#991)"
-assert_eq "1" "$(journal | grep -c 'vcs pr-checks-required 12')" "AC7: exactly one CI wait before QA"
+assert_not_contains "$(journal)" "vcs pr-checks-required 12 --wait" "AC7: the driver never blocks on CI (#1728)"
+assert_eq "1" "$(journal | grep -c 'vcs pr-checks-required 12')" "AC7: exactly one CI read before QA"
 assert_contains "$(journal)" "agent qa" "AC9: QA dispatched through the driver's one dispatch path"
 grep -q "You are QA" "$STUB_DIR/agent.stdin"
 assert_eq "0" "$?" "AC9: the agent received prompt qa's render on stdin, never argv"
 assert_contains "$(journal)" "post_stage qa" "AC12: the journal holds the full continuation"
-assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12 --wait 900>agent qa>post_stage qa" "$(draft_order)" \
-  "AC12: the continuation's order is the Draft stage order (ready-pr, the guard, the CI wait, QA, its post_stage)"
+assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12>agent qa>post_stage qa" "$(draft_order)" \
+  "AC12: the continuation's order is the Draft stage order (ready-pr, the guard, the CI read, QA, its post_stage)"
 
 # AC8 (#535): pr.ready_gate qa-local. QA already passed on the draft head (the
 # resolver answers `ready` only then), so the continuation calls ready-pr once,
@@ -483,8 +483,8 @@ draft_collect ready
 draft_ready
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12 --wait 900>agent qa>post_stage qa" "$(draft_order)" \
-  "AC8 gate off: ready-pr, the guard, the CI wait under qa_mode ci, then QA (unchanged)"
+assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12>agent qa>post_stage qa" "$(draft_order)" \
+  "AC8 gate off: ready-pr, the guard, the CI read under qa_mode ci, then QA"
 
 # AC8: qa_mode local -- the continuation calls no pr-checks-required at all;
 # the QA dispatch follows ready-pr and the guard directly.
@@ -562,8 +562,9 @@ assert_eq "0" "$RC" "AC7: a red required check does not fail the run (exit 0)"
 assert_not_contains "$OUT" "reason=ci-pending" "AC7: a red check is not a pending wait"
 assert_contains "$(journal)" "agent qa" "AC7: a red required check still dispatches QA"
 
-# AC7: rc 1 without the failed: line still dispatches QA; rc 2 (pending at the
-# budget) ends the run with wait reason=ci-pending and no QA (#991).
+# AC7: rc 1 without the failed: line is an unread check, never a QA dispatch
+# (#1728): a queue run holds that PR only and a targeted run stops; rc 2
+# (pending) ends a one-pass run with wait reason=ci-pending and no QA.
 reset_stubs
 LEASE_RESET
 draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}'
@@ -573,7 +574,13 @@ printf 'something unrelated\n' > "$STUB_DIR/pr-checks-required.12.err"
 printf 1 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$(journal)" "agent qa" "AC7: rc 1 without the failed: line still dispatches QA"
+assert_contains "$OUT" "warn reason=checks-unread pr=12 issue=9" "AC7: rc 1 without the failed: line holds that PR in a queue run"
+assert_not_contains "$(journal)" "agent qa" "AC7: rc 1 without the failed: line dispatches no QA"
+rm -rf "${SANDBOX:?}"/.git/talos/ci-*
+LEASE_RESET
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop reason=state-unavailable" "AC7: a targeted run stops state-unavailable on it"
+rm -rf "${SANDBOX:?}"/.git/talos/ci-*
 
 reset_stubs
 LEASE_RESET
@@ -583,28 +590,9 @@ draft_ready
 printf 2 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_eq "0" "$RC" "AC7: rc 2 (pending at the budget) ends the run with exit 0"
-assert_contains "$OUT" "wait reason=ci-pending pr=12 issue=9" "AC7: rc 2 (pending at the budget) is wait reason=ci-pending"
-assert_not_contains "$(journal)" "agent qa" "AC7: rc 2 (pending at the budget) dispatches no QA"
-
-# AC7: the wait bound clamps at 3600, and verify.timeout_ms is not part of it.
-reset_stubs
-LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 6000000, "ci_wait_s": 4000' ', "merge": {"required_checks": ["x"]}'
-draft_collect ready
-draft_ready
-printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
-TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 3600" "AC7: the wait bound clamps at 3600"
-
-reset_stubs
-LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 1000, "ci_wait_s": 900' ', "merge": {"required_checks": ["x"]}'
-draft_collect ready
-draft_ready
-printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
-TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 900" "AC7: verify.timeout_ms no longer caps the driver's wait (#991)"
+assert_eq "0" "$RC" "AC7: rc 2 (pending) ends the one-pass run with exit 0"
+assert_contains "$OUT" "wait reason=ci-pending pr=12 issue=9" "AC7: rc 2 (pending) is wait reason=ci-pending"
+assert_not_contains "$(journal)" "agent qa" "AC7: rc 2 (pending) dispatches no QA"
 
 # AC9: qa off -- no dispatch, return to the loop.
 reset_stubs

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # test-run-stop-waits-1134.sh -- a `run --stop` request is honoured during the run's
-# CI wait (#1134), not only at the top of a pass: the wait (pipeline-vcs.sh
-# pr-checks-required --wait, which polls TALOS_STOP_FILE) answers 2 and the run ends
-# `stop reason=stop-requested`: no QA, the lease released, the request left.
-# Control: a pending wait with no request still ends `wait reason=ci-pending`.
+# CI read (#1134), not only at the top of a pass: the read answers pending and the
+# run ends `stop reason=stop-requested`: no QA, the lease released, the request left.
+# (The driver reads once and never blocks, #1728.)
+# Control: a pending check with no request still ends `wait reason=ci-pending`.
 # The fixture is tests/test-qa-ci-wait-driver.sh's (talos-run-sections.sh, part 0).
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -33,14 +33,13 @@ STOPF="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/talos/run.stop"
 
 # ── AC1: the request arrives during the CI wait ──────────────────────────────
 cw_fixture ci
-# the stubbed wait: the request appears while it waits; still pending (2)
-printf '%s\n' 'bash "$d/../gs/talos.sh" run --stop > /dev/null 2>&1; printf "stopfile=%s\n" "$TALOS_STOP_FILE" >> "$d/journal"; exit 2' > "$STUB_DIR/hook.pr-checks-required"
+# the stubbed CI read: the request appears during it; still pending (2)
+printf '%s\n' 'bash "$d/../gs/talos.sh" run --stop > /dev/null 2>&1; exit 2' > "$STUB_DIR/hook.pr-checks-required"
 cw_run
 assert_eq "0" "$RC" "AC1 the run exits 0"
 assert_contains "$OUT" "stop reason=stop-requested" "AC1 the run ends stop reason=stop-requested"
 assert_not_contains "$OUT" "reason=ci-pending" "AC1 not a ci-pending wait"
 assert_eq "0" "$(cw_count '^agent qa$')" "AC1 no QA is dispatched"
-assert_contains "$(journal | sed 's|=/private/|=/|')" "stopfile=${STOPF#/private}" "AC1 the wait was handed the run's stop file (TALOS_STOP_FILE)"
 assert_file_exists "$STOPF" "AC1 the request is left for the other runs (#1696)"
 assert_not_contains "$(cat "$LEASE" 2>/dev/null)" "issue=9 " "AC1 the lease is released"
 

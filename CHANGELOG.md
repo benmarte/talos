@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- perf(run): let another issue use a clean lane while required CI is pending. The driver no longer blocks for `verify.ci_wait_s` (except to keep a finished `TALOS_STAGE_RESULTS=1` QA PASS): without `--wait-retry`, a run with nothing else to do ends on the CI wait. Retry runs revisit waits automatically, and `state --summary` shows time waiting for CI. A checkout that a stage left dirty is now worked for that stage's issue only (`reason=checkout-held` when it needs a person).
 - feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
 - fix(limits): a cap now allows one round more than before (N means N), a refused round is not recorded, and merge-conflict rounds have their own cap, `limits.max_conflict_rounds` (default 3). (#1688)
 - fix(queue): under `merge.queue_lock: remote`, a PR queued during a pass is no longer stranded: the holder releases the lock between passes, takes it again and drains the queue (#1732).
