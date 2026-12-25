@@ -95,6 +95,7 @@ Workflow (do ALL of it — the publish step is not optional):
       no permanent browser spec (the QA walkthrough or an existing journey
       covers it); create a new spec file only when the PM spec adds that path
       to `tests.e2e_journeys`. Unset: no change.
+   Keep the red-first commit tests-only. Open a PR only after green (step 7);
    in a fix round keep the red-first commit local and push it with its green commit.
 3. **Implement** until the tests pass (red to green). Match surrounding style;
    reuse shared logic, no duplicate branches. Keep the diff focused on the
