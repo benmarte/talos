@@ -331,9 +331,15 @@ _talos_defaults_row() {
   [ -n "$_k" ] || return 1
   case "$_TALOS_DEFAULTS_TSV" in
     *$'\n'"$_k"$'\t'*)
-      _TD_KEY="$_k"
-      _rest="${_TALOS_DEFAULTS_TSV#*$'\n'"$_k"$'\t'}"
-      _line="${_rest%%$'\n'*}"
+      # Bash 3.2's shortest-prefix removal over the whole table is
+      # quadratic. Scan the rows already split by the integrity check.
+      _talos_defaults_split
+      for _t in ${_TD_ROWS[@]+"${_TD_ROWS[@]}"}; do
+        case "$_t" in
+          "$_k"$'\t'*) _TD_KEY="$_k"; _line="${_t#*$'\t'}"; break ;;
+        esac
+      done
+      [ -n "$_TD_KEY" ] || return 1
       ;;
     *)
       # Only the "*" template rows can match. Walking them as a pre-split array

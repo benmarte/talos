@@ -288,6 +288,65 @@ for bad in reviewer security; do
   assert_eq reviewer,security "$(posts)" "after the $bad failure the next run leaves one approval each"
 done
 
+# One of two live reviews ends badly on its first dispatch, or the run is
+# cancelled. The barrier proves the overlap; the journal proves what was written.
+pair_event() {  # pair_event <role> <what its first dispatch does, both being live>
+  pair
+  printf '[ "$role$cnt" != %s1 ] || { %s; }\n' "$1" "$2" > "$STUB_DIR/change"
+  run_one
+  assert_eq reviewer,security "$(sort -u "$STUB_DIR/met" 2>/dev/null | paste -sd, -)" "$1 event: both reviews were live"
+  assert_not_contains "$(cat "$LEASE" 2>/dev/null)" 'issue=9 ' "$1 event: the run leaves no lease"
+}
+pair_effects() { journal | awk '/^hooks stage_effect /{print $3 ":" $7} /^vcs post-approval /{print $4 ":write"}' | paste -sd, -; }
+R_DONE='reviewer:started,reviewer:write,reviewer:applied'
+S_DONE='security:started,security:write,security:applied'
+pair_resume() {  # pair_resume <agents over both runs> <label>
+  run_one
+  assert_eq "$1|$R_DONE,$S_DONE" "$(agents)|$(pair_effects)" "$2" "$OUT $(cat "$ERR")"
+}
+
+for who in reviewer security; do
+  pair_event "$who" 'echo "pipeline-agent: reason=config-mutated role=$role file=talos.pipeline.json digests=a:b" >&2; exit 78'
+  assert_eq '1|reviewer,security|' "$RC|$(agents)|$(pair_effects)" "a changed config seen by $who voids both reviews before any write" "$OUT $(cat "$ERR")"
+  assert_contains "$OUT" "stop reason=config-mutated role=$who file=talos.pipeline.json" "the stop names $who and the file"
+  pair_resume reviewer,reviewer,security,security "after the $who config stop the next run asks both again"
+done
+
+# The supervisor's timeout is retried once, alone; the other result is used once.
+while read -r who ran <&3; do
+  pair_event "$who" 'echo "pipeline-agent: reason=stage-timeout role=$role after_s=1" >&2; exit 124'
+  assert_eq "$ran|$R_DONE,$S_DONE" "$(agents)|$(pair_effects)" "only the timed-out $who review runs again, and the writes stay in order" "$OUT $(cat "$ERR")"
+done 3<<'ROWS'
+reviewer reviewer,reviewer,security
+security reviewer,security,security
+ROWS
+
+# The same status without the supervisor's line is a failure: no retry in this run.
+while IFS='|' read -r who wrote ran <&3; do
+  pair_event "$who" 'exit 124'
+  assert_eq "1|reviewer,security|$wrote" "$RC|$(agents)|$(pair_effects)" "a runner's own 124 from $who is neither retried nor stamped" "$OUT $(cat "$ERR")"
+  assert_contains "$OUT" "reason=dispatch-failed role=$who" "the failure names $who"
+  pair_resume "$ran" "after the $who failure the next run writes only what is missing"
+done 3<<ROWS
+reviewer||reviewer,reviewer,security,security
+security|$R_DONE|reviewer,security,security
+ROWS
+
+# TERM goes to this fixture's own driver, from a review it is waiting for. The
+# stage in hand is recorded; the result beside it is not used.
+for who in reviewer security; do
+  pair_event "$who" 'kill -TERM "${TALOS_RUN_PID:?}"'
+  assert_eq "0|reviewer,security|$R_DONE" "$RC|$(agents)|$(pair_effects)" "a run cancelled during the $who review writes no second approval" "$OUT $(cat "$ERR")"
+  assert_contains "$OUT" 'stop reason=stop-requested' "the cancelled run says so ($who)"
+  pair_resume reviewer,security,security "after the cancel during $who the next run asks only for security"
+done
+
+# A directory where the status goes: the driver cannot learn that it was 78.
+pair_event security 'mkdir "${TALOS_ROLE_PROFILE%/*}/par/security.rc"; exit 78'
+assert_eq '1|reviewer,security|' "$RC|$(agents)|$(pair_effects)" 'a lost child status stops the run before any write' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'stop reason=scratch-unavailable' 'the lost status is not taken for a child that never started'
+pair_resume reviewer,reviewer,security,security 'after a lost status the next run asks both again'
+
 pair
 printf CHANGES > "$STUB_DIR/answer.reviewer"
 printf 'https://github.com/acme/widget/pull/12\n' > "$STUB_DIR/message.developer"

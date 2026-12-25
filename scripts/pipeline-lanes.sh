@@ -16,9 +16,10 @@
 # proves the number was reused; age never does. The name is one stage's alone, so
 # a record found free is removed. <owner>, `.<agent pid>`, reads that agent's only.
 _TALOS_INUSE_PY='
-import os, re, shlex, stat, subprocess
+import os, re, shlex, stat, subprocess, sys
 
 INSPECT = "inspect it first (it may not belong to Talos): pgrep -l -g %s"
+RUN = re.compile(rb"talos.*\.sh.* run")   # the command of a driver
 BIRTHS = ("[0-9a-f-]{36}/[0-9]+", "[A-Z][a-z]{2}_[A-Z][a-z]{2}_[0-9]+_[0-9:]{8}_[0-9]{4}")
 
 def stage_birth(p):
@@ -28,7 +29,9 @@ def stage_birth(p):
         with open("/proc/sys/kernel/random/boot_id") as f:
             return "%s/%s" % (f.read().strip(), tick)
     except (OSError, IndexError, UnicodeError):
-        pass
+        return ps_birth(p)
+
+def ps_birth(p):
     try:
         r = subprocess.run(["ps", "-p", p, "-o", "lstart="], env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -52,7 +55,9 @@ def stage_alive(group, path):
     except (OSError, UnicodeError):
         return True
     now = stage_birth(group)
-    return now == saved or not any(re.fullmatch(b, now) and re.fullmatch(b, saved) for b in BIRTHS)
+    # On Linux the ps time of one process moves with the clock: it proves no reuse.
+    proof = BIRTHS[:1] if sys.platform.startswith("linux") else BIRTHS
+    return now == saved or not any(re.fullmatch(b, now) and re.fullmatch(b, saved) for b in proof)
 
 def stage_writer(record, owner=""):
     runs, base = os.path.dirname(record), os.path.basename(record)[:-len(".pid")] + ".stage."
@@ -100,12 +105,13 @@ def run_in_use(record, me):
         live = True
     if live:
         try:
-            r = subprocess.run(["ps", "-o", "stat=,command=", "-p", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            # -ww: a command cut to a terminal width would not look like a run.
+            r = subprocess.run(["ps", "-ww", "-o", "stat=,command=", "-p", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError:
             return "claimed: pid %s cannot be checked" % p, unread
         out = r.stdout.split(None, 1)
         if r.returncode == 0 and len(out) == 2 and not out[0].startswith(b"Z"):
-            if re.search(rb"talos.*\.sh.* run", out[1]):
+            if RUN.search(out[1]):
                 return "claimed pid=%s" % p, None
             if p == group:
                 return None   # the number is another process now: the group ended
@@ -167,7 +173,10 @@ print(r[0] if r else "")' "$_sd/runs" "$1" "${2:+.$2}" || echo "claimed: the che
 #     with one `no-free-lane path=<p> reason=<why> free=<command>` line per home
 #     on stdout.
 #   release <pid> <dir>: removes <dir>'s claim when it still names <pid> on this
-#     host. Never fails.
+#     host, with this process's birth. Never fails; a claim of <pid> it leaves is
+#     one stderr line `talos: lane claim kept why=<why> path=<claim>`.
+# The line also has pgid=<pgid> and birth=<birth(pid)>. An older Talos cannot
+# read the /proc form of birth, and leaves a live claim that has it alone.
 _TALOS_LANE_PY='
 import datetime, errno, fcntl, hashlib, os, re, shlex, socket, subprocess, sys
 NAME = ".talos-lane-claim"
@@ -188,21 +197,47 @@ def read(path):
         d[k] = v
     return d
 
-def birth(p):
-    # Stable across exec. A missing process table or an unfamiliar ps format
-    # cannot prove reuse; never compare a claim timestamp with a process start.
+PS_BIRTH = "[0-9]{14}"
+
+def ps_digits(raw):
     try:
-        raw = subprocess.check_output(["ps", "-p", p, "-o", "lstart="],
-                                      env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
-                                      stderr=subprocess.DEVNULL)
-        return datetime.datetime.strptime(raw.decode("ascii").strip(), "%a %b %d %H:%M:%S %Y").strftime("%Y%m%d%H%M%S")
-    except (OSError, ValueError, subprocess.CalledProcessError):
+        return datetime.datetime.strptime(raw, "%a_%b_%d_%H:%M:%S_%Y").strftime("%Y%m%d%H%M%S")
+    except ValueError:
         return ""
+
+def birth(p):
+    # Stable across exec: <boot id>/<start ticks> where /proc has them, else the
+    # start time ps prints. On Linux ps derives that time from the wall clock, so
+    # it moves when the clock is set. "" when neither can be read; never compare
+    # a claim timestamp with a process start.
+    now = stage_birth(p)
+    return now if re.fullmatch(BIRTHS[0], now) else ps_digits(now)
+
+def same(saved, p):
+    # Is <p> the process whose birth was saved? None when that cannot be told: a
+    # form this host cannot read now, or an unknown one. A claim written before
+    # the /proc form is compared in its own form, by ps.
+    if re.fullmatch(BIRTHS[0], saved):
+        now = birth(p)
+        return now == saved if re.fullmatch(BIRTHS[0], now) else None
+    if re.fullmatch(PS_BIRTH, saved):
+        now = ps_digits(ps_birth(p))
+        return now == saved if now else None
+    return None
+
+def maybe_run(p):
+    # False only when ps shows a live process that is no `talos.sh run`.
+    try:
+        r = subprocess.run(["ps", "-ww", "-o", "stat=,command=", "-p", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return True
+    out = r.stdout.split(None, 1)
+    return r.returncode != 0 or len(out) != 2 or out[0].startswith(b"Z") or bool(RUN.search(out[1]))
 
 def own(c):
     if not c or c.get("pid") != pid or c.get("host") != host:
         return False
-    return "birth" not in c or c["birth"] == birth(pid)
+    return "birth" not in c or same(c["birth"], pid) is True
 
 def held(c):
     if c is None:
@@ -220,10 +255,11 @@ def held(c):
         return True
     else:
         saved = c.get("birth", "")
-        if not re.fullmatch("[0-9]{14}", saved) or not group:
+        if not group or same(saved, p) is not False:
             return True
-        current = birth(p)
-        if not current or current == saved:
+        # Two ps times of one process can differ, so they alone do not prove
+        # reuse: the process must not be a run either. Our own pid is no other run.
+        if re.fullmatch(PS_BIRTH, saved) and p != pid and maybe_run(p):
             return True
         if p == group:  # PID reuse proves the former group is gone.
             return False
@@ -248,15 +284,23 @@ def locked(lane, fn):
 if mode == "release":
     lane = sys.argv[3]
     path = os.path.join(lane, NAME)
+    def kept(why):
+        sys.stderr.write("talos: lane claim kept why=%s path=%s\n" % (why, path))
     def drop():
         c = read(path)
         if own(c):
             os.unlink(path)
+        elif c is not None and not c:
+            kept("unreadable")
+        elif c and c.get("pid") == pid and c.get("host") == host:
+            kept("birth-differs saved=%s now=%s" % (c.get("birth") or "none", birth(pid) or "unknown"))
         return True
     try:
         locked(lane, drop)
-    except OSError:
-        pass
+    except FileNotFoundError:
+        pass   # the lane was removed, and its claim with it
+    except OSError as e:
+        kept("cannot-remove (%s)" % e.strerror)
     sys.exit(0)
 
 explicit, root, top = sys.argv[3], sys.argv[4], sys.argv[5]
@@ -447,9 +491,13 @@ for lane in lanes:
         start = birth(pid)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with os.fdopen(fd, "w") as f:
-            f.write("pid=%s host=%s started=%s pgid=%s%s\n" %
-                    (pid, host, now, group, " birth=" + start if start else ""))
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write("pid=%s host=%s started=%s pgid=%s%s\n" %
+                        (pid, host, now, group, " birth=" + start if start else ""))
+        except OSError:   # a full disk: an empty claim would hold the home for good
+            os.unlink(path)
+            raise
         return True
     try:
         if locked(lane, take):
@@ -759,9 +807,10 @@ _talos_lane_end() {
 }
 
 # _talos_lane_release: drop this run's claim (best effort, any number of times).
+# A claim with this pid that it has to leave is named on stderr.
 _talos_lane_release() {
   [ -n "${_TALOS_LANE_DIR:-}" ] || return 0
-  python3 -I -c "$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" 2>/dev/null || :
+  python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" || :
 }
 
 # _talos_lane_refs <lane> [since]: the local branch refs this lane checked out, from its

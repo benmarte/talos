@@ -122,11 +122,87 @@ assert_not_contains "$(cat "$ERR")$OUT" "$shaped" 'a secret-shaped profile ident
 printf '{' > "$user"
 assert_contains "$(bash "$RUN" run --stop 2>/dev/null)" 'stop=' 'an unreadable config cannot veto a stop'
 
+# #64: the registry one run writes is the one the next run must trust. The real
+# driver and the real map, a fresh maps directory, and a umask of 002 throughout.
+unset PIPELINE_REPO
+rm -f "$user"; rm -rf "${POLICY_HOME:?}/maps"
+registry_state() {  # <mode> <slugs>, or the kind of failure
+  python3 -I -c '
+import json, os, sys
+try:
+    print("%o" % (os.stat(sys.argv[1]).st_mode & 0o777), " ".join(sorted(json.load(open(sys.argv[1])))))
+except (OSError, ValueError) as error:
+    print(type(error).__name__)' "$registry"
+}
+project_settings() { printf '{"projects":{"%s":{"merge":{"method":"rebase"}}}}\n' "$1" > "$user"; }
+registry_run() {  # one driver run, whose stage records the merge method it was given
+  reset_stubs; LEASE_RESET
+  printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
+  printf 'bash "$(dirname "$0")/pipeline-config.sh" merge.method > "$d/method" 2>/dev/null\n' > "$STUB_DIR/hook.validator.1"
+  umask 002; rn --issue 9 --max-iterations 1; umask 022
+}
+registry_command() { umask 002; OUT="$(bash "$RUN" map "$@" 2>"$ERR")"; RC=$?; umask 022; }
+accepted() {  # <label>: the stage ran under the project's settings and its verdict was taken
+  assert_eq "0 rebase" "$RC $(cat "$STUB_DIR/method" 2>/dev/null)" "$1: the run applies the project's settings"
+  assert_contains "$(journal)" 'post_stage validator validator 9 --verdict CONFIRMED' "$1: the verdict is accepted"
+}
+stopped() {  # <label>: no stage started
+  assert_eq "1" "$RC" "$1: the run fails"
+  assert_contains "$OUT" 'stop reason=config-unreadable' "$1: the run stops before its first stage"
+  assert_not_contains "$(journal)" 'agent validator' "$1: nothing is dispatched"
+}
+
+registry_run
+assert_eq "0" "$RC" 'first run: a home with no registry is admitted'
+assert_contains "$(journal)" 'post_stage validator validator 9 --verdict CONFIRMED' 'first run: registering the project mid-run keeps the verdict'
+assert_eq '600 acme/widget' "$(registry_state)" 'first run: the driver leaves a private registry under umask 002'
+project_settings acme/widget
+registry_run
+accepted 'second run'
+assert_not_contains "$OUT$(cat "$ERR")" 'map-failed' 'second run: the map is redrawn'
+assert_eq '600 acme/widget' "$(registry_state)" 'second run: the rewritten registry is still private'
+
+# A renamed origin: the checkout stays bound to its old slug until the user acts.
+before="$(cksum < "$registry")"
+git remote set-url origin git@github.com:acme/renamed.git
+registry_run
+accepted 'renamed origin'
+assert_contains "$OUT$(cat "$ERR")" 'warn reason=map-failed' 'renamed origin: the run warns that the map was refused'
+registry_command
+assert_eq '1 stop reason=map-failed' "$RC $OUT" 'renamed origin: map refuses a second slug'
+assert_contains "$(cat "$ERR")" 'talos.sh map --forget acme/widget' 'renamed origin: map names the way out'
+assert_eq "$before" "$(cksum < "$registry")" 'renamed origin: neither changes the registry'
+registry_command --forget acme/widget
+assert_eq '0 forgot=acme/widget' "$RC $OUT" 'forget: the old slug is released'
+registry_run
+stopped 'forgotten, not mapped'
+registry_command
+assert_eq '0 600 acme/renamed' "$RC $(registry_state)" 'remap: only the new slug is registered, privately'
+project_settings acme/renamed
+registry_run
+accepted 'remapped'
+
+# A registry another account could have edited is never used, rewritten or
+# repaired by Talos. Only the user's own chmod brings it back.
+chmod 664 "$registry"; before="$(cksum < "$registry")"
+registry_run
+stopped 'group-writable registry'
+registry_command
+assert_eq '1 stop reason=map-failed' "$RC $OUT" 'group-writable registry: map refuses it'
+assert_contains "$(cat "$ERR")" 'chmod go-w' 'group-writable registry: map names the fix'
+registry_command --forget acme/renamed
+assert_eq '1 stop reason=map-failed' "$RC $OUT" 'group-writable registry: forget refuses it'
+assert_eq "664 acme/renamed $before" "$(registry_state) $(cksum < "$registry")" 'group-writable registry: mode and bytes are left alone'
+chmod go-w "$registry"
+registry_run
+accepted 'recovered registry'
+assert_eq '600 acme/renamed' "$(registry_state)" 'recovered registry: the next write makes it private again'
+git remote set-url origin git@github.com:acme/widget.git
+
 # The real collect under the driver's own pin, vcs.repo and PIPELINE_REPO unset.
 # Its answer is recorded; the canned state still routes the pass.
 rm -f "$user" "$registry"
 reset_stubs; LEASE_RESET
-unset PIPELINE_REPO
 export STUB_ISSUE_LIST='[]' STUB_PR_LABELS_JSON='[]' STUB_PR_HEAD_SHA=1111111111111111111111111111111111111111
 export STUB_PR_LIST='[{"number": 11, "state": "OPEN", "title": "a", "headRefName": "fix/issue-1-a", "baseRefName": "main", "isCrossRepository": false, "labels": []}]'
 cat > "$GS/pipeline-status-file.sh" <<'COLLECT'

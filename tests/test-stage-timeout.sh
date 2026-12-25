@@ -286,6 +286,62 @@ cd "$SANDBOX" || exit 1
 assert_contains "$(cat "$ERR")" "reason=stage-unrecorded role=developer" "a run's stage outside a readable checkout is refused"
 assert_file_absent "$SANDBOX/started" "and its runner never ran"
 
+# ── 7b. A runner that succeeds and leaves a process behind ───────────────────
+# The stage passes and its supervisor ends, but its group is still alive: docs
+# and lanes must wait for it, and go on with no cleanup once it has exited. The
+# child ends when told to (or with the sandbox), never on a timer the checks race.
+LEFT_GO="$SANDBOX/left.go"
+git worktree add -q -b left-behind "$SANDBOX/left" || exit 1
+L="$(cd "$SANDBOX/left" && pwd -P)"
+cat > "$SANDBOX/left.sh" <<'LEFT'
+cat > /dev/null
+ps -o pgid= -p "$$" | tr -d ' ' > "$1/left.pgid"
+( i=0
+  while [ -d "$1" ] && [ ! -e "$1/left.go" ] && [ "$i" -lt 3000 ]; do sleep 0.1; i=$((i + 1)); done
+) </dev/null >/dev/null 2>&1 &
+echo left-ok
+LEFT
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh '$SANDBOX/left.sh' '$SANDBOX'\", \"stage_timeout_s\": 600}}"
+left_stage() { cd "$L" || exit 1; run_stage developer; cd "$SANDBOX" || exit 1; }
+# The three checks a next step makes: a run's start, the docs worktree, a lane.
+left_busy() { (SCRIPT_DIR="$WTS" && . "$WTS/pipeline-paths.sh" && . "$WTS/pipeline-lanes.sh" && _talos_run_busy "$LEFT_RUN"); }
+left_docs() { bash "$GS/pipeline-worktree.sh" pr-worktree 9 12 2>&1; }
+left_lane() {
+  (SCRIPT_DIR="$WTS" && . "$WTS/pipeline-paths.sh" && . "$WTS/pipeline-lanes.sh" && _talos_lane_claim "$L" \
+    && printf '%s\n' "$_TALOS_LANE_DIR" && _talos_lane_release) 2>&1
+}
+printf 'left-behind\n' > "$STUB_DIR/pr-head-ref"
+left_stage
+LG="$(cat "$SANDBOX/left.pgid")"
+assert_eq "0|left-ok" "$RC|$OUT" "left behind: the stage itself succeeds" "$(cat "$ERR")"
+kill -0 "$LG" 2>/dev/null
+assert_eq "1" "$?" "left behind: the runner has exited"
+kill -0 -- "-$LG" 2>/dev/null
+assert_eq "0" "$?" "left behind: its child is still running, not killed"
+LEFT_REC="$(find "$SANDBOX/.git/talos/runs" -name "*.stage.$LG.*")"
+assert_file_exists "$LEFT_REC" "left behind: the stage's record stays"
+LEFT_RUN="${LEFT_REC%%.stage.*}.pid"
+assert_eq "claimed pgid=$LG" "$(left_busy)" "left behind: a run's start finds the checkout in use"
+out="$(left_docs)"
+assert_eq "1" "$?" "left behind: docs gets no worktree"
+assert_contains "$out" "is in use (claimed pgid=$LG)" "left behind: the docs refusal names the group"
+out="$(left_lane)"
+assert_eq "1" "$?" "left behind: the lane is not claimed"
+assert_contains "$out" "reason=claimed pgid=$LG free=inspect it first" "left behind: the lane refusal says to inspect the group"
+kill -0 -- "-$LG" 2>/dev/null
+assert_eq "0" "$?" "left behind: no check ended the child"
+: > "$LEFT_GO"
+left_ended() { ! kill -0 -- "-$LG" 2>/dev/null; }
+wait_until 20 left_ended
+assert_eq "" "$(left_busy)" "recovery: the checkout is free once the child has exited"
+assert_file_absent "$LEFT_REC" "recovery: the check removed the ended stage's record"
+assert_eq "$L" "$(left_docs)" "recovery: docs gets the same worktree"
+assert_eq "$L" "$(left_lane)" "recovery: the lane can be claimed"
+left_stage
+assert_eq "0|left-ok|" "$RC|$OUT|$(left_busy)" "recovery: the next stage runs there and holds nothing after it" "$(cat "$ERR")"
+git worktree remove --force "$L" && git branch -q -D left-behind
+rm -f "$STUB_DIR/pr-head-ref"
+
 # ── 8. #1692: no failover beside a live earlier attempt ──────────────────────
 # The primary fails as a provider and leaves a child in its group. With no time
 # limit (0) too, under a run.

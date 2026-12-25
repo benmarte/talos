@@ -376,7 +376,6 @@ _cfg_gate() {
 read -r -d '' _CFG_LOADER_PY <<'PYLOADER' || true
 import os
 import re
-import shutil
 import sys
 
 # Which file layers failed to parse ("project" / "user"): --has reads it so a
@@ -683,6 +682,7 @@ def _profile_state(eff):
     if runner == "custom":
         cli = bool(str(eff.get("runner_cmd") or "").strip())
     else:
+        import shutil  # only a config with profiles pays for it
         cli = bool(_RUNNER_CLI.get(runner) and shutil.which(_RUNNER_CLI[runner]))
     safe = re.sub(r"[^A-Za-z0-9._-]", "?", runner)[:20]
     modes = _harness_modes()
@@ -1578,7 +1578,6 @@ else:
 # ── Unknown-key warning (#176) ──────────────────────────────────────────────
 # Runs against the config exactly as parsed, before any derived key is
 # synthesized, so only keys the user actually wrote are flagged.
-import difflib
 import json
 import os
 
@@ -1616,6 +1615,7 @@ def _warn_unknown(display, parts, templates):
     # `display` is the path as the user wrote it, `parts` the key to suggest a
     # correction for: a key inside projects.<slug> is named by its whole path
     # but is a plain config key, so it is matched against the plain names.
+    import difflib  # only a config with an unknown key pays for it
     candidates = []
     for t in templates:
         if len(t) == len(parts):

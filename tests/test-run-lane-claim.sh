@@ -82,16 +82,30 @@ wait_for() {
 }
 claims_are() { [ "$(claims)" = "$1" ]; }
 # reap <pid> <seconds>: wait for a background run to end (KILL it past the bound),
-# its exit status in RC.
+# its exit status in RC, and in REAP whether it ended by itself.
+REAP="foreground run"
 reap() {
   local _n=$(( $2 * 10 )) _st
+  REAP="pid $1 ended by itself"
   while [ "$_n" -gt 0 ]; do
     _st="$(ps -o stat= -p "$1" 2>/dev/null)"
     case "$_st" in '' | Z*) break ;; esac
     sleep 0.1; _n=$((_n - 1))
   done
-  [ "$_n" -gt 0 ] || kill -KILL "$1" 2>/dev/null
+  [ "$_n" -gt 0 ] || { REAP="pid $1 KILLED BY THE FIXTURE after $2 s"; kill -KILL "$1" 2>/dev/null; }
   wait "$1" 2>/dev/null; RC=$?
+}
+# claim_gone <claim> <label> <stderr file>: the claim is absent. A failure says how
+# the run ended (RC, REAP), and compares the claim with its process as it is now.
+claim_gone() {
+  local _p
+  if [ ! -e "$1" ]; then pass "$2"; return 0; fi
+  _p="$(sed -n 's/^pid=\([0-9]*\) .*/\1/p' "$1" 2>/dev/null)"
+  fail "$2" "claim still there: $(cat "$1" 2>/dev/null)
+rc=$RC end=$REAP
+pid now: $(LC_ALL=C TZ=UTC0 ps -o pid=,pgid=,stat=,lstart=,command= -p "${_p:-0}" 2>/dev/null || echo none)
+boot id: $(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo none)
+stderr: $(tail -n 20 "$3" 2>/dev/null)"
 }
 dead_pid() { ( : ) & local _p=$!; wait "$_p" 2>/dev/null; printf '%s' "$_p"; }
 
@@ -193,10 +207,11 @@ assert_eq "0" "$(journal | grep -c '^next ')" "AC3 --lane <dir> of another repo 
 # ── AC4: the claim's life ───────────────────────────────────────────────────
 # A normal exit.
 lanes_fixture 1
+REAP="foreground run"
 rn --lane auto
 assert_eq "0" "$RC" "AC4 the normal run exits successfully" "$(cat "$ERR")"
 assert_contains "$(journal)" "next cwd=$(lane 1) claim=pid=" "AC4 the run held the claim while it worked"
-assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after a normal exit"
+claim_gone "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after a normal exit" "$ERR"
 # SIGTERM, during a wait-retry sleep (TALOS_RETRY_SLEEP_SCALE=1: real 1 s ticks).
 lanes_fixture 1
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
@@ -205,7 +220,7 @@ wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.t"
 assert_file_exists "$LANES/lane1/.talos-lane-claim" "AC4 the sleeping run holds its claim"
 kill -TERM "$PT" 2>/dev/null
 reap "$PT" 15
-assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after SIGTERM"
+claim_gone "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after SIGTERM" "$SANDBOX/err.t"
 # run --stop, during the same sleep.
 lanes_fixture 1
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
@@ -214,7 +229,7 @@ wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.s"
 (cd "$LANES/lane1" && bash "$RUN" run --stop > /dev/null 2>&1)
 reap "$PS" 15
 assert_contains "$(cat "$SANDBOX/out.s")" "stop reason=stop-requested" "AC4 run --stop ends the lane run"
-assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after run --stop"
+claim_gone "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after run --stop" "$SANDBOX/err.s"
 # The exec after a merge keeps the claim: the untargeted run merges PR 12, execs
 # $SCRIPT_DIR/talos.sh (the wrapper journals each `run` image) and goes on.
 lanes_fixture 1
@@ -227,7 +242,115 @@ _cont="$(grep 'args=run --max-iterations 3 ' "$STUB_DIR/runs" 2>/dev/null | tail
 assert_contains "$_cont" "run pid=$PM args=run --max-iterations 3 claim=pid=$PM host=$HOST " \
   "AC4 the image exec'd after the merge has the run's pid and still holds the same claim"
 assert_contains "$(journal | grep '^next ' | tail -n 1)" "claim=pid=$PM host=$HOST " "AC4 the pass after the merge works under the same claim"
-assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is released when the continued run ends"
+claim_gone "$LANES/lane1/.talos-lane-claim" "AC4 the claim is released when the continued run ends" "$SANDBOX/err.m"
+
+# ── A clock that moves: ps gives one process another start time on every read ──
+# On Linux ps derives lstart from the wall clock. This ps answers every lstart
+# read with a new second and hands everything else to the real one.
+DRIFT="$SANDBOX/drift"; mkdir -p "$DRIFT"
+cat > "$DRIFT/ps" <<DRIFT_PS
+#!/usr/bin/env bash
+case " \$* " in
+  *" lstart= "*)
+    printf x >> "$DRIFT/reads"
+    n="\$(wc -c < "$DRIFT/reads" | tr -d ' ')"
+    printf 'Sat Jan  3 10:%02d:%02d 2026\n' "\$((n / 60 % 60))" "\$((n % 60))"
+    exit 0 ;;
+esac
+exec "$(command -v ps)" "\$@"
+DRIFT_PS
+chmod +x "$DRIFT/ps"
+BOOT="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+CLAIM="$LANES/lane1/.talos-lane-claim"
+# drift_end <stderr file> <label>: with /proc the claim is released. Without it the
+# claim cannot be shown to be the run's own: it is kept, named, and freed later.
+drift_end() {
+  if [ -n "$BOOT" ]; then
+    claim_gone "$CLAIM" "clock: $2: the claim is released" "$1"
+  else
+    assert_file_exists "$CLAIM" "clock: $2: with ps alone the unproven claim is kept"
+    assert_contains "$(cat "$1")" "talos: lane claim kept why=birth-differs " "clock: $2: and stderr says so"
+  fi
+}
+
+lanes_fixture 1
+: > "$STUB_DIR/next.block"
+PATH="$DRIFT:$PATH" bash "$RUN" run --lane auto > "$SANDBOX/out.d" 2> "$SANDBOX/err.d" & PD=$!
+wait_for 15 next_count_is 1
+_held="$(cat "$CLAIM" 2>/dev/null)"
+[ -z "$BOOT" ] || assert_contains "$_held" " birth=$BOOT/" "clock: the claim records the boot id and the start ticks"
+PATH="$DRIFT:$PATH" bash "$RUN" run --lane auto > "$SANDBOX/out.d2" 2> "$SANDBOX/err.d2" & PD2=$!
+# A second run that took the home would block in its next: let both go.
+wait_for 15 grep -q '^stop ' "$SANDBOX/out.d2"
+assert_eq "stop action=wait reason=no-free-lane" "$(cat "$SANDBOX/out.d2")" "clock: a live run's home is not taken by a second run"
+assert_eq "pid=$PD|$_held" "${_held%% *}|$(cat "$CLAIM" 2>/dev/null)" "clock: and its claim is unchanged"
+: > "$STUB_DIR/release"
+reap "$PD2" 30
+reap "$PD" 30
+assert_eq "0" "$RC" "clock: the run exits successfully ($REAP)"
+drift_end "$SANDBOX/err.d" "normal exit"
+: > "$STUB_DIR/journal"   # only the next run's lines count
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$(lane 1) claim=pid=" "clock: the home is free for the next run" "$(cat "$ERR")"
+
+# Across the exec after a merge.
+lanes_fixture 1
+printf 'action=merge pr=12 issue=9\naction=wait reason=none\n' > "$STUB_DIR/next.seq"
+printf '%040d\n' 12 > "$STUB_DIR/pr-head.12"
+PATH="$DRIFT:$PATH" bash "$RUN" run --lane auto --max-iterations 3 > "$SANDBOX/out.d" 2> "$SANDBOX/err.d" & PD=$!
+reap "$PD" 60
+assert_contains "$(cat "$SANDBOX/out.d")" "merged=pr=12" "clock: the run merged and went on ($REAP, rc=$RC)"
+[ -z "$BOOT" ] || assert_eq "1" "$(journal | sed -n 's/^next .* claim=//p' | sort -u | wc -l | tr -d ' ')" \
+  "clock: the image after the merge adopts the same claim"
+drift_end "$SANDBOX/err.d" "end of the continued run"
+
+# claim_line <pid> <birth>: a claim of that process, leader of its group.
+claim_line() { printf 'pid=%s host=%s started=2026-01-01T00:00:00Z pgid=%s birth=%s\n' "$1" "$HOST" "$1" "$2" > "$CLAIM"; }
+
+# A claim of an older Talos holds a ps time. Another time alone frees nothing
+# while the process is a run; the process of AC22 above is none, and does.
+lanes_fixture 1
+set -m
+bash -c 'sleep 60; :' talos.sh run >/dev/null 2>&1 & LIVE=$!
+set +m
+claim_line "$LIVE" 20000101000000
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "clock: an older claim of a live run holds its home when the ps time moved"
+# A birth in no known form proves nothing, whatever the process is.
+claim_line "$$" "not-a-birth"
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "clock: a live pid with a birth that cannot be read holds the home"
+# The /proc form: other ticks are another process, and without /proc unknown.
+claim_line "$$" "${BOOT:-00000000-0000-0000-0000-000000000000}/1"
+rn --lane auto
+if [ -n "$BOOT" ]; then
+  assert_contains "$(journal)" "next cwd=$(lane 1) " "clock: other start ticks prove the pid was reused"
+else
+  assert_eq "stop action=wait reason=no-free-lane" "$OUT" "clock: a /proc birth holds the home where there is no /proc"
+fi
+kill -TERM -- "-$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+
+# The /proc form on any host: release with a fixed answer in place of /proc's,
+# while ps drifts. Only the same boot and ticks release the claim.
+lanes_fixture 1
+_id=0f0e0d0c-1111-2222-3333-444455556666
+# release_as <birth now>: this shell's release, as a process born then.
+release_as() {
+  ( . "$GS/pipeline-lanes.sh"
+    PATH="$DRIFT:$PATH" python3 -I -c "$_TALOS_INUSE_PY
+def stage_birth(p):
+    return '$1' or ps_birth(p)
+$_TALOS_LANE_PY" release "$$" "$LANES/lane1" ) 2> "$ERR"
+}
+for _now in "$_id/43" "1$_id/42" "1${_id#0}/42" ""; do
+  claim_line "$$" "$_id/42"
+  release_as "$_now"
+  assert_file_exists "$CLAIM" "clock: a release as birth '$_now' leaves the claim of $_id/42"
+  assert_contains "$(cat "$ERR")" "talos: lane claim kept why=birth-differs saved=$_id/42 " "clock: and '$_now' is reported"
+done
+RC=0 REAP="release only"
+release_as "$_id/42"
+claim_gone "$CLAIM" "clock: the same boot id and ticks release it" "$ERR"
 
 # ── #1687 AC11/AC12: a lane a dead run left dirty ────────────────────────────
 # What may be saved is the PR gate's rule: the real script answers it.

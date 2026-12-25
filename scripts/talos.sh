@@ -10721,7 +10721,7 @@ _talos_run_abort() {
 # A live `talos.sh run`: a reused pid is not one.
 _talos_run_alive() {
   _talos_isnum "$1" && kill -0 "$1" 2>/dev/null || return 1
-  case "$(ps -o command= -p "$1" 2>/dev/null)" in *talos*.sh*" run"*) return 0 ;; esac
+  case "$(ps -ww -o command= -p "$1" 2>/dev/null)" in *talos*.sh*" run"*) return 0 ;; esac
   return 1
 }
 

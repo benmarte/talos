@@ -102,7 +102,7 @@ _talos_par_render() {
 # _talos_par_prepare: everything that can fail or write, before a child starts.
 _talos_par_prepare() {
   local _r _ok=""
-  _PAR_NEW=""
+  _PAR_NEW="" _PAR_LOST=""   # _PAR_LOST: a child ended and its status was not kept
   [ "${TALOS_PARALLEL_REVIEWS:-}:${TALOS_STAGE_RESULTS:-}" = 1:1 ] && [ -z "$_PAR_LEFT$_shape$_prior" ] || return 0
   case "$_role" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   _talos_par_whole "$_f" || return 0
@@ -155,13 +155,16 @@ _talos_par_wait() {
     _talos_run_renew_while "$2" "$3" "$_b"
   fi
   wait "$2" || _rc=$?
-  printf '%s\n' "$_rc" > "$_CFG_CACHE_DIR/par/$1.rc"
+  # The other children still run: _talos_par_settle stops on a lost status.
+  printf '%s\n' "$_rc" > "$_CFG_CACHE_DIR/par/$1.rc" || _PAR_LOST=1
 }
 
 # _talos_par_settle: a child that was not started has no result. A changed config
-# stops the run now, as the stage that reported it, before anything is written.
+# stops the run now, as the stage that reported it, before anything is written. So
+# does a status that could not be kept: it may have been that one.
 _talos_par_settle() {
   local _r _rc _d
+  [ -z "$_PAR_LOST" ] || _talos_stop scratch-unavailable
   for _r in $_PAR_NEW; do
     _d="$_CFG_CACHE_DIR/par/$_r"
     [ -f "$_d.rc" ] && read -r _rc < "$_d.rc" || continue
