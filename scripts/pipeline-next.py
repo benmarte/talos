@@ -2696,18 +2696,27 @@ def pilot_triage():
     rc, members, _ = vcs('batch-members', n, optional=True)
     if rc or members.strip():
         return False
-    # Do not replace a usable issue-body contract. Only a concrete refusal
-    # (not a failed read) invites the validator to supply the missing spec.
+    # Do not replace a usable issue-body contract. Only a concrete mapping
+    # refusal (not a failed read) invites the validator to supply the spec.
+    # The developer route asks spec-check too, which refuses two mappings that
+    # spec-usable accepts: each would come back as a PM repair.
     criteria = os.path.join(os.path.dirname(opts['vcs']), 'pipeline-criteria.sh')
     try:
         import tempfile
-        with tempfile.NamedTemporaryFile(dir=opts['spec-dir']) as snapshot:
-            snapshot.write(raw.encode())
-            snapshot.flush()
+        with tempfile.NamedTemporaryFile(dir=opts['spec-dir']) as snapshot, \
+                tempfile.NamedTemporaryFile(dir=opts['spec-dir']) as body:
+            for f, content in ((snapshot, raw), (body, doc['body'] + '\n')):
+                f.write(content.encode())
+                f.flush()
             rc, reason, _ = _run_read(criteria, 'spec-usable', n, snapshot.name)
-        return rc == 4 and bool(re.fullmatch(
-            r'spec-usable: BLOCKED spec: [1-9][0-9]* test criteria and no Tests: line', reason.strip()))
-    except (OSError, subprocess.TimeoutExpired):
+            if rc:
+                return rc == 4 and bool(re.fullmatch(
+                    r'spec-usable: BLOCKED spec: (?:[1-9][0-9]* test criteria and no Tests: line'
+                    r'|Tests: line refused \(.+\))', reason.strip()))
+            rc, reason, _ = _run_read(criteria, 'spec-check', body.name)
+        return rc == 1 and bool(re.match(
+            r'spec-check: refused (?:tests-line-open|criterion-multi-file): ', reason))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
 
 

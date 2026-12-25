@@ -343,13 +343,17 @@ class MapPage(Judge):
                 " · started %s ago" % talos_ui.since(dur((now - began).total_seconds()), began, "words", self.live)
                 if began else "")
         else:
-            if run.get("end"):
+            failure = self.run_failure()
+            if failure:  # the reason alone: its detail stays in the terminal
+                why = "last run ended: <code>stop reason=%s</code>" % esc(failure)
+            elif run.get("end"):
                 why = "last run ended: <code>%s</code>" % esc(str(run.get("end"))[:300])
             elif run.get("active"):
                 why = "last run ended (no end line: it stopped without one)"
             else:
                 why = "no run recorded"
-            pill = '<span class="pill idle"><span class="dot"></span>Idle · %s</span>' % why
+            pill = '<span class="pill idle"><span class="dot"></span>%s · %s</span>' % (
+                "Failed" if failure else "Idle", why)
         # Order (#1339): brand, project switcher, title, run pill, tabs and the
         # profile control on the left; the updated meta and the theme switch
         # (last) on the right, where .meta's auto margin pushes them.
@@ -554,6 +558,8 @@ class MapPage(Judge):
             tag = '<span class="tag run">%s%s</span>' % (
                 esc("QA" if stage == "qa" else stage), " · running " + talos_ui.since(
                     esc(dur((self.now - began).total_seconds())), began, "words", self.live) if began else "")
+        if n in self.ci_waits:
+            tag = '<span class="tag">waiting for CI</span>'
         last = self.last_line(n)
         return '<div class="row"><div>%s%s%s</div>%s</div>' % (
             self.head(n), sub_line(tag, "fix round %d" % self.rounds[n] if self.rounds.get(n) else "", self.pr_text(n), esc(self.tok_text(n)), stale),

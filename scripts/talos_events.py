@@ -78,7 +78,7 @@ def iter_events(lines, *, since=None, issue=None, kinds=None, stats=None):
 # Dispatch and write markers, run stops, hand interventions, finding outcomes,
 # scorer grades and engineering handoffs are not additional stage runs.
 NOT_STAGE_RUNS = ("stage_start", "stage_effect", "run_end", "hand_note", "finding_outcome", "scorer",
-                  "engineering_handoff")
+                  "engineering_handoff", "stage_interrupted")
 
 
 def text_key(v):

@@ -33,7 +33,7 @@ from urllib.parse import quote
 
 import talos_events
 import talos_ui
-from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
+from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, RUN_FAILURES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
                          read_json, read_snapshot, default_stage_timeout)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -631,6 +631,33 @@ def cell_state(verdict, observer_failed=False):
     return None
 
 
+def run_state(run):
+    """(key, words, next step) of a run-control record. Its status proves the
+    driver is alive or not; its stage says what the driver last began. A wait is
+    never work, and an ended run is never live."""
+    stage, result = run["stage"], run["result"]
+    if run["status"] in ("Running", "Stop requested") and not result:
+        if stage in ("ci", "wait-ci", "wait-ci-pending"):
+            return "waiting-ci", "Waiting for CI", ""
+        if stage in ("wait-blocked", "wait-owner", "wait-human-merge"):
+            return "blocked", "Blocked: waiting for a person", "See Needs you, or the pull request to merge."
+        if stage == "wait-state-unavailable":
+            return "state-unavailable", "State unavailable: retrying", RUN_FAILURES["state-unavailable"][1]
+        if stage == "wait-none":
+            return "idle", "Idle: no work found", ""
+        if stage.startswith("wait-"):
+            return "waiting", "Waiting", ""
+        return ("starting", "Starting", "") if stage == "admitted" else ("active", "Driver active", "")
+    reason = result.partition(":")[2]
+    if reason in RUN_FAILURES:
+        return (reason,) + RUN_FAILURES[reason]
+    if run["status"] == "Failed":
+        return "failed", "Failed startup" if stage == "admitted" else "Failed", "Read the private log, then run again."
+    if run["status"] in ("Interrupted", "Stale", "Stop failed"):
+        return "interrupted", "Not confirmed live", "Check the checkout for unfinished work before running again."
+    return "ended", "", ""
+
+
 class LiveProject:
     """Only the live facts. No root, settings, controls or checkout reads."""
 
@@ -740,6 +767,10 @@ class Deck:
                for p in self.projects for n in p.judge.by_state["Stuck"]]
         out.sort(key=lambda row: (row[2] is None, row[2] or datetime.max.replace(tzinfo=timezone.utc)))
         return out
+
+    def ci_waits(self):
+        """[(project, issue)] of the PRs that wait for CI with no lane on them."""
+        return [(p, n) for p in self.projects for n in sorted(p.judge.ci_waits)]
 
     def merges(self):
         """[(project, when, issue or None)] of every merge the records know."""
@@ -1018,9 +1049,12 @@ class Deck:
         oldest = next((since for _, _, since, _ in blocked if since), None)
         shown = short_count(tokens)
         value, unit = (shown[:-1], shown[-1]) if shown[-1:] in ("K", "M", "B") else (shown, "tokens")
+        waits = len(self.ci_waits())
         return self.part("kpis", '<h2 class="mc-sr">Now</h2>' + "".join((
-            tile("running", "cyan", "Running now", str(held), "/ %d lanes" % maxl, "live" if held or self.running() else "idle",
-                 doing or ("a run is going without a lane" if self.running() else "no lane is held"), cells(held, maxl)),
+            tile("running", "cyan", "Running now", str(held), "/ %d lanes" % maxl,
+                 "live" if held else "waiting CI" if waits else "live" if self.running() else "idle",
+                 doing or ("%s waiting for CI" % plural(waits, "issue") if waits else
+                           "a run is going without a lane" if self.running() else "no lane is held"), cells(held, maxl)),
             tile("needs", "amber", "Needs you", str(len(blocked)), "blocked",
                  "oldest %s" % talos_ui.since(ago(oldest, self.now), oldest, "short", self.live) if oldest else "",
                  (blocked[0][3] or "blocked")[:60] if blocked else "nothing is blocked",
@@ -1047,6 +1081,7 @@ class Deck:
         # An issue a lane holds is being worked on, whatever its label still says.
         held = {(p.slug, int(rec["issue"])) for p, rec in self.lanes()}
         stuck = {(p.slug, n) for p, n, _, _ in self.blocked()} - held
+        on_ci = {(p.slug, n) for p, n in self.ci_waits()}
 
         def chips_of(issues, tone):
             chips = "".join(self.issue_chip(p, n, "amber" if (p.slug, n) in stuck else tone) for p, n in issues[:NODE_CHIPS])
@@ -1057,7 +1092,7 @@ class Deck:
         nodes, fed = [], False
         for stage in flow:
             issues = [(p, n) for p, n, st in placed if st == stage]
-            waiting = [one for one in issues if (one[0].slug, one[1]) in stuck]
+            waiting = [one for one in issues if (one[0].slug, one[1]) in stuck | on_ci]
             live = len(waiting) < len(issues)
             conds = when.get(stage) or []
             tone = "amber" if issues and not live else "cyan"
@@ -1073,12 +1108,15 @@ class Deck:
                    chips))
             fed = live
         merged = sum(self.merged_by_day(7).values())
-        ready = [(p, n) for p, n, st in placed if st == "merge"]
+        at_merge = [(p, n) for p, n, st in placed if st == "merge"]
+        ready = [(p, n) for p, n in at_merge if (p.slug, n) not in on_ci]
+        parked = len(at_merge) - len(ready)
         nodes.append('<div class="mc-node c-mint lit merge%s" data-stage="merge"><div class="mc-orb"><b data-count="%d">%d</b></div>'
                      '<span class="mc-node-name">Merge</span><span class="mc-avg">this week</span>%s%s</div>'
                      % (" fed" if fed else "", merged, merged,
-                        '<span class="mc-avg" data-ready="%d">%d to merge</span>' % (len(ready), len(ready)) if ready else "",
-                        chips_of(ready, "mint")))
+                        ('<span class="mc-avg" data-ready="%d">%d to merge</span>' % (len(ready), len(ready)) if ready else "")
+                        + ('<span class="mc-avg" data-waiting-ci="%d">%d waiting CI</span>' % (parked, parked) if parked else ""),
+                        chips_of(at_merge, "mint")))
         lost = [(p, n) for p, n, st in placed if not st and (p.slug, n) not in stuck]
         if lost:
             # In flight, but no record places it: shown, never dropped. (One that
@@ -1123,23 +1161,64 @@ class Deck:
 
     controls = ()  # Only the authenticated local server supplies run records.
 
-    def _run_html(self, run):
+    @staticmethod
+    def lane_state(p, rec, driver):
+        """(key, words, next step) of a lane record. Its pid only proves a driver:
+        the stage is work when that driver, or the stage's open start, says so."""
+        role, issue = str(rec.get("role") or ""), rec["issue"]
+        if driver:
+            if driver["stage"] != role or driver["result"]:
+                return run_state(driver)
+            return "working", "Working", ""
+        if not isinstance(p, LiveProject) and not rec.get("participating") and issue in p.judge.running \
+                and role in p.judge.running_now(issue, p.judge.by_issue.get(issue, ())):
+            return "working", "Working", ""
+        return "held", "Lane held: stage not confirmed", ""
+
+    def failure(self, p):
+        """The reason the project's last run failed, "" once another is under way."""
+        live = any(r["slug"] == p.slug and r["status"] in ("Running", "Stop requested") and not r["result"]
+                   for r in self.controls)
+        return "" if live else p.judge.run_failure()
+
+    def status_html(self):
+        """What waits or failed with no lane to show it: fixed words, never a
+        stop line's detail."""
+        rows = []
+        for p in self.projects:
+            reason = self.failure(p)
+            if reason and not any(r["slug"] == p.slug and r["result"].endswith(":" + reason) for r in self.controls):
+                rows.append('<p class="mc-note" data-state="%s"><b>%s</b> · %s. %s</p>'
+                            % ((reason, esc(p.slug)) + tuple(esc(one) for one in RUN_FAILURES[reason])))
+        waits = self.ci_waits()
+        rows += ['<p class="mc-note" data-state="waiting-ci"><b>#%d</b> · %s · Waiting for CI, no lane held</p>'
+                 % (n, esc(p.slug)) for p, n in waits[:NEEDS_SHOWN]]
+        if len(waits) > NEEDS_SHOWN:
+            rows.append('<p class="mc-note">and %d more waiting for CI</p>' % (len(waits) - NEEDS_SHOWN))
+        return "".join(rows)
+
+    def _run_html(self, run, old=False):
+        """`old`: a newer run took the same work, so this one asks for nothing."""
+        key, words, step = run_state(run)
+        state = '<span data-state="%s">%s</span>' % (key, esc(" ".join(
+            one for one in (words + "." if words else "", "" if old else step) if one)))
         label = "%s #%s · %s · %s" % (run["slug"], run["issue"] or "queue", run["stage"], run["id"])
         buttons = ""
         if run["status"] == "Running" and not run["result"]:
             buttons = ('<button type="button" data-stop="graceful">Stop lane</button> '
                        '<button type="button" data-stop="now">Stop now</button>')
         return ('<div class="mc-run" data-run="%s" data-seen="%d:%s" data-label="%s"><b>%s</b> · %s · '
-                '<span role="status">%s</span> %s %s'
+                '<span role="status">%s</span> %s %s %s'
                 '<details><summary>Private log</summary><small>%s</small><pre>%s</pre></details></div>'
                 % (esc(run["id"]), run["issue"], esc(run["stage"]), esc(label), esc(label),
                    esc(run["owner"]), esc(run["status"]),
-                   esc(run["result"]), buttons, esc(home_path(run["log"])), esc(run.get("log_text"))))
+                   esc(run["result"]), state, buttons, esc(home_path(run["log"])), esc(run.get("log_text"))))
 
     def lanes_html(self):
         cards = []
         lanes = self.lanes()
         remaining = list(self.controls)
+        drivers = {(r["slug"], r["pid"], r["worktree"]): r for r in remaining if r["status"] in ("Running", "Stop requested")}
         for at_card, (p, rec) in enumerate(lanes, 1):
             control = next((r for r in remaining if r["slug"] == p.slug and r["pid"] == rec.get("pid")
                             and r["worktree"] == rec.get("worktree") and r["issue"] == rec["issue"]
@@ -1165,6 +1244,10 @@ class Deck:
             url = "" if visitor else p.issue_url(issue)
             number = "#%d" % issue
             started = parse_ts(rec.get("stage_start"))
+            state = ""
+            if self.live:  # a saved page cannot say what works now
+                key, words, step = self.lane_state(p, rec, drivers.get((p.slug, rec.get("pid"), rec.get("worktree"))))
+                state = '<p class="mc-note" data-state="%s">%s</p>' % (key, esc(words + (". " + step if step else "")))
             cards.append(
                 '<article class="mc-lane c-%s" data-lane="%d" data-issue="%d" data-progress="%d">%s'
                 '<div class="mc-lane-main"><h3>%s<span>%s</span>%s</h3><p class="mc-pills">%s</p>%s'
@@ -1175,7 +1258,7 @@ class Deck:
                    '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), number) if url else "<b>%s</b>" % number,
                    esc((not visitor and p.title(issue)) or "in %s" % stage_name(role or "?")),
                    '<em class="mc-tag c-amber">fix round %d</em>' % rounds if rounds else "", pills,
-                   (self.observer_badge(p.observer_pairs(issue=issue)) if here else "")
+                   (self.observer_badge(p.observer_pairs(issue=issue)) if here else "") + state
                    + (self._run_html(control) if control else ""),
                    "".join('<i%s></i>' % (' class="at"' if i == at else ' class="on"' if i < at else "")
                            for i in range(len(flow))),
@@ -1191,9 +1274,15 @@ class Deck:
                   % ring_svg(64, 26, 5, 0, "Lane free", "—")] * drawn
         more = '<p class="mc-foot">and %s</p>' % plural(free - drawn, "more free slot") if free > drawn else ""
         # Waiting drivers have no stage record yet. Results outlive the card.
-        cards.extend(self._run_html(run) for run in remaining)
+        old, seen = set(), set()
+        for run in self.controls:  # newest first
+            work = (run["slug"], run["issue"])
+            if work in seen or (not run["issue"] and run["slug"] in seen):
+                old.add(run["id"])
+            seen.update((work, run["slug"]))
+        cards.extend(self._run_html(run, run["id"] in old) for run in remaining)
         return self.part("lanes", self.head("Lanes", "%d of %d slots held" % (len(lanes), maxl))
-                         + '<div class="mc-lanes">%s</div>%s<p class="mc-foot">Tokens count finished stages; the '
+                         + self.status_html() + '<div class="mc-lanes">%s</div>%s<p class="mc-foot">Tokens count finished stages; the '
                          'running stage reports when it ends.</p>' % ("".join(cards), more), cls="mc-panel wide")
 
     def needs_html(self):
@@ -1314,9 +1403,12 @@ class Deck:
         for p in self.projects:
             entry = self.entries.get(p.slug, {})
             read = parse_ts(entry.get("state_read"))
-            state, tone = ("Running", "cyan") if p.running() else (
-                ("Stale", "amber") if read and self.now - read > timedelta(days=7) else ("Idle", "dim"))
-            needs = len(p.judge.by_state["Stuck"])
+            needs, waits = len(p.judge.by_state["Stuck"]), p.judge.ci_waits
+            state, tone = (("Running", "cyan") if p.running() and (p.lanes or not waits) else
+                           ("Failed", "pink") if self.failure(p) else
+                           ("Stale", "amber") if read and self.now - read > timedelta(days=7) else
+                           ("Waiting CI", "blue") if waits and (p.running() or not needs) else
+                           ("Blocked", "amber") if needs else ("Idle", "dim"))
             owner, _, name = p.slug.rpartition("/")
             last = p.last
             figures = (("Merged", str(sum(1 for ts, _ in p.judge.merges() if in_week(ts, self.now))), ""),
@@ -1331,7 +1423,7 @@ class Deck:
                 '<small>last event %s</small></div><span class="mc-state"><i></i>%s</span></header><dl>%s</dl>'
                 '<div class="mc-clean"><div><i class="%s"></i></div><p><span>merged with no fix round</span><b>%s</b></p></div>'
                 '<p class="mc-pills">%s</p><footer>%s%s%s</footer></article>'
-                % (tone, esc(p.slug), state.lower(), esc(owner), esc(name),
+                % (tone, esc(p.slug), state.lower().replace(" ", "-"), esc(owner), esc(name),
                    "%s ago" % talos_ui.since(ago(last, self.now), last, "short", self.live) if last else "never",
                    state, "".join("<div><dt>%s</dt><dd%s>%s</dd></div>" % (k, cls, esc(v)) for k, v, cls in figures),
                    vc(share), "%d%%" % share if merged else "—",

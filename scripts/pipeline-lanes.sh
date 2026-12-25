@@ -494,6 +494,7 @@ _talos_lane_add() {
 # is still held, then release it. Nothing on the image that goes on by exec.
 _talos_lane_end() {
   [ -z "${_TALOS_RUN_CONTINUES:-}" ] || return 0
+  case "${_RUN_REFILL:-}" in ,?*) echo "talos: lane refill not-started=${_RUN_REFILL#,}" >&2 ;; esac
   _talos_lane_cleanup
   _talos_lane_release
 }
@@ -587,6 +588,110 @@ _talos_lane_detach() {
   _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
   git -C "$1" checkout --detach "refs/remotes/origin/${_base:-main}" >/dev/null 2>&1
 }
+
+# ── run --lane ... --refill <N,N,...> ────────────────────────────────────────
+# One driver works the named issues in order, each as a `run --issue <N>`: `next`
+# still decides eligibility, leases and caps. _RUN_REFILL holds the issues not
+# started yet, with a leading comma; `,` alone is refill with none left, and
+# empty is no refill. Each issue is started at most once per command.
+
+# _talos_lane_refill_start <list>: check the list and take its first issue. Sets
+# the loop's _issue. A block found on an issue is never lifted for a fix round.
+_talos_lane_refill_start() {
+  local _re='^[1-9][0-9]{0,8}(,[1-9][0-9]{0,8})*$'
+  [ -n "$_lane" ] && [ -z "$_issue$_detach$_RUN_ON_WAIT" ] && [[ "$1" =~ $_re ]] \
+    && [ -z "$(tr ',' '\n' <<<"$1" | sort | uniq -d)" ] || _talos_stop usage 2
+  _issue="${1%%,*}"
+  _RUN_REFILL="${1#"$_issue"}"
+  _RUN_REFILL="${_RUN_REFILL:-,}"
+  _RUN_BLOCKS=""
+}
+
+# _talos_lane_refill_state <stop line>: _state and _why when that end is about the
+# run's one issue. 1, with _state empty, for any other end (a cap, a stop request,
+# a quota, a budget, a broken machine, a line not listed here): it ends the lane.
+_talos_lane_refill_state() {
+  local _s="$1" _k _r="" _merged='^merged pr=[0-9]+$' _closed='^reason=issue-closed issue=[0-9]+$'
+  _state="" _why=""
+  case " $_s" in *" reason="*) _r=" $_s"; _r="${_r#* reason=}"; _r="${_r%% *}" ;; esac
+  if [[ "$_s" =~ $_merged ]]; then _state=finished _why=merged
+  elif [[ "$_s" =~ $_closed ]]; then _state=finished _why=issue-closed
+  else
+    case "$_s" in
+      "queue verdict=merged" | "queue verdict=merged "*)
+        # Every batch of the drain merged, and the checkout came back.
+        case "${_s//verdict=merged/}" in
+          *verdict=* | *" stop "* | *" checkout=failed"*) ;;
+          *) _state=queued _why=queue-merged ;;
+        esac ;;
+      "action=ask-owner" | "action=ask-owner "*) _state=parked _why=ask-owner ;;
+      "verdict=handoff" | "verdict=handoff "*) [ -n "$_r" ] || _state=parked _why=handoff ;;
+      *)
+        _k="${_s%% *}"
+        [ "$_k" != "reason=$_r" ] || _k=reason
+        case "$_k:$_r" in
+          action=wait:blocked | action=wait:owner | action=wait:unassigned | action=wait:theirs \
+            | action=wait:dependency | action=wait:batched | action=wait:human-merge | action=wait:lease \
+            | action=wait:ci | action=wait:ci-pending | action=wait:none \
+            | reason:stage-blocked | reason:spec-unusable | reason:qa-flaky | reason:duplicate-pr \
+            | reason:fix-round-unchanged-head | reason:qa-fail-unchanged-head | reason:same-verdict-same-head \
+            | verdict=wait:ci-pending | verdict=ask-owner:design-decision | verdict=ask-owner:ci-still-red \
+            | verdict=block:forbidden-files | verdict=block:closing-keyword | verdict=block:pr-body-checklist \
+            | verdict=block:siblings-capped | verdict=block:roles-decision-mismatch | verdict=block:queue-left-twice)
+            _state=parked _why="$_r" ;;
+        esac ;;
+    esac
+  fi
+  [ -n "$_state" ]
+}
+
+# _TALOS_REFILL_PY <pairs>: take the stop lines out of the collected output, so a
+# run prints one. Output only, it decides nothing. A new file is renamed over the
+# old one: no name that a stage could have linked elsewhere is written through.
+_TALOS_REFILL_PY='
+import os, sys, tempfile
+path = sys.argv[1]
+with open(path, "rb") as f:
+    parts = f.read().split(b"\0")
+fd, new = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, "wb") as f:
+    f.write(b"".join(k + b"\0" + v + b"\0" for k, v in zip(parts[0::2], parts[1::2]) if k != b"stop"))
+os.replace(new, path)
+'
+
+# _talos_lane_refill: the run on one issue ended. Go on with the next one in this
+# lane (never returns), or return and let the run end as it did. The lane is
+# handed over only clean, with all of its commits on a remote, and at the base.
+_talos_lane_refill() {
+  local _rest="${_RUN_REFILL#,}" _next _state="" _why="" _end=""
+  _next="${_rest%%,*}"
+  [ -n "$_next" ] && [ "${_in_pass:-0}" = 1 ] && [ "${_RUN_TERM:-}" != 1 ] \
+    && [ -z "${_RUN_BACK:-}" ] && [ -n "$_TALOS_LANE_DIR" ] || return 0
+  _talos_lane_refill_state "${_TALOS_STOP_LINE:-}" || return 0
+  # No pass left, or a stop request: the next issue is not started, and that is
+  # the run's end.
+  [ "$_iter" -lt "$_max" ] || _end="reason=iterations-exhausted max=$_max"
+  ! _talos_stop_pending "$_stopf" "$_RUN_SINCE" || _end="reason=stop-requested"
+  if [ -n "$_end" ]; then
+    python3 -I -c "$_TALOS_REFILL_PY" "$_TALOS_OUT" || return 0
+    echo "talos: lane refill issue=$_TALOS_RUN_ISSUE state=$_state why=$_why next=none" >&2
+    _talos_emit stop "$_end"
+    return 0
+  fi
+  if ! { _talos_ci_clean && _talos_lane_detach "$_TALOS_LANE_DIR" \
+      && git -C "$_TALOS_LANE_DIR" checkout -q --detach "refs/remotes/origin/$(_talos_base_branch)" 2>/dev/null; }; then
+    echo "talos: lane refill held issue=$_TALOS_RUN_ISSUE why=unfinished-work path=$_TALOS_LANE_DIR" >&2
+    return 0
+  fi
+  python3 -I -c "$_TALOS_REFILL_PY" "$_TALOS_OUT" || return 0
+  echo "talos: lane refill issue=$_TALOS_RUN_ISSUE state=$_state why=$_why next=$_next" >&2
+  _rest="${_rest#"$_next"}"
+  _RUN_REFILL="${_rest:-,}" _RUN_MISS=""
+  _talos_lane clear
+  # The pass is counted, so a list never outruns --max-iterations.
+  _talos_run_continue "$_max" "$_iter" "$_next"
+}
+
 _talos_ci_cap() {
   local _st _TALOS_RL_MODE=""
   _CI_CAP=""

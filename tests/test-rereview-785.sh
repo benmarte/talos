@@ -419,6 +419,9 @@ printf 'approved %s, head %s\n' "$SHA_A" "$HEAD_SHA" > "$SANDBOX/restamp.in"
 restamp() { render reviewer --issue 468 --pr 77 --shape restamp --restamp-file "$SANDBOX/restamp.in"; }
 restamp
 assert_contains "$(cat "$PF")" 'Review only the delta since your prior approval.' 'AC35 a re-stamp with matching evidence is a delta'
+assert_eq "1" "$(count_line "$PF" "head_sha=$HEAD_SHA")" 'AC35 the re-stamp delta names the head it ends at'
+section DIFF "$PF" > "$GOT"
+same_bytes "$DELTA_WANT" "$GOT" 'AC35 a re-stamp embeds the exact delta the driver read'
 TALOS_REVIEW_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb restamp
 assert_contains "$(cat "$PF")" 'Review the full diff and spec, not only the delta (evidence-changed)' 'AC35 a re-stamp after a changed spec or policy is a full review'
 assert_not_contains "$(cat "$PF")" 'Review only the delta since your prior approval.' 'AC35 the full re-stamp does not also ask for a delta'
@@ -440,6 +443,18 @@ comments "owner1:$SANDBOX/f.tagged" "owner1:$SANDBOX/resolved"
 render_rr reviewer
 is_delta 'AC35 resolved previous finding' "$SHA_A"
 assert_not_contains "$(cat "$PF")" "reviewer-prev-finding-needle" 'AC35 an explicit matching resolution retires a finding'
+# Carried unchanged through two heads: stated once, each sha open until resolved.
+carried='- [Important] a.txt:2 — reviewer-prev-finding-needle [cause=timer; fix=cancel; test=reload]'
+sed "s/$BASE_SHA/$SHA_DIV/g" "$SANDBOX/f.tagged" > "$SANDBOX/f.carried"
+comments "owner1:$SANDBOX/f.tagged" "owner1:$SANDBOX/f.carried" "owner1:$SANDBOX/ap.a"
+render_rr reviewer
+assert_eq 1 "$(count_line "$PF" "Earlier finding at $BASE_SHA, $SHA_DIV: $carried")" 'AC35 a carried finding is stated once with both shas'
+assert_eq 1 "$(grep -c 'reviewer-prev-finding-needle' "$PF")" 'AC35 a carried finding is not repeated per round'
+TALOS_PROMPT_CHANGE_MAX_BYTES=10 render_rr reviewer
+assert_eq 3 "$(grep -c 'previous-comment 77 ' "$PF")" 'AC35 every original report of a carried finding stays retrievable'
+comments "owner1:$SANDBOX/f.tagged" "owner1:$SANDBOX/f.carried" "owner1:$SANDBOX/resolved"
+render_rr reviewer
+assert_eq 1 "$(count_line "$PF" "Earlier finding at $SHA_DIV: $carried")" 'AC35 resolving one sha leaves the other open'
 
 # `prompt` computes the key itself, so an inline dispatch and `run` agree. It
 # binds the spec and the base's review guide, never the base sha.
@@ -515,6 +530,8 @@ assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC8: stdout is the single prompt_fi
 assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: the prompt says so"
 assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: no DIFF section"
 assert_not_contains "$(cat "$PF")" "Re-review: full diff" "AC8: not the fallback"
+restamp
+assert_eq "1:0" "$(grep -c '^No PR file changed since reviewed_sha' "$PF"):$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: a re-stamp with an empty delta says so"
 findings_body "$SANDBOX/f.b" reviewer "$BASE_SHA"
 comments "owner1:$SANDBOX/f.b"
 printf '%s' "$BASE_MERGED" > "$STUB_DIR/pr-head.77"

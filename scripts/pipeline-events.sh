@@ -71,7 +71,8 @@
 #          orchestrator rows are left out of the total's count). With no such
 #          event the output is unchanged.
 #          A `stage_start` event (#550, the dispatch marker the status line reads),
-#          a `run_end` event (a run's stop line), a `hand_note` event (a hand
+#          a `stage_interrupted` event (a launch killed before it finished), a
+#          `run_end` event (a run's stop line), a `hand_note` event (a hand
 #          intervention) and a `finding_outcome` event (how a review finding
 #          ended) are not stage runs: every cost form skips them. list and tail show them.
 #          --pr M keeps only events whose pr is M (an event with pr null never
@@ -315,7 +316,8 @@ try:
         event = rec.get("event")
         if not isinstance(event, str):
             continue
-        if event not in ("stage_start", "stage_complete", "stage_attempt", "stage_effect", "run_end") and event not in VERDICTS:
+        if event not in ("stage_start", "stage_complete", "stage_attempt", "stage_interrupted", "stage_effect",
+                         "run_end") and event not in VERDICTS:
             continue
         if selected_run is not None and selected_run != rid:
             fail("ambiguous dispatch; specify --run-id as well")
@@ -329,6 +331,14 @@ try:
                 fail("ambiguous run end")
             end = stop(rec)
             continue
+        interrupted = event == "stage_interrupted"
+        if interrupted:
+            # Join it as an unfinished launch, under the same identity and order
+            # checks. It has no execution and no decision, and a record that
+            # claims a verdict is refused.
+            marker = rec.get("role") == "orchestrator" and "verdict" not in rec
+            rec = dict(rec, role=rec.get("stage") if marker else None, verdict="FAIL")
+            event = "stage_attempt"
         if (not matches(DISPATCH, did) or len(did) > 80
                 or (event == "stage_attempt" and "attempt_index" not in rec)):
             coverage["unjoined"] += 1
@@ -341,6 +351,8 @@ try:
         if rows[did] is not None and not record(rows[did], rec, event, pos):
             rows[did] = None
             coverage["invalid_dispatches"] += 1
+        elif interrupted and rows[did] is not None:
+            rows[did]["attempts"][-1]["interrupted"] = True
 except RecursionError:
     fail("excessive JSON nesting")
 
@@ -437,7 +449,8 @@ for row in dispatches:
         show(row["execution"]), row["wait"] or show(row["decision"]), show(row["total_usage"]["tokens"]),
         show(row["total_usage"]["duration_s"]), ",".join(row["gaps"]) or "-", effect))
     for attempt in row.get("attempts", ()):
-        print("  attempt=%d retry=FAIL tokens=%s" % (attempt["attempt_index"], show(attempt["usage"].get("tokens"))))
+        print("  attempt=%d %s tokens=%s" % (attempt["attempt_index"],
+              "interrupted" if attempt.get("interrupted") else "retry=FAIL", show(attempt["usage"].get("tokens"))))
     if row.get("attempt_index") is not None:
         print("  attempt=%d final=%s tokens=%s" % (row["attempt_index"], row["execution"], show(row["usage"]["tokens"])))
 for role, g in roles.items():

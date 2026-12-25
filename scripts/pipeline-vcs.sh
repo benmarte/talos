@@ -1514,7 +1514,9 @@ _repo_from_remote() {
 # call), `gh api` only when the remote does not parse (#1037). github-api uses
 # only the git remote (no gh call) to avoid CLI dependency. A repo resolved
 # cleanly is exported as PIPELINE_REPO (the vcs.repo env layer), so every verb
-# process this one starts inherits it and never looks it up again.
+# process this one starts inherits it and never looks it up again. Not inside a
+# run (_CFG_MEMORY, pipeline-cfg-cache.sh): its binding covers PIPELINE_REPO, so
+# a nested config read would refuse the derived value as a changed environment.
 if [ -z "$REPO" ] && [ "$PROVIDER" != "file" ]; then
   if [ "$PROVIDER" = "github-api" ]; then
     REPO="$(git remote get-url origin 2>/dev/null \
@@ -1523,7 +1525,7 @@ if [ -z "$REPO" ] && [ "$PROVIDER" != "file" ]; then
     REPO="$(_repo_from_remote)" || REPO=""
     [ -n "$REPO" ] || REPO="$(gh api 'repos/{owner}/{repo}' --jq .full_name 2>/dev/null)" || REPO=""
     if [ -n "$REPO" ]; then
-      export PIPELINE_REPO="$REPO"
+      [ -n "${_CFG_MEMORY:-}" ] || export PIPELINE_REPO="$REPO"
     else
       _REPO_UNPARSED=1   # the remote as it is (self-hosted, Azure): not worth exporting
       REPO="$(git remote get-url origin 2>/dev/null \

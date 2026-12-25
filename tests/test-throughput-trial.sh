@@ -594,6 +594,109 @@ assert_eq '["o/r#2","o/r#6"]' "$(get "$R" pending)" \
 assert_eq '["o/r#7"]' "$(get "$R" unknown)" "AC62 unknown lists the window's merges only"
 assert_eq '{"eligible":2,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 backlog is judged at the window's end"
 
+# Transcript usage: once per agent, and never charged beside the same launch.
+use_() { ev "$1" usage "$2" "\"role\":\"developer\",\"agent_id\":\"$3\",\"tokens\":$4"; }
+cut_() { disp "$1" stage_interrupted "$2" "$3" "\"role\":\"orchestrator\",\"stage\":\"${5:-developer}\",\"attempt_index\":$4,\"duration_s\":9"; }
+: > "$LOG"
+start 10:00 1; use_ 10:20 1 a 70; use_ 10:20 1 a 70
+attempts 1 0 70 null "one agent's repeated usage fills its dispatch once"
+done_ 10:21 1 70
+attempts 1 0 70 null "usage that repeats a stage_complete is one charge"
+use_ 10:30 1 b 5
+attempts 1 0 null null "usage that fits no dispatch makes the total unknown"
+: > "$LOG"
+use_ 10:20 1 a 70
+attempts 1 0 70 null "usage with no recorded dispatch is a launch of its own"
+: > "$LOG"
+cut_ 10:05 1 1-1 1
+attempts 1 1 null null "an interrupted launch with no start is unmeasured, not absent"
+
+# compare: a historical window (08:00) beside the pilot's (10:00).
+bench() {
+  python3 -I "$TP" compare --log "$LOG" --baseline-since 2026-01-01T08:00:00Z --baseline-until 2026-01-01T10:00:00Z \
+    --since 2026-01-01T10:00:00Z --until 2026-01-01T12:00:00Z --as-of 2026-01-01T13:00:00Z "$@"
+}
+# stage <HH:MM> <issue> <dispatch> <role> <tokens> [pr]: one finished launch, 60 s.
+stage() {
+  disp "$1" stage_start "$2" "$3" "\"role\":\"orchestrator\",\"stage\":\"$4\",\"pr\":${6:-null}"
+  disp "$1" stage_complete "$2" "$3" "\"role\":\"$4\",\"verdict\":\"PASS\",\"attempt_index\":1,\"tokens\":$5,\"duration_s\":60"
+}
+merge_() { ev "$1" merged "$2" "\"role\":\"orchestrator\",\"pr\":$3"; }
+# work <HH> <issue> [extra role]: a new issue from its first launch to a reviewed merge.
+work() {
+  local pr=$(($2 + 100))
+  stage "$1:10" "$2" "$2-1" developer 100
+  disp "$1:10" developer "$2" "$2-1" "\"role\":\"developer\",\"verdict\":\"PR_OPENED\",\"pr\":$pr"
+  [ -z "${3:-}" ] || stage "$1:15" "$2" "$2-3" "$3" 100 "$pr"
+  stage "$1:20" "$2" "$2-2" qa 100 "$pr"
+  disp "$1:20" qa "$2" "$2-2" "\"role\":\"qa\",\"verdict\":\"PASS\",\"pr\":$pr"
+  merge_ "$1:30" "$2" "$pr"
+  ev "$1:40" trial_quality "$2" "\"pr\":$pr,\"verdict\":\"PASS\",\"by\":\"owner\""
+}
+# states <report>: the decision, then the five checks.
+states() {
+  printf '%s' "$1" | python3 -I -c 'import json, sys
+r = json.load(sys.stdin)
+print(r["decision"], *(r["checks"][k]["status"] for k in ("tokens", "dispatches", "duration_s", "quality", "completion_rate")))'
+}
+: > "$LOG"
+R="$(bench)"
+assert_eq "unknown null null null null" \
+  "$(states "$R" | cut -d' ' -f1) $(get "$R" pilot.dispatches) $(get "$R" pilot.merges) $(get "$R" pilot.cohort.completed_issues) $(get "$R" pilot.cohort.tokens.total)" \
+  "compare: windows with no evidence are unknown, not zero"
+for n in 1 2 3 4 5 6 7 8 9 10; do work 08 "$n" reviewer; work 10 "$((n + 10))"; done
+cp "$LOG" "$SANDBOX/even.jsonl"
+R="$(bench)"
+assert_eq "met met met met met met" "$(states "$R")" "compare: every target and the quality floor are met"
+assert_eq "33.3 200.0" "$(get "$R" checks.tokens.reduction_percent) $(get "$R" pilot.cohort.tokens.per_completed_issue)" \
+  "compare: tokens per completed issue come from stage_complete"
+ev 12:40 trial_quality 11 '"pr":111,"verdict":"FAIL","by":"owner"'
+assert_eq "not_met met met met not_met met" "$(states "$(bench)")" "compare: one failed independent review breaks the floor"
+cp "$SANDBOX/even.jsonl" "$LOG"; began 11:30 30 30-1
+R="$(bench)"
+assert_eq "not_met unknown met unknown met not_met null 2000" \
+  "$(states "$R") $(get "$R" pilot.cohort.tokens.total) $(get "$R" pilot.cohort.tokens.recorded)" \
+  "compare: a pilot launch with no usage is never a saving"
+cp "$SANDBOX/even.jsonl" "$LOG"; began 09:30 30 30-1
+assert_eq "met met met met met met" "$(states "$(bench)")" "compare: a gap in the baseline can only hide more cost"
+
+# Carryovers, an unexplained merge, and a second PR of one issue.
+: > "$LOG"
+ev 09:00 pr-opened 40 '"role":"orchestrator","pr":140'; stage 10:05 40 40-1 qa 10 140; merge_ 10:10 40 140
+stage 10:05 41 41-1 reviewer 10 141; merge_ 10:10 41 141          # the log starts at its review
+merge_ 10:10 42 142
+R="$(bench)"
+assert_eq '{"new":[],"carryover":["o/r#40 pr=140","o/r#41 pr=141"],"unknown":["o/r#42 pr=142"]}' \
+  "$(get "$R" pilot.merges)" "compare: only a recorded start with no PR yet is new work"
+: > "$LOG"
+merge_ 09:00 43 50; work 10 43
+R="$(bench)"
+assert_eq '["o/r#43 pr=143"] {"o/r#43":[50,143]} 1' \
+  "$(get "$R" pilot.merges.new) $(get "$R" pilot.issues_with_several_prs) $(get "$R" pilot.cohort.completed_issues)" \
+  "compare: a new PR of an issue whose old PR merged is new work"
+
+# The first pilot: 12 starts, 10 completions, two aborted QA runs, a QA PASS by hand.
+: > "$LOG"
+stage 10:00 1 1-1 developer 100
+disp 10:00 developer 1 1-1 '"role":"developer","verdict":"PR_OPENED","pr":101'
+for n in 2 3 4 5 6 7 8 9; do stage "10:0$n" 1 "1-$n" reviewer 100 101; done
+began 10:10 1 1-10; tried 10:11 1 1-10 1 30; ended 10:12 1 1-10 2 100
+for n in 11 12; do disp "10:$n" stage_start 1 "1-$n" '"role":"orchestrator","stage":"qa","pr":101'; done
+cut_ 10:20 1 1-11 1 qa
+ev 10:30 qa 1 '"role":"qa","verdict":"PASS","pr":101,"source":"hand"'; merge_ 10:40 1 101
+R="$(bench)"
+D="$(get "$R" pilot.dispatches)"
+assert_eq "12 10 1 1 1" "$(for k in starts completions failed_launches interrupted_launches retries; do get "$D" "$k"; done | xargs)" \
+  "compare: starts, completions, failures, interrupts and retries are apart"
+assert_eq '[{"unit":"o/r#1 pr=101","role":"qa","at":"2026-01-01T10:11:00Z","interrupted":true,"verdict":null},{"unit":"o/r#1 pr=101","role":"qa","at":"2026-01-01T10:12:00Z","interrupted":false,"verdict":null}]' \
+  "$(get "$D" missing_completions)" "compare: each start with no completion is named"
+assert_eq '{"local":[],"remote_or_unproven":["o/r#1 pr=101"],"missing":[]} null 1030' \
+  "$(get "$R" pilot.qa) $(get "$R" pilot.cohort.tokens.total) $(get "$R" pilot.cohort.tokens.recorded)" \
+  "compare: a remote QA PASS is not local QA, and its cost is unknown"
+assert_eq '{"role":"reviewer","units":1,"dispatches":8,"repeat_dispatches":7,"retries":0,"repeat_tokens":700,"most_repeated":"o/r#1 pr=101"}' \
+  "$(printf '%s' "$R" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["pilot"]["hotspots"][0], separators=(",", ":")))')" \
+  "compare: the role with the most repeated work comes first"
+
 # A QA FAIL the run stops on as flaky or environment, written by the real
 # writers: `done` adds `qa` and the card's `blocked`, then the run its `run_end`.
 export PIPELINE_CONFIG="$SANDBOX/events.pipeline.json"

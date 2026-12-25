@@ -295,6 +295,42 @@ assert first['duration_s'] is second['duration_s'] is None and final['duration_s
 PY
 assert_eq 0 "$?" "driver: one receipt per launch, including unmetered retries, one cumulative duration"
 
+# #2867: `run --stop --now` signals the process group while QA is still running,
+# after it posted its approval. The launch and what was seen of it are recorded,
+# unverified, with no verdict; the group's project hook does not delay the stop.
+reset
+set_cfg "{\"hooks\": {\"post_stage\": \"touch $SANDBOX/interrupt-hook\"}}"
+export STUB_CLAUDE_HOOK='printf "post-approval\nPRIVATE\n" >> "$TALOS_WRITE_LOG"
+printf "AC1 PASS red-then-green PRIVATE\nAC2 FAIL PRIVATE\nPASS: PRIVATE\n" > "$TALOS_QA_RESULTS"
+: > "$SANDBOX/interrupt-ready"; sleep 30'
+export SANDBOX
+PIPELINE_RUN_ID=run-8 TALOS_DISPATCH_ID=8-1 TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  TALOS_QA_RESULTS="$SANDBOX/qa-results" TALOS_ISSUE=7 TALOS_PR=12 \
+  python3 -I -c 'import os, sys; os.setpgid(0, 0); os.execvp("bash", ["bash"] + sys.argv[1:])' \
+  "$AGENT" qa "the task text" </dev/null >"$OUT" 2>"$ERR" &
+QA_PID=$!
+for _i in $(seq 1 200); do [ ! -f "$SANDBOX/interrupt-ready" ] || break; sleep 0.1; done
+assert_file_exists "$SANDBOX/interrupt-ready" "interrupted: the QA runner is live"
+kill -TERM -- "-$QA_PID" 2>/dev/null
+wait "$QA_PID" 2>/dev/null
+[ "$?" -ne 0 ] && pass "interrupted: the stage does not succeed" || fail "interrupted: the stage does not succeed"
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+text = open(sys.argv[1]).read()
+event, = map(json.loads, text.splitlines())
+assert 'PRIVATE' not in text and 'verdict' not in event, event
+want = dict(event='stage_interrupted', role='orchestrator', stage='qa', issue=7, pr=12, run_id='run-8',
+            dispatch_id='8-1', input_sha='a'*40, attempt_index=1, runner='claude', verified=False,
+            observed_writes=['post-approval'], observed_criteria=['AC1 PASS', 'AC2 FAIL'])
+assert {k: event.get(k) for k in want} == want and event['duration_s'] >= 0, event
+PY
+assert_eq 0 "$?" "interrupted: one identified, unverified record and no verdict"
+assert_file_absent "$SANDBOX/interrupt-hook" "interrupted: hooks.post_stage is not run"
+assert_eq "[]" "$(bash "$EVENTS_SH" cost --issue 7 --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rows"])')" "interrupted: the marker is no cost row"
+unset STUB_CLAUDE_HOOK
+PIPELINE_RUN_ID=run-8 TALOS_DISPATCH_ID=8-2 stage qa
+assert_eq "1 1" "$(event_count stage_interrupted) $(event_count stage_complete)" "a stage that ends normally records no interruption"
+
 # ═══ 6. custom runner: the TALOS_USAGE_FILE sidecar ═════════════════════════
 WRAP="$SANDBOX/sidecar-runner.sh"
 cat > "$WRAP" <<'EOF'

@@ -33,6 +33,21 @@ WEEK = 7  # the days every "7 days" figure covers: today and the six before it
 # A run entry the snapshot has not touched for this long is an ended run: a live
 # run writes the snapshot at every pass and stage, and no stage takes this long.
 RUN_STALE_AFTER = timedelta(hours=6)
+CI_REASONS = frozenset(("ci", "ci-pending"))
+# The stops that mean a run could not start or a guard could not read the state:
+# {reason: (what happened, what to do)}. Fixed words only: a stop line's detail
+# may name a path or a provider's answer. Any other reason is not judged here.
+RUN_FAILURES = {
+    "state-unavailable": ("Guard stopped: state unavailable", "Check provider access with talos.sh doctor, then run again."),
+    "config-unreadable": ("Failed startup: settings unreadable", "Fix the project's settings file, then run again."),
+    "config-invalid": ("Failed startup: settings invalid", "Fix the project's settings, then run again."),
+    "scratch-unavailable": ("Guard stopped: no scratch space", "Check the temporary folder's space and permissions, then run again."),
+    "scripts-missing": ("Failed startup: Talos scripts missing", "Install Talos again, then run again."),
+    "python-missing": ("Failed startup: python3 missing", "Install python3, then run again."),
+    "control-unavailable": ("Failed startup: run control unavailable", "Check the Talos home folder's permissions, then run again."),
+    "identity-unavailable": ("Guard stopped: identity unavailable", "Check the configured bot identity, then run again."),
+}
+_RUN_STOP = re.compile(r"stop (?:action=wait )?reason=([a-z][a-z0-9-]*)(?: |$)")
 
 
 def read_json(path, default):
@@ -601,6 +616,35 @@ class Judge:
         self.counts["Done"] += len(self.orphans)
         waiting = set(self.by_state["Not started"])
         self.waiting = list(dict.fromkeys(n for n in self.queued if n in waiting))
+        self.ci_waits = {n for n in self.by_state["In progress"] if self._waits_for_ci(n)}
+
+    def _waits_for_ci(self, n):
+        """Whether the newest record of an issue nobody works on says its PR waits
+        for CI: its own event after the state read, else the state read. An old
+        record says nothing about CI now."""
+        if n in self.live_issues or n in self.running:
+            return False
+        waits, at = self.pr_stage.get(n) == "ci", self.col_ts
+        for e in reversed(self.by_issue.get(n, ())):
+            kind, ci = e.get("event"), e.get("reason") in CI_REASONS
+            if kind == "stage_start" or (kind and kind != "orchestrator" and kind == e.get("role")) or (kind == "run_end" and ci):
+                ts = parse_ts(e.get("ts"))
+                if ts and (not at or ts > at):
+                    waits, at = ci, ts
+                break
+        return bool(waits and at and self.now - at <= RUN_STALE_AFTER)
+
+    def run_failure(self):
+        """The RUN_FAILURES reason the last run ended with, "" for none: not while a
+        run is going, nor once the state was read again after that run ended."""
+        end = self.run.get("end")
+        found = _RUN_STOP.match(end) if isinstance(end, str) and not self.run.get("active") else None
+        if not found or found.group(1) not in RUN_FAILURES or self.run_is_going():
+            return ""
+        began = parse_ts(self.run.get("started"))
+        if began and self.run_end and self.col_ts and began <= self.run_end < self.col_ts:
+            return ""
+        return found.group(1)
 
     def state(self, n):
         if n in self.merged:

@@ -20,6 +20,8 @@
 #          [--pool api|plan] [--batch-size N] [--attempt-index N]
 #        pipeline-hooks.sh stage_start <role> <issue> [--pr N]
 #        pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>
+#        pipeline-hooks.sh stage_interrupted <role> <issue> --attempt-index N [--pr N]
+#          [--runner R] [--duration-s N] [--writes F] [--qa-results F]
 #        pipeline-hooks.sh run_end <stop line> [--issue N]
 #        pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body
 #        pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]
@@ -97,6 +99,17 @@
 # invocation. started is an attempt; failed can mean a partial write. Only
 # applied confirms completion. Without a complete dispatch and result identity
 # there is no attributable receipt. Same append-only contract as stage_start.
+#
+# stage_interrupted (#2867) appends one `stage_interrupted` event for a runner
+# launch whose dispatch was killed before stage_complete: role `orchestrator`,
+# the role in `stage`, the dispatch identity of stage_start, `attempt_index`,
+# `runner`, `duration_s` and never a verdict. `observed_writes` (the known verb
+# names in the stage's write journal, --writes) and `observed_criteria` (its
+# `AC<n> PASS|FAIL|prose` words, --qa-results, at most 50) are null when the file
+# could not be read. The stage could write both files, so `verified` is always
+# false: a reader may show them, never approve, skip or resume on them. Without a
+# run, dispatch and attempt identity nothing is appended. Same only-appends
+# contract as stage_start: no hooks.post_stage command delays a stopping run.
 #
 # stage_start (#550) appends one `stage_start` event to the events log when a
 # stage is dispatched (talos.sh prompt calls it), so the status line
@@ -460,6 +473,7 @@ _hooks_usage() {
   echo "Usage: pipeline-hooks.sh pre_dispatch <role> <issue> [<pr>] [<worktree_path>] [files_hint...]" >&2
   echo "       pipeline-hooks.sh stage_start <role> <issue> [--pr N]" >&2
   echo "       pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>" >&2
+  echo "       pipeline-hooks.sh stage_interrupted <role> <issue> --attempt-index N [--pr N] [--runner R] [--duration-s N] [--writes F] [--qa-results F]" >&2
   echo "       pipeline-hooks.sh run_end <stop line> [--issue N]" >&2
   echo "       pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body" >&2
   echo "       pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]" >&2
@@ -797,6 +811,34 @@ stage_effect() {
   _hooks_stage_marker stage_effect "$1" "$2" "$3" "$5"
 }
 
+# stage_interrupted ROLE ISSUE --attempt-index N [...]: see the header.
+stage_interrupted() {
+  local role="${1:-}" issue="${2:-}" pr=""
+  local -x TALOS_ST_INDEX="" TALOS_ST_RUNNER="" TALOS_ST_DURATION="" TALOS_ST_WRITES="" TALOS_ST_QA=""
+  case "$role" in ''|*[!a-z-]*) _hooks_usage; exit 2 ;; esac
+  [[ "$issue" =~ ^[1-9][0-9]*$ ]] || { _hooks_usage; exit 2; }
+  shift 2
+  while [ $# -gt 0 ]; do
+    _hooks_need_value "$1" $#
+    case "$1" in
+      --pr) [[ "$2" =~ ^[1-9][0-9]*$ ]] || { _hooks_usage; exit 2; }; pr="$2" ;;
+      --attempt-index) TALOS_ST_INDEX="$2" ;;
+      --runner) case "$2" in ''|*[!a-z]*) _hooks_usage; exit 2 ;; esac; TALOS_ST_RUNNER="$2" ;;
+      --duration-s) TALOS_ST_DURATION="$(_validate_nonneg_int duration-s "$2")" ;;
+      --writes) TALOS_ST_WRITES="$2" ;;
+      --qa-results) TALOS_ST_QA="$2" ;;
+      *) _hooks_usage; exit 2 ;;
+    esac
+    shift 2
+  done
+  _hooks_dispatch_context
+  if [ -z "$TALOS_HOOK_RUN" ] || [ -z "$TALOS_HOOK_DISPATCH" ] || ! [[ "$TALOS_ST_INDEX" =~ ^[1-9][0-9]{0,14}$ ]]; then
+    echo "pipeline-hooks: interrupted attempt has no complete identity -- skipping" >&2
+    return 0
+  fi
+  _hooks_stage_marker stage_interrupted "$role" "$issue" "$pr"
+}
+
 _hooks_stage_marker() {
   local json
   json="$(TALOS_ST_EVENT="$1" TALOS_ST_STAGE="$2" TALOS_ST_ISSUE="$3" TALOS_ST_PR="$4" TALOS_ST_STATE="${5:-}" python3 -I -c '
@@ -816,6 +858,32 @@ if e["TALOS_HOOK_INPUTS"]:
                       e["TALOS_HOOK_INPUTS"].split(":")))
 if record["event"] == "stage_effect":
     record.update(effect=e["TALOS_HOOK_EFFECT"], state=e["TALOS_ST_STATE"], result_digest=e["TALOS_HOOK_RESULT"])
+if record["event"] == "stage_interrupted":
+    import re, stat
+    # The stage could write these files: open no link or device, read a bounded
+    # prefix, and keep only words from a fixed vocabulary, never its text.
+    def observed(path):
+        if not path:
+            return None
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
+                return os.read(fd, 65536).decode("utf-8", "replace").splitlines()
+            finally:
+                os.close(fd)
+        except OSError:
+            return None
+    VERBS = {"comment-issue", "comment-pr", "edit-pr-body", "create-pr", "create-issue", "post-approval",
+             "post-verdict", "approve-pr", "merge-pr", "close-issue", "record-attempt"}
+    writes, results = observed(e["TALOS_ST_WRITES"]), observed(e["TALOS_ST_QA"])
+    found = [re.match(r"AC[0-9]{1,4} (?:PASS|FAIL|prose)(?= |$)", line) for line in results or ()]
+    record.update(
+        attempt_index=int(e["TALOS_ST_INDEX"]), runner=e["TALOS_ST_RUNNER"] or None,
+        duration_s=int(e["TALOS_ST_DURATION"]) if e["TALOS_ST_DURATION"] else None, verified=False,
+        observed_writes=None if writes is None else sorted(VERBS.intersection(writes)),
+        observed_criteria=None if results is None else [m.group(0) for m in found if m][:50])
 print(json.dumps(record))
 ')" || return 0
   _events_append "$json"
@@ -1165,6 +1233,10 @@ case "$VERB" in
   stage_effect)
     shift
     stage_effect "$@"
+    ;;
+  stage_interrupted)
+    shift
+    stage_interrupted "$@"
     ;;
   run_end)
     shift

@@ -72,6 +72,26 @@ def identity(stage):
     return stage
 
 
+def validator_prompt():
+    # The shipped PM rules minus the reads the validator already made; a
+    # custom PM profile's own reading rule is never dropped.
+    def rules():
+        return prompt('validator').split('Role pilot:')[1]
+
+    text = rules()
+    if '--since-stage' in text or 'read-comments' in text or 'post anyway' in text:
+        raise ValueError('the validator is told to repeat its reads or post a refused draft')
+    for kept in ('**Acceptance criteria**', '**Same defect elsewhere**', 'no Comment header', 'spec-usable <N>'):
+        if kept not in text:
+            raise ValueError('missing authoring rule: ' + kept)
+    custom = Path('.agents/talos/agents/pm.md')
+    custom.parent.mkdir(parents=True)
+    custom.write_text(profile('pm').read_text().replace('Read the code. ', 'Read docs/policy.md. '))
+    if 'Read docs/policy.md. ' not in rules():
+        raise ValueError('a custom PM reading rule was dropped')
+    shutil.rmtree('.agents')
+
+
 def issue(label, *extra):
     os.environ['STUB_ISSUE_LABELS_JSON'] = json.dumps([{'name': l} for l in (label, *extra)])
     line = run(sys.executable, '-IB', SCRIPTS / 'pipeline-next.py', 'issue-side', 'state.json',
@@ -237,6 +257,7 @@ def compare(show_profiles):
                 print(json.dumps({r: profile(r).read_text() + '\n' + prompt(r)
                                   for r in ('validator', 'developer', 'reviewer')}, indent=2))
                 return
+            validator_prompt()
             for stage, number in [('qa', 42), ('developer', 43)]:
                 if 'Role pilot:' in prompt(stage, number):
                     raise ValueError('pilot escaped nomination or changed QA')
@@ -247,6 +268,15 @@ def compare(show_profiles):
             os.environ['STUB_ISSUE_TITLE'] = 'Correct empty cart display'
             os.environ['STUB_ISSUE_BODY'] = BODY + '\n**Tests:** `tests/test-cart.sh`'
             print('usable triage', issue('pipeline:ready'))
+            for name, body in [
+                    ('open', BODY + '\n**Tests:** new or existing file'),
+                    ('refused', BODY + '\n**Tests:** `npm test`'),
+                    ('multi-file', BODY.replace('Show', '`tests/a.sh` and `tests/b.sh` show')
+                     + '\n**Tests:** `tests/a.sh` `tests/b.sh`'),
+                    ('suite', BODY.replace('Show zero for an empty cart', 'No tests are skipped')
+                     + '\n**Tests:** `tests/test-cart.sh`')]:
+                os.environ['STUB_ISSUE_BODY'] = body
+                print(name, 'mapping', issue('pipeline:ready'))
             os.environ['STUB_ISSUE_BODY'] = BODY
         following = triage('CONFIRMED', SPEC if ready == 'validator[pilot]' else '')
         print(arm, 'routine', ready, following)
@@ -280,6 +310,10 @@ def compare(show_profiles):
             if not posted and not post_spec(draft):
                 raise ValueError('could not post the refused draft')
             print(name, production_gates())
+    store.write_text('[]')
+    if not post_spec('**Agent:** validator\n\n' + SPEC):
+        raise ValueError('could not post the headed draft')
+    print('headed', issue('pipeline:confirmed'))
     os.environ['STUB_ISSUE_BODY'] = 'Show zero for an empty cart.'
     store.write_text('[]')
     print('no-checklist', triage('CONFIRMED', SPEC))

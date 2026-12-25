@@ -124,6 +124,27 @@ assert all('attempt_index' not in e and 'dispatch_id' not in e for e in events)
 PY
 assert_eq 0 "$?" "legacy rounds, invalid slots and incomplete identities cannot identify a retry"
 
+# An interrupted launch needs a whole identity, and evidence that cannot be read
+# as a plain file is unknown (null), not an observation that nothing was written.
+rm -f "$LOG"
+printf 'post-approval\n' > journal; ln -s journal journal-link; : > journal-empty
+(
+  export PIPELINE_RUN_ID=run-21 TALOS_DISPATCH_ID=21-3
+  bash "$HOOKS" stage_interrupted qa 5 --attempt-index 1 --writes journal-link --qa-results absent
+  bash "$HOOKS" stage_interrupted qa 5 --attempt-index 1 --writes journal-empty
+  bash "$HOOKS" stage_interrupted qa 5 --attempt-index 0 --writes journal
+  TALOS_DISPATCH_ID='' bash "$HOOKS" stage_interrupted qa 5 --attempt-index 1
+  PIPELINE_RUN_ID='' bash "$HOOKS" stage_interrupted qa 5 --attempt-index 1
+) 2>/dev/null
+rm -f journal journal-link journal-empty
+python3 -I - "$LOG" <<'PY'
+import json, sys
+linked, empty = map(json.loads, open(sys.argv[1]))
+assert linked['observed_writes'] is linked['observed_criteria'] is None
+assert empty['observed_writes'] == [] and empty['verified'] is False
+PY
+assert_eq 0 "$?" "an interruption is identified, and unreadable evidence stays unknown"
+
 # Effect attempts are local, body-free receipts, not extra stage runs. Simulate
 # the docs re-stamp failure path: done removes the stale label after its decision.
 rm -f "$LOG"

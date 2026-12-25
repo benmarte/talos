@@ -177,11 +177,13 @@ trap 'exit 143' TERM
 # vcs.repo and PIPELINE_REPO unset, every verb process would derive it again. One
 # resolve-repo (the origin remote, the API only for a remote that does not parse)
 # is exported as PIPELINE_REPO and the verbs this pass starts inherit it. A failed
-# resolve leaves them to derive it themselves, as before.
+# resolve leaves them to derive it themselves, as before. Inside a run
+# (_CFG_MEMORY, pipeline-cfg-cache.sh) it is never exported: the run's binding
+# covers PIPELINE_REPO, so a derived value would read as a changed environment.
 sf_repo="$(cfg vcs.repo)"
 if [ -z "$sf_repo" ]; then
   sf_repo="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" resolve-repo 2>/dev/null </dev/null)" || sf_repo=""
-  [ -z "$sf_repo" ] || export PIPELINE_REPO="$sf_repo"
+  [ -z "$sf_repo" ] || [ -n "${_CFG_MEMORY:-}" ] || export PIPELINE_REPO="$sf_repo"
 fi
 
 # The pass cache (#1038, see "Per-pass read cache" in pipeline-vcs.sh): this

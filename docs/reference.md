@@ -241,7 +241,9 @@ In a trial repo, set
 run. Remove the key and start fresh for the baseline. Keep independent QA,
 review, PM and validator enabled. The validator can post a separate checked
 spec after confirmation if PM skipping is enabled and the issue already passes
-`has-spec` but `spec-usable` reports test criteria without a `Tests:` mapping.
+`has-spec` but the test mapping is missing, refused, open-ended or assigns
+multiple files to one criterion. Keep the original requirements and criterion
+kinds. Post the spec separately, starting with `**PM spec:**`, not a validator header.
 Unknown inputs, batches, epics, design work and configured risk matches leave
 drafting to PM. Normal spec checks still govern PM repair.
 The developer covers relevant docs; the reviewer adds security analysis.
@@ -853,6 +855,10 @@ The one served dashboard (#1237): the same server with the same flags as `settin
 - **The saved address (`<TALOS_HOME>/ui.bind.json`)** keeps the dashboard's URL across restarts (#1287). Once the socket is bound, the server also saves `{"port": <int>, "token": "<hex>"}` — the same 0600, not-a-symlink, parses-to-an-object gate as `ui.json`, written the same way (temp file, rename) — and the next `ui` or `settings` start reuses that port and that token, so a bookmark or a status-line link survives a restart. An explicit `--port N`, and then [`dashboard.port`](#pinning-the-port), wins over the saved port, and any port other than the saved one gets a fresh token; when the saved port is already taken, the server binds a free one, mints a fresh token and saves that pair: the saved token belongs to the port it was published on, so a URL someone else now answers can never grant this server's write access. A busy port costs the URL's continuity; nothing carries a secret onto a port it was not published with. A missing, unreadable, world-readable or symlinked file is no saved address at all: the server picks a fresh port and a fresh token and replaces the file. Unlike `ui.json` it outlives the server — it is the address for the *next* server, not a record of a live one — and it carries the same token the record does, so it is private in exactly the same way.
 
 ### Keeping the dashboard up
+
+A held lane is not necessarily running a stage. Check its activity label:
+the dashboard distinguishes confirmed work, waits for CI, blocked work
+and startup failures. A failed state read does not mean the queue is empty.
 
 After a reboot or a logout the dashboard is gone until `talos.sh ui` runs or a status line draws. `talos.sh ui --install-service` (#1586) is the one process Talos asks the operating system to keep running for you: opt-in, never run by `install.sh` or `/talos:setup`, and owned by the OS's own service manager, not by Talos.
 
@@ -1675,6 +1681,11 @@ talos:usage runner=<r> tokens=<N|null> input=<N|null> output=<N|null> cache_writ
 
 In a driver dispatch, each failed launch before failover becomes a `stage_attempt`, even if its usage is unknown. `attempt_index` starts at 1. A runner skipped before launch consumes no index. `stage_complete` carries the final launch's usage and the duration of the whole dispatch. Replay reports `total_usage` across all launches and flags missing slots. It never assigns old, unindexed retries by proximity.
 
+A runner interrupted before completion can leave `stage_interrupted` with
+the dispatch and attempt IDs, elapsed time and unverified observations.
+It is not a verdict or permission to skip QA. A hard kill can leave only
+the start record. Missing usage is unknown, not free.
+
 - `claude`: `--output-format json` is added after `runner_args`; `modelUsage` is summed over all models, else top-level `usage`.
 - `custom`: a JSON sidecar at `$TALOS_USAGE_FILE`, every key optional: `{"tokens": 1234, "tool_uses": 7, "model": "qwen2.5-coder"}`.
 - `codex`, `gemini`, `antigravity`, `pi`: `null`.
@@ -2130,6 +2141,15 @@ Talos manages no Docker project names, ports or scratch directories. With `max_p
 
 ### Multi-lane repos
 
+`bash scripts/talos.sh run --lane auto --refill 21,9,23` gives one lane an
+ordered list of issues. Use a separate list for each lane. Normal eligibility,
+lease and verification checks apply. A clean lane can move past merged,
+closed or parked work without lifting a block. Revisit parked issues separately.
+A stop request, exhausted budget, failure or unfinished work can end the list
+early; stderr names unstarted issues. `--max-iterations` applies to the whole
+list. Do not combine `--refill` with `--issue`, `--detach` or `--wait-retry`;
+the lane moves on rather than sleeping for `run.on_wait`.
+
 Several lanes (say `main` and an experiment branch) can share one remote. They need no second config file: one repo config serves every lane, and each lane's run sets `PIPELINE_BASE_BRANCH` and `PIPELINE_LABEL_FILTER` (the env layer, above every file) for its `base_branch` and `issues.label_filter`. Under `talos.sh run` the base-config step then reads `origin/<lane>:talos.pipeline.json`, and that copy's own `base_branch` (say `main`) is overridden by the same variable, so it does not stop `config-base-mismatch`. Two operations are repo-wide:
 
 - `list-prs`: each lane's `base_branch` is passed to the GitHub `list-prs`, so a lane sees only PRs aimed at its base.
@@ -2177,6 +2197,20 @@ A verification is one `pipeline-verify.sh` run, one `qa-run` or one `red-check` 
 **Adaptive mode** reads the load average per CPU. It takes one slot away when the 1 and 5 minute figures are above 1.0, at most once per 2 minutes, and gives one back when the 5 and 15 minute figures are below 0.75, at most once per 4 minutes. An unreadable load changes nothing. The load need not be Talos's own: other processes on the host lower the limit too.
 
 ### Throughput trial
+
+For a historical comparison, use `python3 -I scripts/talos_throughput.py compare`
+with the same window arguments as `report` below and add `--baseline-since`,
+`--baseline-until` and optionally `--baseline-as-of` and `--baseline-log`.
+Keep the full history so the report can separate carryovers from new PRs.
+Compare like work at fixed concurrency and include failures. Recorded usage
+with gaps is a lower bound. Stage seconds are not elapsed delivery time.
+
+The trial targets 30% fewer tokens and 25% fewer dispatches and stage seconds
+per completed issue, with at least ten starts per arm and no lower completion
+rate. A `trial_quality` entry needs `ts`, `repo`, `issue`, `pr`, `by` and
+`verdict` (`PASS` or `FAIL`). Supply independently reviewed results only.
+The report cannot authenticate the reviewer or prove workload equivalence;
+it is not an approval gate.
 
 The measure is **issues that completed engineering per wall-clock hour**, not merges or busy lanes. `talos.sh next` writes an `engineering_handoff` event the first time it can prove a PR's head needs nothing more than external CI, CI-dependent QA or the merge. The router only nominates a head: every applicable approval is current (QA too, unless it waits on CI: local QA that runs after the PR is marked ready is pending work) and no run holds the issue. Before `next` records it and prints its action, it proves the head, the same way at every stage: the provider says the PR merges cleanly (`pr-mergeable`; only GitHub retries an unknown answer); the checks were read and are green, pending or missing, not red (pending or missing counts only when the read says so with a `pr-checks-required: pending or missing:` line, so a read that failed, `vcs.ci: file` evidence that cannot be read or parsed included, is not mistaken for it); the PR has a current spec stamp (a missing stamp is not proof); and the head is still the collected one (`pr-head`). The checks are read with `pr-checks-required --no-requeue`, so measuring never starts a build. They are read with an empty `merge.required_checks` too: GitLab then judges the head pipeline and Azure the blocking policies, as the merge gate does, and GitHub, which has no stand-in, records as if there were nothing to wait for. Unknown is not proof: a red check, a conflict, an unknown mergeability, a moved head or a failed or rate-limited read records nothing, and a later `next` asks again. A head that a failed verdict, a failed re-check or a queue ejection sent back is not recorded again until it moves or the gate that failed passes it; after a developer run with no such verdict (a conflict, red CI, a new spec) only a new head counts. A PR, a ready flag or a finished stage is not evidence. The merge gate runs later, so a block there that sends nothing back to the developer (forbidden files, for one) does not withdraw the handoff. An issue with several PRs counts at the first one's handoff. `events.enabled: false` turns the record off, and the report then has no handoff to count.
 

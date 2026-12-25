@@ -2207,6 +2207,23 @@ EOF
     ${_stage_pr:+--pr "$_stage_pr"} --verdict FAIL --runner "$_AT_RUNNER" --effort "" ${_args[@]+"${_args[@]}"} || true
   _AT_RUNNER="" _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 }
+# _attempt_interrupted (#2867): a signal (`run --stop --now` sends TERM to the whole
+# process group) ends this script before stage_complete, and the exit hooks then
+# remove what the launch left. Record the launch first: its identity and what was
+# seen of it, never a verdict. It runs ahead of every cleanup hook. _AT_LIVE is
+# set from a launch until this script reports the stage's end itself.
+_AT_LIVE="" _AT_WRITES=""
+_attempt_interrupted() {
+  [ -n "$_AT_LIVE" ] && [ -n "$_AT_RUNNER" ] && [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
+  _AT_LIVE=""
+  [ -n "${PIPELINE_RUN_ID:-}" ] && [ -n "${TALOS_DISPATCH_ID:-}" ] && [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
+  local _qa=""
+  [ "$ROLE" != qa ] || _qa="${TALOS_QA_RESULTS:-}"
+  bash "$SCRIPT_DIR/pipeline-hooks.sh" stage_interrupted "$ROLE" "$TALOS_ISSUE_NUMBER" ${_stage_pr:+--pr "$_stage_pr"} \
+    --attempt-index "$_AT_INDEX" --runner "$_AT_RUNNER" --duration-s "$((SECONDS - _STAGE_T0))" \
+    ${_AT_WRITES:+--writes "$_AT_WRITES"} ${_qa:+--qa-results "$_qa"} </dev/null >/dev/null 2>&1 || :
+}
+_TALOS_EXIT_HOOKS=(_attempt_interrupted ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
 # _usage_marker <runner>: one stderr line per attempt, so a caller that writes
 # its own event (talos run, #422) can see what was recorded. The four #604
 # figures follow tokens=, each null when the attempt did not report it.
@@ -2628,6 +2645,7 @@ _AT_INDEX=$((_AT_INDEX + 1))
 _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="$RUNNER"
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 _AT_CFG_MODEL="$(_config_model "$RUNNER")"
+_AT_WRITES="${TALOS_WRITE_LOG:-}" _AT_LIVE=1
 # #1216: an attempt on the id agents.model_from resolved also gets it as the
 # model alias variables, so a gateway's --settings aliases need not hard-code
 # it. Scoped to this attempt by `local`; a failover entry with its own model
@@ -2733,6 +2751,7 @@ case "$RUNNER" in
     [ -n "$_E_PROFILE" ] || RUNNER_CMD="$(_resolve_runner_cmd "$ROLE")"
     if [ -z "$RUNNER_CMD" ]; then
       echo "pipeline-agent: agents.runner=custom requires agents.runner_cmd (role=$ROLE)" >&2
+      _AT_LIVE=""   # nothing was launched
       exit 1
     fi
     # #420: the usage sidecar (see the header). A fresh directory per attempt;
@@ -3243,6 +3262,7 @@ fi
 # the guard outside both buffers so the driver can retain and name the edit.
 if [ -n "$_GUARD_MUTATED" ]; then
   printf 'pipeline-agent: reason=config-mutated role=%s file=%s\n' "$ROLE" "$_GUARD_MUTATED" >&2
+  _AT_LIVE=""   # stopped by the guard, not interrupted
   exit 78
 fi
 # #754: a stage that changed the pipeline's own config ends here, whatever the
@@ -3309,6 +3329,7 @@ fi
 # "stage_complete" event. Verdict is derived from RC: 0 -> PASS, anything
 # else -> FAIL. Guarded the same way pipeline-hooks.sh itself is above: a
 # partial install/sync may not yet ship it.
+_AT_LIVE=""   # from here stage_complete is the launch's one record
 if [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ]; then
   _POST_STAGE_VERDICT="PASS"
   [ "$RC" -eq 0 ] || _POST_STAGE_VERDICT="FAIL"

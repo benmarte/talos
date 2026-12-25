@@ -239,4 +239,24 @@ assert_contains "$text" 'execution=PASS decision=CHANGES tokens=25 duration_s=9'
 assert_contains "$text" 'attempt=2 retry=FAIL tokens=5' 'retry is not the execution verdict'
 assert_contains "$text" 'attempt=3 final=PASS tokens=13' 'final attempt spend remains visible'
 assert_not_contains "$text" PRIVATE 'retry text omits arbitrary metadata'
+
+# #2867: an interrupted QA launch is visible, and its observed PASS decides nothing.
+cat > "$log" <<'EOF'
+{"event":"stage_start","run_id":"i","dispatch_id":"1","role":"orchestrator","stage":"qa","issue":8,"pr":9}
+{"event":"stage_interrupted","run_id":"i","dispatch_id":"1","role":"orchestrator","stage":"qa","issue":8,"pr":9,"attempt_index":1,"observed_criteria":["AC1 PASS"],"verified":false}
+{"event":"stage_interrupted","run_id":"i","dispatch_id":"2","role":"orchestrator","stage":"qa","issue":8,"pr":9,"attempt_index":1,"verdict":"PASS"}
+{"event":"stage_interrupted","run_id":"i","dispatch_id":"3","role":"qa","stage":"qa","issue":8,"pr":9,"attempt_index":1}
+{"event":"run_end","role":"orchestrator","run_id":"i","reason":"aborted"}
+EOF
+out="$(replay --run-id i --json 2>&1)"
+python3 -I -c '
+import json,sys
+r = json.loads(sys.argv[1])
+row, = r["dispatches"]
+assert row["execution"] is row["decision"] is row["total_usage"]["tokens"] is None
+assert row["attempts"][0]["interrupted"] and {"execution", "decision"} <= set(row["gaps"])
+assert r["roles"]["qa"]["outcomes"] == {"missing":1} and r["coverage"]["invalid_dispatches"] == 2
+' "$out"
+assert_eq 0 "$?" 'an interruption has no verdict; one that claims a verdict or a stage role is refused'
+assert_contains "$(replay --run-id i)" 'attempt=1 interrupted tokens=?' 'text names the interruption'
 finish

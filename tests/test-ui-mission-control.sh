@@ -1110,6 +1110,9 @@ cases = {
     "fleet-passes": lambda: [state for state, _ in m.Deck.verdicts(types.SimpleNamespace(all_events=[
         (types.SimpleNamespace(slug=slug, observer_failed=set(), when={}, stages=["qa"]), one) for slug, one in (
             ("a/b", ev("qa", "PASS")), ("c/d", {"event": "stage_complete", "role": "qa", "issue": 1, "verdict": "PASS"}))]), "qa")],
+    "ci-waits": lambda: ci_waits(),
+    "run-failure": lambda: run_failure(),
+    "lane-states": lambda: lane_states(),
     "mask-slash": lambda: m.mask_url("https://user:pa/ss?w@host:8080/v1"),
     "mask-digits": lambda: m.mask_url("https://user:123/abc@host/v1"),
     "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x \"http://h:80?x=a\",\"b@c\""),
@@ -1119,6 +1122,53 @@ borrowed = {"agents.model": "fast", "agents.effort": "low", "agents.runner": "cl
             "agents.roles.developer.profile": "deep", "agents.roles.qa.profile": "deep", "agents.roles.qa.model": "own",
             "agents.roles.docs.profile": "deep", "agents.profiles.deep.model": "deep-m", "agents.profiles.deep.runner": "custom",
             "agents.profiles.deep.roles.docs.model": "deep-docs"}
+
+
+def ci_waits():
+    """Fresh, stale, moved on, ended ci-pending after the read, and in a lane."""
+    on_ci = dict(prs=[{"issue": 1, "n": 101, "stage": "ci"}])
+    pending = dict(qa_fail, reason="ci-pending")
+    drawn = deck([], listed(2, **on_ci))
+    assert 'data-waiting-ci="1"' in drawn.pipeline_html() and "data-ready" not in drawn.pipeline_html()
+    assert "waiting CI" in drawn.kpis_html() and "no lane held" in drawn.lanes_html()
+    return [sorted(one.projects[0].judge.ci_waits) for one in (
+        drawn, deck([], listed(7, **on_ci)), deck([(1, opened)], listed(2, **on_ci)),
+        deck([(1, pending)], listed(2, prs=[{"issue": 1, "n": 101, "stage": "qa"}])),
+        deck([], listed(2, **on_ci), lanes=[{"issue": 1, "role": "qa"}]))]
+
+
+def run_failure():
+    """A guarded stop names its next step, not its detail; a later read clears it."""
+    end = "stop reason=state-unavailable detail=/private/secret"
+    def ended(line, read):
+        return deck([(2, {"event": "run_end", "role": "orchestrator"})],
+                    dict(listed(read), run={"active": False, "started": at(3), "end": line}))
+    failed = ended(end, 2.5)
+    assert "Guard stopped" in failed.lanes_html() and "talos.sh doctor" in failed.lanes_html()
+    assert "secret" not in failed.dashboard_parts() and 'data-state="failed"' in failed.projects_html()
+    return [one.projects[0].judge.run_failure() for one in (
+        failed, ended(end, 1), ended("stop reason=stop-requested", 2.5), ended("stop reason=unknown-reason", 2.5))]
+
+
+def lane_states():
+    """A live pid is not work: the driver's own stage, or an open start, is."""
+    lane = {"issue": 1, "role": "qa"}
+    def driver(**kw):
+        return dict(dict(id="a" * 32, slug="a/b", worktree="/w/lane-0", pid=os.getpid(), issue=1, owner="me", log="/x",
+                         stage="qa", status="Running", result=""), **kw)
+    def drawn(events, *controls):
+        one = deck(events, lanes=[lane])
+        one.controls = controls
+        return re.findall(r'<p class="mc-note" data-state="([^"]+)"', one.lanes_html())
+    none = deck([])
+    none.controls = [driver(stage="qa"), driver(id="b" * 32, stage="admitted", status="Failed", result="failed:state-unavailable")]
+    page = none.lanes_html()
+    assert "Guard stopped" in page and "talos.sh doctor" not in page, "a newer run took the issue"
+    assert page.count('data-stop="now"') == 1, "only the live run can be stopped"
+    states = [m.run_state(driver(**kw))[0] for kw in (
+        dict(stage="admitted"), dict(stage="wait-blocked"), dict(stage="wait-none"), dict(stage="admitted", status="Failed",
+        result="failed:driver-exited"), dict(status="Stale"), dict(status="Completed", result="ok:merged"))]
+    return drawn([(1, start("qa"))]) + drawn([]) + drawn([], driver()) + drawn([], driver(stage="wait-ci-pending", issue=0)) + states
 
 
 def linked_skill():
@@ -1243,6 +1293,10 @@ assert_eq "True" "$(derived odd-snapshot)" "AC3 a blocked PR whose issue is no n
 assert_eq "Fix attempts 2 / 3 #1: at QA / in all" "$(derived attempts)" "AC5 the facts strip shows attempts as count / total"
 assert_eq "Fix rounds · 7d — per merged PR" "$(derived no-merge)" "AC5 with nothing merged the rounds per PR are unknown, not 0.0"
 assert_contains "$(derived no-lane-run)" "a run is going without a lane" "AC3 a run with no lane record is not idle"
+assert_eq "[[1], [], [], [1], []]" "$(derived ci-waits)" "status: only a fresh, newest CI wait with no lane is waiting for CI"
+assert_eq "['state-unavailable', '', '', '']" "$(derived run-failure)" "status: a guarded stop shows until the state is read again"
+assert_eq "['working', 'held', 'working', 'waiting-ci', 'starting', 'blocked', 'idle', 'failed', 'interrupted', 'ended']" \
+  "$(derived lane-states)" "status: a lane is working only when its stage is confirmed"
 assert_eq "[0.5]" "$(derived huge-score)" "AC9 a score outside 0 to 1 is left out"
 assert_eq "[]" "$(derived quality-reports)" "AC9 ignore foreign, invalid, oversized and linked reports"
 REPEATED="$(derived quality-repeat)"

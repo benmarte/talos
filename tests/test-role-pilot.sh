@@ -8,6 +8,31 @@ for reason in epic design area:auth risk usable; do
   assert_eq "$reason triage validator" "$(printf '%s\n' "$report" | grep "^$reason triage ")" \
     "$reason keeps specification separate even when nominated"
 done
+for fault in open refused multi-file; do
+  assert_contains "$report" "$fault mapping validator[pilot]" "a $fault Tests: mapping is drafted before it costs a PM repair"
+done
+assert_eq 'suite mapping validator' "$(printf '%s\n' "$report" | grep '^suite mapping ')" 'a criterion fault is not a mapping fault'
+assert_contains "$report" 'headed pm' 'a spec under the validator header is not a spec'
+# The prompt section itself, over the re-review states the driver can prove.
+pilot_text() (
+  _issue=42 _role="$1" _shape="$2" _embed="$3" _RR="$4"
+  . "$TALOS_ROOT/scripts/talos.sh" help >/dev/null
+  cfg() { echo 42; }
+  _talos_prompt_pilot
+)
+while read -r role shape embed rr narrowed; do
+  text="$(pilot_text "$role" "$shape" "$embed" "$rr")"
+  assert_contains "$text" 'Role pilot:' "$role $shape $rr keeps its full pilot duty"
+  assert_eq "$narrowed" "$(printf '%s\n' "$text" | grep -Ec '^(Re-review|Fix round):')" "$role $shape embed=$embed $rr: narrowed only for proven repeat work"
+done <<'CELLS'
+reviewer first 1 delta 1
+reviewer first 0 delta 0
+reviewer first 1 too-large 0
+reviewer first 1 full:evidence-changed 0
+developer first 0 - 0
+developer fix-round 0 - 1
+CELLS
+assert_contains "$(pilot_text reviewer first 1 delta)" 'validation, injection, authorization' 'a re-review keeps the security trace'
 assert_eq 'restored validator' "$(printf '%s\n' "$report" | grep '^restored ')" 'removing nomination restores normal triage'
 assert_contains "$report" 'pilot routine validator[pilot] developer[pilot]' 'one validator handoff supplies the usable PM spec'
 assert_contains "$report" 'baseline routine-pr reason=no-docs-paths pending=qa,reviewer' 'the baseline retains QA and review'

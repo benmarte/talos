@@ -121,4 +121,24 @@ assert_contains "$OUT" 'stop reason=config-unreadable' 'a dropped profile select
 assert_not_contains "$(cat "$ERR")$OUT" "$shaped" 'a secret-shaped profile identifier is not logged'
 printf '{' > "$user"
 assert_contains "$(bash "$RUN" run --stop 2>/dev/null)" 'stop=' 'an unreadable config cannot veto a stop'
+
+# The real collect under the driver's own pin, vcs.repo and PIPELINE_REPO unset.
+# Its answer is recorded; the canned state still routes the pass.
+rm -f "$user" "$registry"
+reset_stubs; LEASE_RESET
+unset PIPELINE_REPO
+export STUB_ISSUE_LIST='[]' STUB_PR_LABELS_JSON='[]' STUB_PR_HEAD_SHA=1111111111111111111111111111111111111111
+export STUB_PR_LIST='[{"number": 11, "state": "OPEN", "title": "a", "headRefName": "fix/issue-1-a", "baseRefName": "main", "isCrossRepository": false, "labels": []}]'
+cat > "$GS/pipeline-status-file.sh" <<'COLLECT'
+#!/usr/bin/env bash
+real="$(dirname "$POLICY_AGENT")/pipeline-status-file.sh"
+bash "$real" collect > "$STUB_DIR/real.json" 2> "$STUB_DIR/real.err"
+printf 'pin=%s rc=%s\n' "${TALOS_RUN_SEAL:+set}" "$?" >> "$STUB_DIR/real.rc"
+cat "$STUB_DIR/collect.json"
+COLLECT
+printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
+rn --issue 9 --max-iterations 1
+assert_eq 'pin=set rc=0' "$(sort -u "$STUB_DIR/real.rc" 2>/dev/null)" 'a derived repo does not break the binding of the run that collects'
+assert_contains "$(cat "$STUB_DIR/real.json" 2>/dev/null)" '"n": 11' 'the pinned collect read the PR'
+assert_contains "$(journal)" 'agent validator' 'the run dispatches after its collect'
 finish

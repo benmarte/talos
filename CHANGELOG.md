@@ -3,6 +3,13 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(measurement): compare trial windows, distinguish carryovers and show repeated work, interrupted launches and missing usage.
+- feat(run): `run --lane auto --refill 21,9,23` moves a clean lane through an explicit list without retrying parked work.
+- fix(run): deriving the repository from the Git remote no longer invalidates a guarded run.
+- fix(events): show interrupted launches separately from completed stages and approvals in replay.
+- feat(dashboard): distinguish waiting CI, blocked work and startup failures from confirmed active stages.
+- perf(review): group repeated findings by open revision and include bounded re-review evidence in re-stamp prompts.
+- feat(pilot): handle refused test mappings in combined triage and avoid redundant reads on eligible reviews.
 - fix(design): check batch member proposals before development and require a separate approver for designs in issue descriptions.
 - fix(install): explain how to check which plugin files Claude Code loads, even when the installed version hasn't changed.
 - fix(measurement): report token costs for all attempts, including unfinished and rejected work, separately from completed issues.
