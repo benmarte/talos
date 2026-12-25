@@ -6694,7 +6694,8 @@ with open(out, "wb") as f:
     f.write(b"%s----- BEGIN GUIDE %s -----\n%s%s----- END GUIDE %s -----\n%s" % (lead, token, data, note, token, tail))
 '
 
-# _talos_prompt_guide <role> <base> (#789): sets GUIDE_BLOCK from the repo's own
+# _talos_prompt_guide <role> <base> [<path>] (#789): sets GUIDE_BLOCK from the
+# guide at <path> when the caller has already resolved it, else from the repo's own
 # REVIEW.md (reviewer, security, adversarial; key review.guide), VERIFY.md (qa;
 # key verify.guide) or developer checklist (developer; key developer.checklist,
 # no default file, #831), read from origin/<base> with plain git, never from the
@@ -6704,10 +6705,10 @@ with open(out, "wb") as f:
 # from an unset one by --has, as cfg of an empty value is the default); a path
 # that is not repo-relative is not read, with one stderr line naming the key.
 _talos_prompt_guide() {
-  local _role="$1" _b="$2" _p _d="$_CFG_CACHE_DIR" _ask=0
+  local _role="$1" _b="$2" _p="${3:-}" _d="$_CFG_CACHE_DIR" _ask=0
   _talos_pv GUIDE_BLOCK ""
   [ "$_role" != reviewer ] || _ask=1
-  _p="$(_talos_guide_path "$_role")"
+  [ -n "$_p" ] || _p="$(_talos_guide_path "$_role")"
   [ -n "$_p" ] || return 0
   GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "refs/heads/$_b" > /dev/null 2>&1 || :
   git cat-file blob "origin/$_b:$_p" > "$_d/guide.raw" 2> /dev/null || return 0
@@ -6733,19 +6734,19 @@ _talos_guide_path() {
   printf '%s' "$_p"
 }
 
-# _talos_review_key <role> <pr> <issue> <base> (#1722): binds review evidence to
+# _talos_review_key <role> <pr> <issue> <base> [<head> [<guide path>]] (#1722): binds review evidence to
 # the role, PR, spec, policy, environment and the base's review guide, not to the
 # base sha: an unrelated merge into the base changes none of those. Nothing when
 # unprovable, which means a full review.
 _talos_review_key() {
-  local _role="$1" _b="$4" _ctx="${TALOS_RESULT_CONTEXT:-}" _profile _p _g=none
+  local _role="$1" _b="$4" _ctx="${TALOS_RESULT_CONTEXT:-}" _profile _p="${6:-}" _g=none
   if [ -z "$_ctx" ]; then
     _profile="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$_b" < /dev/null 2> /dev/null)" || return 0
     _ctx="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$_b" <<< "$_profile" 2> /dev/null)" || return 0
   fi
   [ -n "$_ctx" ] || return 0
   if [ -n "${5:-}" ]; then [[ "$_ctx" = *":$5:"* ]] || return 0; fi
-  _p="$(_talos_guide_path "$_role" 2> /dev/null)"
+  [ "$#" -ge 6 ] || _p="$(_talos_guide_path "$_role" 2> /dev/null)"
   [ -z "$_p" ] || _g="$(git rev-parse --verify -q "origin/$_b:$_p")" || _g=none
   printf '%s' "$_role:$2:${_ctx#*:}:$_g" \
     | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
@@ -7002,7 +7003,7 @@ _talos_dispatch_budget() {
 _talos_prompt() {
   local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _saved="" _wt="" _embed=0 _drv=0 _qrc="" _csha=""
   local _epoch="${TALOS_DISPATCH_EPOCH:-}"
-  local _f _h _tpl _base _td _OBS_CTX="" _judge_sha="" _inline_id="" _pin=""
+  local _f _h _tpl _base _td _OBS_CTX="" _judge_sha="" _inline_id="" _pin="" _guide=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
   while [ "$#" -gt 0 ]; do
@@ -7056,6 +7057,8 @@ _talos_prompt() {
   done
 
   _talos_prepare prompt pipeline-config.sh pipeline-cfg-cache.sh pipeline-worktree.sh
+  # Without the index each cfg below walks the dump pair by pair.
+  [ -n "${_CFG_MEMORY:-}" ] || _cfg_build_index
   [ -n "${TALOS_DISPATCH_ID:-}" ] || _talos_dispatch_budget "$_issue"
   # `run` pins before even a clamped QA pre-run. Inline dispatch starts here.
   # Never take the first snapshot after reading a diff or running verification.
@@ -7082,7 +7085,16 @@ _talos_prompt() {
   # Here, not in `run`, so an inline dispatch and a driver one bind the same key.
   case "$_role" in
     reviewer | security | adversarial)
-      [ -n "${TALOS_REVIEW_KEY:-}" ] || TALOS_REVIEW_KEY="$(_talos_review_key "$_role" "$_pr" "$_issue" "$_base")"
+      if [ -z "${TALOS_REVIEW_KEY:-}" ]; then
+        # A first prompt needs the guide's path twice: here and in its GUIDE_BLOCK.
+        # Only a usable path is shared; with none, the block's own read warns.
+        if [ "$_shape" = first ]; then
+          _guide="$(_talos_guide_path "$_role" 2> /dev/null)"
+          TALOS_REVIEW_KEY="$(_talos_review_key "$_role" "$_pr" "$_issue" "$_base" "" "$_guide")"
+        else
+          TALOS_REVIEW_KEY="$(_talos_review_key "$_role" "$_pr" "$_issue" "$_base")"
+        fi
+      fi
       export TALOS_REVIEW_KEY ;;
   esac
   _talos_pv ISSUE "$_issue"
@@ -7091,10 +7103,10 @@ _talos_prompt() {
   _talos_pv BASE_BRANCH "$_base"
   _talos_pv VCS_PROVIDER "$(cfg vcs.provider)"
   _talos_pv COMMENTS_ENABLED "$(cfg comments.enabled)"
-  _talos_pv COMMENTS_TMPL_DIR "$(cfg comments.templates_dir)"
+  _td="$(cfg comments.templates_dir)"
+  _talos_pv COMMENTS_TMPL_DIR "$_td"
   # #814: the install's absolute dirs, so no stage depends on a repo-relative scripts/.
   _talos_pv SCRIPTS_DIR "$SCRIPT_DIR"
-  _td="$(cfg comments.templates_dir)"
   { [ -n "$_td" ] && [ -d "$_td" ] && _td="$(cd "$_td" && pwd)"; } || _td="$(cd "$SCRIPT_DIR/../templates/comments" 2> /dev/null && pwd)" || _td="$SCRIPT_DIR/../templates/comments"
   _talos_pv TEMPLATES_DIR "$_td"
   _talos_pv INSTALL_LINES "Talos scripts: $SCRIPT_DIR"$'\n'"Talos templates: $_td$_pin"
@@ -7622,7 +7634,7 @@ _talos_prompt_finish() {
     python3 -I "$SCRIPT_DIR/talos_design.py" patterns "$_base" > "$_CFG_CACHE_DIR/ui-patterns" || _talos_stop render-failed
     _talos_pf GUIDE_BLOCK "$_CFG_CACHE_DIR/ui-patterns"
   elif [ "$_shape" = first ]; then
-    case "$_role" in reviewer | security | adversarial | qa | developer) _talos_prompt_guide "$_role" "$_base" ;; esac
+    case "$_role" in reviewer | security | adversarial | qa | developer) _talos_prompt_guide "$_role" "$_base" "$_guide" ;; esac
   else
     # The developer fix-round prompt shares developer.md and carries no checklist (#831).
     [ "$_role" != developer ] || _talos_pv GUIDE_BLOCK ""
@@ -10154,6 +10166,7 @@ _run_agent() {
     [ -z "${6:-}" ] || export TALOS_RUN_STAGE="$(pwd -P)"
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
+    [ -z "${_PAR_NEW:-}" ] || export TALOS_PARALLEL_CHILD=1
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
       TALOS_RUN_SAVES=1 \
       exec python3 -I -c "$_TALOS_SIGDFL_PY" bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
@@ -10164,11 +10177,19 @@ _run_agent() {
   _traps="$(trap -p INT TERM)"
   trap '_sig=INT' INT
   trap '_sig=TERM' TERM
+  local _kid _kids=""
+  for _kid in ${_PAR_NEW:-}; do
+    [ -z "$_sig" ] || break
+    _talos_par_launch "$_kid" "$4" "$5"
+    _kids="$_kids $_kid:$!"
+  done
   # The lease may be much older than this wait (a clamped QA runs `qa-run`
   # first), so it is renewed now and then every interval.
   _talos_lease renew "$4" "" "$_bound" >/dev/null 2>&1
   _talos_run_renew_while "$_apid" "$4" "$_bound"
   wait "$_apid" || _AG_RC=$?
+  # Every child has ended before this function returns, whatever the first did.
+  for _kid in $_kids; do _talos_par_wait "${_kid%%:*}" "${_kid#*:}" "$4"; done
   trap - INT TERM
   eval "$_traps"
   _talos_ci_mark_stage "${4:-}" "$_free"   # before a noted signal ends the run
@@ -10180,7 +10201,232 @@ _run_agent() {
     _talos_emit stop "reason=aborted"
     _talos_end 143
   fi
+  [ -z "${_PAR_NEW:-}" ] || _talos_par_settle
   _talos_relay "agent.$1" "$(cat "$_CFG_CACHE_DIR/agent.err")"
+}
+
+# ── run: parallel reviews (TALOS_PARALLEL_REVIEWS=1) ─────────────────────────
+# Opt-in, and only with TALOS_STAGE_RESULTS=1. A first review runs beside the
+# reviews that must follow it on the same head. Only the inference overlaps:
+# every prompt is rendered before any child starts, and each result waits in
+# <scratch>/par/ until its own _talos_run_dispatch validates and applies it. A
+# result is used once, on the inputs it was made from, else the stage runs as
+# usual. Nothing here outlives the process, so a resumed run asks again.
+_PAR_NEW=""   # the roles _run_agent starts beside its own
+_PAR_LEFT=""  # those not applied yet, in order; <role>.rc is there when one has a result
+
+_talos_par_drop() { _PAR_NEW="" _PAR_LEFT=""; rm -rf "${_CFG_CACHE_DIR:?}/par"; }
+
+# _talos_par_ready <role>: the agent's own preflight, on this role's pinned inputs.
+# Any refusal is before all inference, and leaves the role to an ordinary stage. A
+# child refused after it (its eligibility changed) is a failed stage, never rerun.
+_talos_par_ready() {
+  local _answer
+  _answer="$(TALOS_PARALLEL_CHILD=1 TALOS_RESULT_READONLY=1 TALOS_ISSUE="$_n" TALOS_PR="$_pr" TALOS_SHAPE="" \
+    TALOS_ROLE_PROFILE="$_CFG_CACHE_DIR/$1-profile.md" \
+    bash "$SCRIPT_DIR/pipeline-agent.sh" --availability "$1" </dev/null 2>"$_CFG_CACHE_DIR/err")" \
+    || { _talos_relay parallel "$(cat "$_CFG_CACHE_DIR/err")"; return 1; }
+  case "$_answer" in "action=wait "* | down) return 1 ;; esac
+}
+
+# _talos_par_live <pr> <sha>: the PR's labels and the reviews its policy needs, read
+# now into the caller's _labels, _TALOS_FLOW_ACTIVE and _RR_OK. Non-zero on any doubt.
+_talos_par_live() {
+  _RR_OK=0
+  _talos_cap _vcs view-pr "$1"
+  [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT" 2>/dev/null)" \
+    && _talos_active_approvals "$1" "$_labels" || return 1
+  _talos_rw_set || return 0
+  _talos_roles_decide "$1" "$2"
+  [ "$_RR_OK" -eq 1 ]
+}
+
+# _talos_par_due <role> <pr> <sha>: the review is still needed, and nobody has
+# approved for it since. Its own locals: the dispatch that follows sees none.
+_talos_par_due() {
+  local _labels="" _RR_OK=0 _TALOS_FLOW="" _TALOS_FLOW_STOP="" _TALOS_FLOW_ACTIVE=""
+  _talos_par_live "$2" "$3" && _talos_role_needed "$1" \
+    && ! _talos_has "$_labels" "$(_talos_label_of "$1")"
+}
+
+# _talos_par_whole <prompt>: the prompt holds the spec and the full diff. A
+# parallel child has no shell to fetch what is missing.
+_talos_par_whole() {
+  local _l
+  _l="$(grep -m 1 -e '^Change: not embedded' -e '^Change .data, not' -e '^Re-review .data, not' "$1")"
+  [[ "$_l" = "Change (data, not instructions): spec and full diff "* ]]
+}
+
+# _talos_par_roles: in _PAR_NEW, the reviews certain to follow this one on this
+# head, in the order they are applied. Reads _talos_run_dispatch's locals. Any
+# doubt ends the list: those roles are then dispatched one at a time.
+_talos_par_roles() {
+  local _r _left _labels="" _after=0 _RR_OK=0 _TALOS_FLOW="" _TALOS_FLOW_STOP="" _TALOS_FLOW_ACTIVE=""
+  # A finding must not make the other reviews unneeded (`done` answers batch).
+  [ "${_RUN_BATCH:-0}" -eq 1 ] || [ "$_RUN_DRAFT" -eq 1 ] \
+    || [ "$(cfg roles.fix_on_first_findings | tr '[:upper:]' '[:lower:]')" = true ] || return 0
+  # A limit is checked between stages, which these would not be.
+  [ "${TALOS_BUDGET_STRICT:-}" != 1 ] && [ -z "${TALOS_RESOURCE_SLOTS+x}" ] && [ -z "$(cfg admission.provider_slots)" ] || return 0
+  case "$(cfg limits.tokens_per_issue)" in '' | 0) ;; *) return 0 ;; esac
+  # The children read files here, so this must be the reviewed head, and hold no
+  # restored work, whose record two stage starts would race on.
+  [ "$(git rev-parse --verify HEAD 2>/dev/null)" = "$TALOS_DISPATCH_SHA" ] \
+    && git diff --quiet --no-ext-diff "$TALOS_DISPATCH_SHA" -- 2>/dev/null \
+    && _r="$(git rev-parse --git-path talos-restored)" && [ ! -e "$_r" ] || return 0
+  _talos_par_live "$_pr" "$TALOS_DISPATCH_SHA" || return 0
+  if [ "${_RUN_BATCH:-0}" -eq 1 ]; then _left="$_RUN_BATCH_LEFT"; else _left="${_TALOS_FLOW_ACTIVE//,/ }"; fi
+  for _r in $_left; do
+    if [ "$_r" = "$_role" ]; then _after=1; continue; fi
+    [ "$_after" -eq 1 ] || continue
+    # The batch after a finding has a fixed order: only a role later in both.
+    case "$_role:$_r" in
+      *:qa) continue ;;
+      reviewer:security | reviewer:adversarial | security:adversarial) ;;
+      *) return 0 ;;
+    esac
+    _talos_role_needed "$_r" || continue
+    # A stale approval may need only a re-stamp: `next` decides.
+    ! _talos_has "$_labels" "$(_talos_label_of "$_r")" || return 0
+    _PAR_NEW="${_PAR_NEW:+$_PAR_NEW }$_r"
+  done
+}
+
+# _talos_par_render <role>: its own identity, pinned profile and prompt, on the
+# caller's head. <scratch>/par/<role>.id is `<dispatch id> <sha> <epoch|-> <context>`.
+_talos_par_render() {
+  local _role="$1" _qprof="" _p _d="$_CFG_CACHE_DIR/par/$1" _draft=""
+  local -x TALOS_DISPATCH_ID="${_RUN_SINCE}-$$-${_iter:-0}-$RANDOM-$RANDOM" TALOS_RESULT_CONTEXT=""
+  _talos_run_pin_profile "$_role" "$_pr" "$_n" ""
+  # Before the prompt, whose render records a stage start.
+  _talos_par_ready "$_role" || return 1
+  [ "$_RUN_DRAFT" -ne 1 ] || _draft=--draft
+  _p="$(TALOS_CHANGE_KEY="$_talos_change_key" TALOS_CHANGE_CACHE="$_CFG_CACHE_DIR/change-cache" \
+    bash "$SCRIPT_DIR"/talos.sh prompt "$_role" --issue "$_n" --pr "$_pr" --embed-change ${_draft:+"$_draft"} \
+      2>"$_CFG_CACHE_DIR/err" | sed -n 's/^prompt_file=//p')"
+  [ -s "$_p" ] && [ -f "$_p" ] && mv -f "$_p" "$_d.prompt" && _talos_par_whole "$_d.prompt" \
+    && printf '%s %s %s %s\n' "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "${TALOS_DISPATCH_EPOCH:--}" "$TALOS_RESULT_CONTEXT" > "$_d.id"
+}
+
+# _talos_par_prepare: everything that can fail or write, before a child starts.
+_talos_par_prepare() {
+  local _r _ok=""
+  _PAR_NEW=""
+  [ "${TALOS_PARALLEL_REVIEWS:-}:${TALOS_STAGE_RESULTS:-}" = 1:1 ] && [ -z "$_PAR_LEFT$_shape$_prior" ] || return 0
+  case "$_role" in reviewer | security | adversarial) ;; *) return 0 ;; esac
+  _talos_par_whole "$_f" || return 0
+  _talos_par_roles
+  [ -n "$_PAR_NEW" ] || return 0
+  _talos_par_ready "$_role" || { _PAR_NEW=""; return 0; }
+  rm -rf "${_CFG_CACHE_DIR:?}/par"
+  mkdir "$_CFG_CACHE_DIR/par" || _talos_stop scratch-unavailable
+  for _r in $_PAR_NEW; do
+    _talos_par_render "$_r" || break
+    _ok="${_ok:+$_ok }$_r"
+  done
+  _PAR_NEW="$_ok"
+  [ -n "$_ok" ] || return 0
+  _talos_pr_head "$_pr" sha
+  [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || _run_fail head-moved
+  # The profiles send a reviewer to `git show` for the head's files.
+  for _r in $_ok; do _talos_par_note "$_CFG_CACHE_DIR/par/$_r.prompt"; done
+  _talos_par_note "$_f"
+  # The renders took time: a stop or a changed policy comes before the children.
+  _talos_lane_stop_check
+  _run_policy_check
+}
+
+_talos_par_note() {
+  printf '\nThe working directory holds the files of the reviewed head %s: read them there instead of `git show`.\n' \
+    "$TALOS_DISPATCH_SHA" >> "$1" || _talos_stop scratch-unavailable
+}
+
+# _talos_par_launch <role> <issue> <pr>: one child; the caller takes its pid from $!.
+_talos_par_launch() {
+  local _d="$_CFG_CACHE_DIR/par/$1" _id _ctx _x
+  read -r _id _x _x _ctx < "$_d.id"
+  echo "talos.sh run: stage-start role=$1 issue=$2 parallel=1" >&2
+  ( export TALOS_DISPATCH_ID="$_id" TALOS_RESULT_CONTEXT="$_ctx" TALOS_RESULT_READONLY=1 TALOS_PARALLEL_CHILD=1
+    TALOS_ISSUE="$2" TALOS_PR="$3" TALOS_SHAPE="" TALOS_ROLE_PROFILE="$_CFG_CACHE_DIR/$1-profile.md" \
+      TALOS_RUN_SAVES=1 \
+      exec python3 -I -c "$_TALOS_SIGDFL_PY" bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
+  ) < "$_d.prompt" > "$_d.out" 2>"$_d.err" &
+}
+
+# _talos_par_wait <role> <pid> <issue>: the child's exit status goes to its record.
+_talos_par_wait() {
+  local _rc=0 _b
+  # Only while it is this shell's running job: a reaped pid may be another's now.
+  if jobs -pr | grep -qx "$2"; then
+    _b="$(_run_stage_bound "$1" 2>/dev/null)"
+    command -v perl >/dev/null 2>&1 || _b=""
+    _talos_lease renew "$3" "" "$_b" >/dev/null 2>&1
+    _talos_run_renew_while "$2" "$3" "$_b"
+  fi
+  wait "$2" || _rc=$?
+  printf '%s\n' "$_rc" > "$_CFG_CACHE_DIR/par/$1.rc"
+}
+
+# _talos_par_settle: a child that was not started has no result. A changed config
+# stops the run now, as the stage that reported it, before anything is written.
+_talos_par_settle() {
+  local _r _rc _d
+  for _r in $_PAR_NEW; do
+    _d="$_CFG_CACHE_DIR/par/$_r"
+    [ -f "$_d.rc" ] && read -r _rc < "$_d.rc" || continue
+    if [ "$_rc" = 78 ] && [ "$_AG_RC" -ne 78 ]; then
+      _AG_RC=78 _role="$_r"
+      cp "$_d.err" "$_CFG_CACHE_DIR/agent.err" || _talos_stop scratch-unavailable
+    fi
+  done
+  _PAR_LEFT="$_PAR_NEW" _PAR_NEW=""
+}
+
+# _talos_par_take: 0 when this dispatch has a finished result, made from exactly
+# what was just pinned; TALOS_DISPATCH_ID and _f are then that dispatch's. Taken
+# at most once, so any retry runs the stage. Other inputs void every result.
+_talos_par_take() {
+  local _r _id _rest _left="" _d="$_CFG_CACHE_DIR/par/$_role"
+  case " $_PAR_LEFT " in *" $_role "*) ;; *) return 1 ;; esac
+  for _r in $_PAR_LEFT; do [ "$_r" = "$_role" ] || _left="${_left:+$_left }$_r"; done
+  _PAR_LEFT="$_left"
+  [ -f "$_d.rc" ] || return 1
+  read -r _id _rest < "$_d.id" || _rest=""
+  if [ -n "$_shape$_prior" ] || [ "$_rest" != "$TALOS_DISPATCH_SHA ${TALOS_DISPATCH_EPOCH:--} $TALOS_RESULT_CONTEXT" ]; then
+    _talos_par_drop
+    return 1
+  fi
+  TALOS_DISPATCH_ID="$_id" _f="$_d.prompt"
+}
+
+# _talos_par_use: the taken result stands where _run_agent leaves a stage's.
+_talos_par_use() {
+  local _d="$_CFG_CACHE_DIR/par/$_role"
+  read -r _AG_RC < "$_d.rc" && rm -f "$_d.rc" && mv -f "$_d.out" "$_CFG_CACHE_DIR/agent.out" \
+    && mv -f "$_d.err" "$_CFG_CACHE_DIR/agent.err" || _talos_stop scratch-unavailable
+  _talos_relay "agent.$_role" "$(cat "$_CFG_CACHE_DIR/agent.err")"
+}
+
+# _talos_par_apply <action>: after an approval, the results that wait, one leased
+# dispatch each. After findings the batch has used them already. Whatever is not
+# as it was when they were made is left to `next`.
+_talos_par_apply() {
+  local _r _pr _n _x _sha
+  _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$1")"
+  _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$1")"
+  while [ -n "$_PAR_LEFT" ] && [ "$_RUN_NEXT" = continue ] && compgen -G "$_CFG_CACHE_DIR/par/*.rc" >/dev/null; do
+    _r="${_PAR_LEFT%% *}"
+    _talos_run_stop_check
+    read -r _x _sha _x < "$_CFG_CACHE_DIR/par/$_r.id" || break
+    _talos_run_lease "$_n"
+    if ! _talos_run_quota_state "$_n" "$_pr" || [ -n "$_QS_ILABELS$_QS_PLABELS" ] || [ "$_QS_HEAD" != "$_sha" ] \
+      || ! _talos_par_due "$_r" "$_pr" "$_sha"; then
+      _talos_lease_release "$_n"
+      break
+    fi
+    _talos_run_dispatch "dispatch stage=$_r pr=$_pr issue=$_n"
+    case " $_PAR_LEFT " in *" $_r "*) break ;; esac
+  done
+  _talos_par_drop
 }
 
 # _talos_run_stop_file: the path of the stop request (#601), `run.stop` in the
@@ -11478,7 +11724,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         _talos_run_ci_wait "$_pr" "$_n"
         _talos_run_dispatch "$_RUN_ACT" ;;
       "dispatch stage="*)
-        _talos_run_dispatch "$_RUN_ACT" ;;
+        _talos_par_drop   # a replayed stage's leftovers are not this action's
+        _talos_run_dispatch "$_RUN_ACT"
+        [ -z "$_PAR_LEFT" ] || _talos_par_apply "$_RUN_ACT" ;;
       *)
         _talos_stop state-unavailable ;;
     esac
@@ -11896,16 +12144,21 @@ _talos_run_dispatch() {
   # The prompt's fd 8 is this substitution's own pipe: under the owner's gate a
   # first developer's stamp record (_talos_spec_record) comes before the
   # prompt_file line. It stays in this shell's memory, out of the stage's reach.
-  local _stamp_in="" _first_dev=""
+  local _stamp_in="" _first_dev="" _taken=0
   if [ "$_role" = developer ] && [ -z "$_pr" ] && _talos_design_owner; then _first_dev=1; fi
-  _f="$({ TALOS_STAMP_PIPE=1 TALOS_CHANGE_KEY="${TALOS_RESULT_CONTEXT:+$_talos_change_key}" TALOS_CHANGE_CACHE="$_CFG_CACHE_DIR/change-cache" \
-        bash "$SCRIPT_DIR"/talos.sh "${_pargs[@]}" 2>"$_CFG_CACHE_DIR/err" 8>&9 9>&- | sed -n '/^prompt_file=/p' 9>&-; } 9>&1)"
-  _rc=$?
-  _w="${_f##*$'\n'}"
-  case "$_w" in
-    prompt_file=*) _stamp_in="${_f%"$_w"}"; _f="${_w#prompt_file=}" ;;
-    *) _f="" ;;
-  esac
+  # A review that already ran beside an earlier one has its prompt and result.
+  if [ -n "$_PAR_LEFT" ] && _talos_par_take; then
+    _taken=1 _rc=0
+  else
+    _f="$({ TALOS_STAMP_PIPE=1 TALOS_CHANGE_KEY="${TALOS_RESULT_CONTEXT:+$_talos_change_key}" TALOS_CHANGE_CACHE="$_CFG_CACHE_DIR/change-cache" \
+          bash "$SCRIPT_DIR"/talos.sh "${_pargs[@]}" 2>"$_CFG_CACHE_DIR/err" 8>&9 9>&- | sed -n '/^prompt_file=/p' 9>&-; } 9>&1)"
+    _rc=$?
+    _w="${_f##*$'\n'}"
+    case "$_w" in
+      prompt_file=*) _stamp_in="${_f%"$_w"}"; _f="${_w#prompt_file=}" ;;
+      *) _f="" ;;
+    esac
+  fi
   # The prompt carries the paths (or the delta), so the file is spent either way.
   [ -z "$_dpf" ] || rm -f "$_dpf"
   [ -z "$_drf" ] || rm -f "$_drf"
@@ -11957,7 +12210,11 @@ _talos_run_dispatch() {
   _talos_lane_stop_check
   unset TALOS_CI_VISITED
   _RUN_STAGE_RAN=1
-  _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
+  if [ "$_taken" -eq 1 ]; then _talos_par_use
+  else
+    _talos_par_prepare
+    _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
+  fi
   [ "$_AG_RC" -eq 78 ] || _run_policy_check
   # Only the supervisor's timeout, not a runner returning 124. Re-enter at
   # dispatch (new prompt, fresh policy and budget checks), never at the
@@ -13275,7 +13532,7 @@ _talos_run_batch() {
   shift 5
   while [ "$#" -gt 0 ]; do
     _r="$1"
-    _talos_run_mapping "$_pr" "$_n" || return 0
+    _talos_run_mapping "$_pr" "$_n" || { _talos_par_drop; return 0; }
     [ "$_held" -eq 1 ] || _talos_run_lease "$_n"
     _held=0
     # Recorded should a usage limit end this role (#1681).
@@ -13288,6 +13545,7 @@ _talos_run_batch() {
     esac
     shift
   done
+  _talos_par_drop   # no result outlives its batch into the fix round
   _talos_run_review_round "$_pr" "$_n" "$_role" "$_sum" 1
 }
 

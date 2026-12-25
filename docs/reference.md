@@ -3248,6 +3248,12 @@ Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `ve
 
 The driver waits for parallel CI after local QA, rechecks the reviewed inputs and posts the verdict. A pending check cannot grant approval. Only the current invocation can retain its local result. Set `TALOS_VERIFY_ENV_ID` to a stable toolchain or deployment identifier in addition to the platform fingerprint. Events record base revision, spec key, policy and environment digests, and the decision separately from process success. Identical findings at different heads under the same conditions stop a fix loop. Reviewer and security prompts can share a verified, size-bounded provider diff during one run. Specs and judgments are never cached.
 
+#### Parallel review inference
+
+Set both `TALOS_STAGE_RESULTS=1` and `TALOS_PARALLEL_REVIEWS=1` to let `talos.sh run` overlap eligible first-pass reviews. Leave the latter unset for serial dispatch. Start with a clean checkout of the PR head. The driver needs the full embedded change, a review batch and direct Claude with an explicit model, usage capture and no custom tools, runner arguments, fallback, hooks or observers. Parallel children can use Read, Grep and Glob, not shell commands. QA, docs edits and developer work stay separate.
+
+The driver waits for the reviews, then validates and posts each result separately in role order. One iteration can apply more than one judgment. Interrupted runs do not retain unpublished judgments; check the provider and stage effects before resuming. A failed or discarded judgment can cost another invocation. Leave this off when a strict spending limit or shared capacity must be enforced.
+
 #### Replay a recorded run
 
 ```bash

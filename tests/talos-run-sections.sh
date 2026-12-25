@@ -97,6 +97,10 @@ cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagentR8kWq2Xn'
 #!/usr/bin/env bash
 # #1169: before a clamped QA the driver asks for the role profile to pin.
 [ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
+if [ "$1" = --availability ] && [ "${TALOS_PARALLEL_CHILD:-}" = 1 ]; then
+  [ ! -f "$STUB_DIR/ineligible.$2" ] || exit 4
+  exit 0
+fi
 d="${STUB_DIR:?}"
 role="$1"
 cat > "$d/agent.stdin"

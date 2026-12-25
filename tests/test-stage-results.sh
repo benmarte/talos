@@ -185,6 +185,118 @@ run_one
 assert_contains "$(journal)" 'stage_effect reviewer 9 12 findings failed' 'a push interrupts a multi-step write'
 assert_not_contains "$(journal)" 'label-pr 12 --add pipeline:blocked' 'never apply stale findings to the new head'
 
+# TALOS_PARALLEL_REVIEWS: judgments may overlap; every write stays serial.
+mkdir -p src
+printf 'new status\n' > src/app
+git add src/app && git -c user.name=test -c user.email=test@example.invalid commit -qm status || exit 1
+pair_head="$(git rev-parse HEAD)"
+pair() {
+  fixture reviewer APPROVED
+  printf '%s' "$pair_head" > "$STUB_DIR/pr-head.12"
+  git diff HEAD^ HEAD -- > "$STUB_DIR/diff-pr.12" || exit 1
+  sed "s/$A/$pair_head/g" "$STUB_DIR/collect.json" > "$STUB_DIR/collect.new" &&
+    mv "$STUB_DIR/collect.new" "$STUB_DIR/collect.json" || exit 1
+  : > "$STUB_DIR/barrier"
+  # Each role waits (15 s at most) until the other has started. A serial driver
+  # never lets the first one meet its peer.
+  cat > "$STUB_DIR/hook.reviewer.1" <<'HOOK'
+[ "${TALOS_RESULT_READONLY:-}" = 1 ] && [ -z "${TALOS_CHANGE_KEY:-}" ] || exit 8
+peer=security verdict=APPROVED
+[ "$role" = reviewer ] || { peer=reviewer; verdict=CLEAR; }
+[ ! -f "$d/answer.$role" ] || verdict="$(cat "$d/answer.$role")"
+echo "$TALOS_DISPATCH_ID" > "$d/id.$role"
+i=0
+while [ -f "$d/barrier" ] && [ ! -f "$d/id.$peer" ] && [ "$i" -lt 150 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+[ ! -f "$d/id.$peer" ] || echo "$role" >> "$d/met"
+[ ! -f "$d/change" ] || . "$d/change"
+[ ! -f "$d/bad.$role" ] || { echo 'no result'; exit 0; }
+printf '{"version":1,"role":"%s","dispatch":"%s","head":"%s","verdict":"%s","summary":"checked the parser","evidence":["- [Important] src/app:2 — wrong status [cause=status-code; fix=return-code; test=bad-status]","Coverage %s | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload"]}\n' \
+  "$role" "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "$verdict" "$TALOS_DISPATCH_SHA"
+HOOK
+  for copy in reviewer.2 security.1 security.2; do cp "$STUB_DIR/hook.reviewer.1" "$STUB_DIR/hook.$copy"; done
+  # An approval puts its label on the PR and moves the collected stage on.
+  cat > "$STUB_DIR/hook.post-approval" <<'HOOK'
+: > "$d/ok.$3"
+labels="" stage=reviewer
+[ ! -f "$d/ok.reviewer" ] || { labels='{"name":"review:approved"}'; stage=security; }
+[ ! -f "$d/ok.security" ] || labels="$labels${labels:+,}{\"name\":\"security:approved\"}"
+printf '{"labels":[%s],"state":"open"}' "$labels" > "$d/view-pr.12"
+sed "s/\"stage\":\"[a-z]*\"/\"stage\":\"$stage\"/" "$d/collect.json" > "$d/collect.new" && mv "$d/collect.new" "$d/collect.json"
+HOOK
+}
+agents() { journal | sed -n 's/^agent //p' | sort | paste -sd, -; }
+posts() { journal | awk '/^vcs post-approval 12 /{print $4}' | sort | paste -sd, -; }
+
+# Both switches are needed: with either one off a pass runs one review.
+while read -r parallel results <&3; do
+  pair; rm -f "$STUB_DIR/barrier"
+  TALOS_PARALLEL_REVIEWS="$parallel" TALOS_STAGE_RESULTS="$results" run_one
+  assert_eq reviewer "$(agents)" "reviews stay serial with parallel='$parallel' results='$results'" "$OUT $(cat "$ERR")"
+done 3<<'ROWS'
+0 1
+1 0
+ROWS
+
+export TALOS_PARALLEL_REVIEWS=1
+pair; rm -f "$STUB_DIR/barrier"; : > "$STUB_DIR/ineligible.security"
+run_one
+assert_eq 'reviewer|reviewer' "$(agents)|$(posts)" 'ineligible security preflight leaves normal serial routing in charge'
+pair; rm -f "$STUB_DIR/barrier"
+TALOS_BUDGET_STRICT=1 run_one
+assert_eq 'reviewer|reviewer' "$(agents)|$(posts)" 'strict spending checks stay between reviews'
+pair
+cat >> "$STUB_DIR/hook.post-approval" <<'HOOK'
+printf '{"labels":[{"name":"review:approved"},{"name":"security:approved"}],"state":"open"}' > "$d/view-pr.12"
+HOOK
+run_one
+assert_eq 'reviewer,security|reviewer' "$(agents)|$(posts)" 'an intervening security approval is not duplicated'
+pair
+run_one
+assert_eq reviewer,security "$(sort "$STUB_DIR/met" 2>/dev/null | paste -sd, -)" 'reviewer and security are both running at once'
+[ -s "$STUB_DIR/id.security" ] && ! cmp -s "$STUB_DIR/id.reviewer" "$STUB_DIR/id.security"
+assert_eq 0 "$?" 'each review has its own dispatch identity'
+assert_eq 'reviewer:started,reviewer:write,reviewer:applied,security:started,security:write,security:applied' \
+  "$(journal | awk '/^hooks stage_effect /{print $3 ":" $7} /^vcs post-approval /{print $4 ":write"}' | paste -sd, -)" \
+  'the two approvals are separate writes, one after the other'
+
+pair; rm -f "$STUB_DIR/barrier"
+cfg_json '{"vcs":{"provider":"github"},"base_branch":"main","pr":{"draft":true},"roles":{"security":false},"verify":{"timeout_ms":600000}}'
+run_one
+assert_eq 'reviewer|reviewer' "$(agents)|$(posts)" 'a disabled role is never added to the pair'
+
+# Both hooks make the change before they answer, so no result can precede it.
+while IFS='|' read -r what change <&3; do
+  pair
+  printf '%s\n' "$change" > "$STUB_DIR/change"
+  run_one
+  assert_eq 'reviewer,security|' "$(agents)|$(posts)" "neither review is stamped when $what changes"
+  assert_not_contains "$(journal)" 'hooks stage_effect' "and no write begins when $what changes"
+done 3<<ROWS
+the head|printf $B > "\$d/pr-head.12"
+the policy|printf '{}' > "\$PIPELINE_CONFIG"
+ROWS
+
+for bad in reviewer security; do
+  pair; : > "$STUB_DIR/bad.$bad"
+  run_one
+  assert_eq reviewer,security "$(agents)" "both reviews ran before the $bad result was refused"
+  assert_contains "$OUT" 'reason=dispatch-failed' "an unusable $bad result fails the run"
+  assert_not_contains ",$(posts)," ",$bad," "an unusable $bad result is never stamped"
+  assert_not_contains "$(cat "$LEASE" 2>/dev/null)" 'issue=9 ' "the lease is free after the $bad failure"
+  rm -f "$STUB_DIR/bad.$bad" "$STUB_DIR/barrier"
+  run_one
+  assert_eq reviewer,security "$(posts)" "after the $bad failure the next run leaves one approval each"
+done
+
+pair
+printf CHANGES > "$STUB_DIR/answer.reviewer"
+printf 'https://github.com/acme/widget/pull/12\n' > "$STUB_DIR/message.developer"
+run_one
+assert_eq 1 "$(journal | grep -c '^agent security$')" 'reviewer findings do not dispatch the finished security review again'
+assert_not_contains "$(posts)" reviewer 'reviewer findings are not an approval'
+assert_contains "$(journal)" 'stage_effect reviewer 9 12 findings applied' 'reviewer findings are still written'
+unset TALOS_PARALLEL_REVIEWS
+
 # Use the real docs-gate over an actual local delta and isolate all provider writes.
 printf '%s' "$STUB_BODY" > "$GS/pipeline-worktree.sh"
 previous="$(git rev-parse HEAD)"

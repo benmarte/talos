@@ -105,6 +105,14 @@
 # fetched or read is no profile at all: the run stops.
 # --resolve-profile and --check-effort ignore it, and no child inherits it.
 #
+# TALOS_PARALLEL_CHILD=1 (internal; the driver sets it on concurrent inference
+# children only) runs one read-only judge on direct Claude with Read, Grep and Glob
+# and every customization off. _parallel_refusal holds the exact eligibility; anything
+# else exits 4 before any token command, hook or runner, with
+#   pipeline-agent: reason=parallel-ineligible detail=<why>
+# Preflight with the same environment and `--availability <role>`: it runs the same
+# gate and no inference (only the pinned TALOS_ROLE_PROFILE is left to the stage).
+#
 # --check-effort <role> (#445): native claude path only. Prints ONE notice line
 #   when the resolved effort (agents.roles.<role>.effort, else agents.effort) is
 #   non-empty and differs from the role file's effort: frontmatter (absent
@@ -1608,12 +1616,16 @@ _CTX_WINDOW="$(_resolve_context_window "$ROLE")"
 # so a nested pipeline-agent.sh inside the stage never inherits it.
 _STAGE_SHAPE="${TALOS_SHAPE:-}"
 unset TALOS_SHAPE
+_PARALLEL="${TALOS_PARALLEL_CHILD:-}"
+unset TALOS_PARALLEL_CHILD
 export TALOS_ISSUE_NUMBER TALOS_WORKTREE_PATH TALOS_EFFORT
 # vcs.token_command (#1590): the stage session gets the command's token as
 # GH_TOKEN, GITHUB_TOKEN (and the vcs.token_env variable), an empty GH_CONFIG_DIR
 # and the `talos.sh git-credential` helper for HTTPS pushes (GIT_CONFIG_COUNT,
 # appended). Unset: nothing changes. A failed command ends the stage before it starts.
-if [ -z "$_PROBE" ] && [ -n "$(cfg vcs.token_command)" ]; then
+# A parallel child has no shell and makes no commit: it gets neither this nor the
+# commit identity below (which rewrites a hooks directory its siblings share).
+if [ -z "$_PROBE$_PARALLEL" ] && [ -n "$(cfg vcs.token_command)" ]; then
   [ -f "$SCRIPT_DIR/pipeline-token.sh" ] || { echo "talos: pipeline-token.sh missing; reinstall Talos" >&2; exit 1; }
   . "$SCRIPT_DIR/pipeline-token.sh"
   if ! _talos_token_export; then
@@ -1699,7 +1711,7 @@ _commit_identity() {
   export "GIT_CONFIG_KEY_$_n=core.hooksPath" "GIT_CONFIG_VALUE_$_n=$_hd"
   GIT_CONFIG_COUNT=$((_n + 1)); export GIT_CONFIG_COUNT
 }
-[ -n "$_PROBE" ] || _commit_identity
+[ -n "$_PROBE$_PARALLEL" ] || _commit_identity
 # TALOS_MODEL (#539): the attempt's model, for a runner_cmd to hand to its CLI.
 # _export_model sets it for the attempt about to run and unsets it when empty (or
 # when the text holds a control character), so one attempt's model never reaches
@@ -1723,6 +1735,45 @@ _stage_model() {
 }
 _PRIMARY_MODEL="$(_stage_model)"
 _export_model "$_PRIMARY_MODEL"
+
+# _parallel_refusal: why this TALOS_PARALLEL_CHILD cannot run, or nothing. Settings
+# the restricted child would have to ignore are refused, never silently dropped.
+_parallel_refusal() {
+  local _ref _args _credits _ctx='^[a-f0-9]{40}:spec-[a-f0-9]{16}:[a-f0-9]{64}:[a-f0-9]{64}$'
+  _ref="$(cfg "agents.roles.$ROLE.profile")"
+  if [ -n "$_ref" ]; then
+    _args="$(cfg_prof "$_ref" runner_args)" _credits="$(cfg_prof "$_ref" claude_api_credits)"
+  else
+    _args="$(cfg agents.runner_args)" _credits="$(cfg agents.claude_api_credits)"
+  fi
+  if [ "$_PARALLEL" != 1 ]; then echo flag
+  elif [ "$ROLE" != reviewer ] && [ "$ROLE" != security ] && [ "$ROLE" != adversarial ]; then echo role
+  elif [ "${TALOS_RESULT_READONLY:-}" != 1 ]; then echo readonly
+  elif [[ ! "${TALOS_RESULT_CONTEXT:-}" =~ $_ctx ]]; then echo result-context
+  elif [ -z "$_PROBE" ] && [ -z "${TALOS_ROLE_PROFILE:-}" ]; then echo role-profile
+  elif [ -n "$_ref" ] && [ "$(cfg_prof "$_ref" usable)" = no ]; then echo connection
+  elif [ "$(_resolve_runner "$ROLE")" != claude ] || ! command -v claude >/dev/null 2>&1; then echo runner
+  elif [ -n "$_args" ]; then echo runner-args
+  elif [ -n "${CLAUDE_CODE_USE_BEDROCK:-}${CLAUDE_CODE_USE_VERTEX:-}${CLAUDE_CODE_USE_FOUNDRY:-}${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ] || _claude_gateway; then echo gateway
+  elif [ -n "$(_fallback_chain "$ROLE" claude 2>/dev/null)" ]; then echo fallback
+  elif [ "$_credits" = true ]; then echo api-credits
+  elif [ "$(cfg agents.capture_usage)" = false ]; then echo accounting
+  elif [ -n "$(cfg "agents.roles.$ROLE.claude_permission_mode")$(cfg agents.claude_permission_mode)" ]; then echo permission-mode
+  elif [ -n "$(cfg "agents.roles.$ROLE.claude_allowed_tools")$(cfg agents.claude_allowed_tools)" ]; then echo allowed-tools
+  elif [ -n "$(cfg hooks.pre_dispatch)$(cfg hooks.post_stage)" ]; then echo hooks
+  else
+    case "$(cfg observers)" in "" | "[]") ;; *) echo observers; return ;; esac
+    # Unset, `auto` or a value the claude dispatch would not pass as --model.
+    case "$_PRIMARY_MODEL" in "" | auto | *[[:cntrl:][:space:]]*) echo model ;; esac
+  fi
+}
+if [ -n "$_PARALLEL" ]; then
+  _refusal="$(_parallel_refusal)" || _refusal="${_refusal:-check-failed}"
+  if [ -n "$_refusal" ]; then
+    echo "pipeline-agent: reason=parallel-ineligible detail=$_refusal" >&2
+    exit 4
+  fi
+fi
 
 if [ -n "$_PROBE" ]; then
   RUNNER="$(_resolve_runner "$ROLE")"
@@ -2516,6 +2567,11 @@ _cp_browser_config() {
 _claude_perm_build() {
   local _a _own_allow=0 _skip=0 _own_mode=0 _mode _f _n _d _i=0 _line _rules=() _dirs=() _deny=() _tools _in_cwd=0 _phys _home _g _browser=0
   _CP_ARGS=()
+  if [ -n "$_PARALLEL" ]; then
+    _CP_ARGS=(--restricted --safe-mode --disable-slash-commands --strict-mcp-config
+              --no-session-persistence --tools Read,Grep,Glob --allowedTools Read Grep Glob)
+    return 0
+  fi
   # The server is configuration, not a permission: it is added even when
   # runner_args owns the permissions.
   if _cp_browser_wanted; then _browser=1; _cp_browser_config; fi
@@ -2788,11 +2844,20 @@ case "$RUNNER" in
     fi
     _usage_end
     if _usage_capture_wanted; then _usage_begin; fi
+    local _sources=project
+    if [ -n "$_PARALLEL" ]; then
+      _sources=""
+      if [ -z "$_UDIR" ]; then
+        echo "pipeline-agent: reason=parallel-accounting-unavailable role=$ROLE" >&2
+        _AT_LIVE=""   # nothing was launched
+        RC=1; return
+      fi
+    fi
     if [ -n "$_UDIR" ]; then
       # #420: JSON output; its message text is printed below, as text mode would.
       _claude_perm_build
       _launch_begin
-      _cr_env _tmo claude -p --setting-sources project \
+      _cr_env _tmo claude -p --setting-sources "$_sources" \
         ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} ${_CM_ARGS[@]+"${_CM_ARGS[@]}"} --output-format json \
         ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- <"$_PROMPT_FILE" >"$_UDIR/raw"
       RC=$?
