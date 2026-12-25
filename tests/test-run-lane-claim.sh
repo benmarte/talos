@@ -194,6 +194,7 @@ assert_eq "0" "$(journal | grep -c '^next ')" "AC3 --lane <dir> of another repo 
 # A normal exit.
 lanes_fixture 1
 rn --lane auto
+assert_eq "0" "$RC" "AC4 the normal run exits successfully" "$(cat "$ERR")"
 assert_contains "$(journal)" "next cwd=$(lane 1) claim=pid=" "AC4 the run held the claim while it worked"
 assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is gone after a normal exit"
 # SIGTERM, during a wait-retry sleep (TALOS_RETRY_SLEEP_SCALE=1: real 1 s ticks).
@@ -272,7 +273,13 @@ printf 'theirs\n' > "$LANES/lane3/tracked.txt"; git -C "$LANES/lane3" commit -qa
 git -C "$LANES/lane3" checkout -q -b fix/issue-9-x HEAD~1
 printf 'mine\n' > "$LANES/lane3/tracked.txt"; git -C "$LANES/lane3" commit -qam mine
 git -C "$LANES/lane3" rebase -q other >/dev/null 2>&1
-[ "$(id -u)" -eq 0 ] || chmod 555 "$LANES/lane4"   # the claim file cannot be made
+# Root can write through mode 0555. Omit the permission-only candidate
+# there, otherwise it would be free and the three recovery checks never run.
+if [ "$(id -u)" -eq 0 ]; then
+  rm "$LANES/lane4/.talos-lane-home"
+else
+  chmod 555 "$LANES/lane4"
+fi
 rn --lane auto
 assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC12 the run stops no-free-lane" "$(cat "$ERR")"
 for _case in "1|dirty|git -C $(lane 1) stash push" "2|unsaved: origin/main is unknown|git -C $(lane 2) stash push" \
