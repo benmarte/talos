@@ -16464,22 +16464,24 @@ _vcs_required_roles() {
   # An unreadable config is a decision too: a string is no map, so config-invalid.
   _rt="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.required_when 2>/dev/null)" || _rt='"unreadable"'
   case "$_rt" in '' | '{}' | null) ;; *)
-    _ind="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.independent_risk 2>/dev/null)" || _ind=""
     case "$PROVIDER" in
       github | github-api)
         _pok=1
+        _ind="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.independent_risk 2>/dev/null)" || _ind=""
         _head="$(_gh_pull_cached "$_n" 2>/dev/null | _gh_field head.sha 2>/dev/null)" || _head=""
         if _files="$(_gh_pages "$_GH_API/pulls/$_n/files?per_page=100" 2>/dev/null)"; then _fok=1; else _files="[]"; fi
         # Read the PR again, uncached: the list must be whole and of this head.
         # Any other answer leaves no head, so callers cannot use or record it.
         if [ "$_ind:$_fok" = true:1 ]; then
           _pull="$(_gh_try GET "$_GH_API/pulls/$_n" 2>/dev/null)" || _pull=""
-          [ "$(_gh_field head.sha <<< "$_pull" 2>/dev/null)" = "$_head" ] || _head=""
-          # Only a JSON integer is a count: not true, not "2".
-          _changed="$(python3 -I -c '
+          # `<count> <sha>`. Only a JSON integer is a count: not true, not "2".
+          _pull="$(python3 -I -c '
 import json, sys
-n = json.load(sys.stdin).get("changed_files")
-print(n if type(n) is int else "")' <<< "$_pull" 2>/dev/null)" || _changed=""
+d = json.load(sys.stdin)
+n = d.get("changed_files")
+print(n if type(n) is int else "", d["head"]["sha"])' <<< "$_pull" 2>/dev/null)" || _pull=""
+          [ "${_pull#* }" = "$_head" ] || _head=""
+          _changed="${_pull%% *}"
         fi ;;
     esac ;;
   esac

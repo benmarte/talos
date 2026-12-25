@@ -139,7 +139,7 @@ class Arm:
         self.router.listed_draft[9] = True
 
     def route(self, label):
-        return self.fx.issue(label).split('[')[0]
+        return self.fx.issue(label, render_identity=False)
 
     def done(self, role, text, *args):
         return self.fx.script('talos.sh', 'done', role, '--issue', '42', *args,
@@ -149,10 +149,15 @@ class Arm:
         return not self.fx.run('bash', self.fx.SCRIPTS / name, *args, data=data, check=False).returncode
 
     def first(self):
-        self.combined = self.fx.issue('pipeline:ready') == 'validator[pilot]'
+        if self.route('pipeline:ready') != 'validator':
+            raise RuntimeError('unexpected first stage')
+        self.validator = self.prompt('validator', False)
+        self.combined = 'Role pilot:' in self.validator
         return self.combined
 
     def prompt(self, role, fix):
+        if role == 'validator' and hasattr(self, 'validator'):
+            return self.validator
         args = ['--draft']
         if role in PR_ROLES or fix:
             args += ['--pr', '9']

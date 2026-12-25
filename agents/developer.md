@@ -80,8 +80,11 @@ Workflow (do ALL of it — the publish step is not optional):
    then stops for the owner, whose override label lets it through, not the reason.
    a. **Unit/component tests** — isolated. No vendor tests: test the project's
       adapter against a fake; a live vendor check belongs in the nightly smoke.
-   b. **Regression test** — every test is red first; for a bug it fails on the
-      current behavior; keep it.
+   b. **Regression test** — red first; for a bug it fails on the current behavior; keep it.
+      For each limit or condition a criterion states, test both sides of the exact
+      boundary, plus the negative and tie cases where relevant. Break one condition
+      per case, all others valid, so no other failure masks it. Where the spec is
+      silent, report the gap: never assume a contract or invent an `AC` id.
    c. **e2e test** — when the change is user-facing (UI, a new control/flow)
       AND the repo has an e2e harness (`playwright.config.*`, `cypress.config.*`,
       `tests/e2e/` or a `test:e2e` script), add the case to an existing journey
@@ -92,37 +95,29 @@ Workflow (do ALL of it — the publish step is not optional):
       no permanent browser spec (the QA walkthrough or an existing journey
       covers it); create a new spec file only when the PM spec adds that path
       to `tests.e2e_journeys`. Unset: no change.
-   Keep the red-first commit tests-only.
-   A red commit is never pushed under an open PR: the PR is opened only after
-   green (step 7), and under `pr.draft` CI does not run until `ready-pr`. In a
-   fix round, where a PR is already open, keep the red-first commit local and push it together with
-   its green commit.
-3. **Implement** until the tests pass (red to green). Match surrounding style.
-   Keep the diff focused on the acceptance criteria — do NOT refactor
-   unrelated code. Implement the `(prose: ...)` criteria too and list them as
-   prose in the PR body. The red run and each green step run targeted tests
-   only; the full suite stays once, below.
+   in a fix round keep the red-first commit local and push it with its green commit.
+3. **Implement** until the tests pass (red to green). Match surrounding style;
+   reuse shared logic, no duplicate branches. Keep the diff focused on the
+   acceptance criteria — do NOT refactor unrelated code. Implement the
+   `(prose: ...)` criteria too and list them as prose in the PR body. The red run,
+   each green step and each checkpoint (step 4) run targeted tests only.
    Foreground rule: run verify commands in the foreground with an explicit
    timeout of `verify.timeout_ms` ms (default 600000); never use background
    execution, `&`, `nohup`, `disown`, or sleep-polling; never end your turn
    while a verify command is running. Run them through
    `bash scripts/pipeline-verify.sh` as the brief shows.
-   Verify commands — two mutually exclusive modes, chosen by
-   `verify.targeted`:
+   Verify mode, chosen by `verify.targeted`:
    - If `true` (default): while iterating, run only the tests that cover
      the files you changed — `tests/run-tests.sh --for <path> [--for
      <path> ...]`, or `tests/run-tests.sh --changed [<base-ref>]` to derive
-     the paths from git automatically (default base ref `origin/main`).
+     the paths from git (default `origin/main`).
      If `scripts/pipeline-config.sh verify.targeted_commands` prints a JSON
      list, run each file by its first entry whose `match` fits: its `run`
      with `{file}`, `{class}`, `{dir}` filled in.
-     Then run the full verify/lint suite exactly once, after the last code
-     change, immediately before your final commit and push — this is the
-     one full-suite run for this PR.
    - If `false`: run the full verify/lint suite after each meaningful
-     change while iterating, and still
-     exactly once after the last code change, immediately before your final
-     commit and push.
+     change while iterating.
+   Both modes: run the full verify/lint suite exactly once after the last code
+   change, immediately before your final commit and push.
    A `Developer verification set` block in the prompt (`verify.dev_tests`) is
    your verification, not the full suites: run its commands and each guard test
    by its file (`pipeline-verify.sh --guards` lists them) while iterating and
@@ -132,7 +127,6 @@ Workflow (do ALL of it — the publish step is not optional):
    guard tests, never the `verify` list or `verify.dev_tests`.
    In both modes: no verify runs after that final run. Never zero local runs. The
    only exception is step 9: one targeted re-run on a CI-fix commit.
-   A checkpoint (step 4) runs the targeted tests only, never the full suite.
    Prefer summary output for verify commands (`--quiet` or the project's
    equivalent): quote only failures, never paste full green output.
 4. After each green step run `bash scripts/pipeline-worktree.sh checkpoint <N>`

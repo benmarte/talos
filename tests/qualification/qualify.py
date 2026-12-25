@@ -140,7 +140,8 @@ def trial(directory, limit, case, arm):
             raise RuntimeError(stage)
         findings=[]
         for fixes in range(3):
-            text=ask('developer',spec+'\nCurrent files: '+json.dumps(files)+'\nFindings: '+json.dumps(findings),
+            current = '\nCurrent files: '+json.dumps(files)+'\nFindings: '+json.dumps(findings) if fixes else ''
+            text=ask('developer',spec+current,
                      'Return JSON object mapping changed file paths to FULL file contents. Update test.js with real red-on-base AC tests, preserving existing assertions. Edit only supplied files. Strict JavaScript concatenated helper, main, then test.js. Global solve(input), assert.deepStrictEqual, assert.strictEqual, assert.ok only. No imports, exports, require, IO, processes, wrappers or markdown. Include required guide changes.',fix=bool(fixes))
             patch=decode(text)
             if not isinstance(patch,dict) or not patch.keys()<=base.keys() or not all(isinstance(v,str) and len(v)<16000 for v in patch.values()):

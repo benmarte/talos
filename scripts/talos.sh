@@ -7548,6 +7548,19 @@ validator verdict and later comments). For `earlier_comments`, use
 `bash scripts/pipeline-vcs.sh read-comments <N>` (GitLab/Azure: add `--work-item`).
 Read the code. """
 rules = rules.replace(reread, "Reuse the issue, comments and code you already read; open only what the spec still needs.\n")
+# Shipped text that cannot apply here or that the criteria rule below replaces.
+for unused in (
+    """ The developer writes one failing
+  test per `(test)` criterion, named by its id, first.""",
+    " E.g. `the e2e tests keep the same test names and count`.",
+    """  A lead with batch members (`pipeline-vcs.sh batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.
+""",
+    """  Alternatively, follow a bare `**Tests:**` with unindented path bullets
+  ending at the first blank or non-bullet line.
+""",
+    """;
+  split by file (`spec-check` refuses criterion-multi-file)"""):
+    rules = rules.replace(unused, "")
 print(rules.replace(fallback, "If still refused, leave it to PM."))
 ' "$_pm" 2> /dev/null)" || return 0
       cat <<'PILOT' || return 1
@@ -7559,8 +7572,14 @@ existing spec or any failed read or check. Keep your validator final answer.
 PILOT
       printf '%s\n' "$_rules" || return 1
       cat <<'PILOT'
-Keep every stated requirement and any criterion ID and kind the issue gives;
-never drop or downgrade one to pass a check. PR target: the Base branch above.
+The issue's acceptance criteria are authoritative, also over the kind rules
+above: one line each, same order, ID, kind and exact scope. Supply an ID (by
+position) or kind only where the issue gives none; reword only to name the one
+test file. Never add, split, merge, drop or downgrade one, or infer behaviour;
+if a check needs that, leave it to PM. Put necessary edge checks and regressions
+under `**Test guidance:**` as short plain bullets (`- AC1: ...`, no checkbox, no
+file path), each within that criterion's scope. Say each fact once; do not
+repeat the verdict or explain the code. PR target: the Base branch above.
 Only post a complete, checked draft via `bash scripts/pipeline-vcs.sh
 comment-issue <N> --body-file -` with a fresh quoted heredoc. Its first line is
 `**PM spec:** ...`: no Comment header, or the router cannot see the spec.
@@ -7573,9 +7592,9 @@ PILOT
     developer)
       cat <<'PILOT'
 
-Role pilot: include relevant README, user docs, configuration examples and
-CHANGELOG updates before verification, or explain why none are needed.
-Never stamp docs:done. Keep the docs gate and any docs review independent.
+Role pilot: before verification cover each AC and its Test guidance under
+that ID; update affected README, docs, config examples, CHANGELOG, or say
+why not. Never stamp docs:done; docs gate and review stay independent.
 PILOT
       [ "$_shape" != fix-round ] || echo 'Fix round: recheck only affected docs and prior docs findings.'
       ;;

@@ -92,7 +92,7 @@ def validator_prompt():
     shutil.rmtree('.agents')
 
 
-def issue(label, *extra):
+def issue(label, *extra, render_identity=True):
     os.environ['STUB_ISSUE_LABELS_JSON'] = json.dumps([{'name': l} for l in (label, *extra)])
     line = run(sys.executable, '-IB', SCRIPTS / 'pipeline-next.py', 'issue-side', 'state.json',
                '--issue', '42', '--vcs', SCRIPTS / 'pipeline-vcs.sh', '--pm-skip',
@@ -100,7 +100,8 @@ def issue(label, *extra):
                '\n'.join(POLICY['pipeline']['risk_areas'])).stdout.strip()
     if not line.startswith('action=dispatch stage='):
         raise ValueError(line)
-    return identity(line.split()[1].split('=')[1])
+    stage = line.split()[1].split('=')[1]
+    return identity(stage) if render_identity else stage
 
 
 def fixture_prepost(draft):
