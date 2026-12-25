@@ -7568,7 +7568,8 @@ print(rules.replace(fallback, "If still refused, leave it to PM."))
 Role pilot: combined triage and specification. Only after CONFIRMED and a
 successful validator verdict post, prepare a separate PM spec comment. Leave
 it to PM on uncertainty, missing information, risk, batch, epic, design work,
-existing spec or any failed read or check. Keep your validator final answer.
+existing spec, a failed read or a check your one correction does not pass.
+Keep your validator final answer.
 PILOT
       printf '%s\n' "$_rules" || return 1
       cat <<'PILOT'
@@ -7581,8 +7582,9 @@ under `**Test guidance:**` as short plain bullets (`- AC1: ...`, no checkbox, no
 file path), each within that criterion's scope. Say each fact once; do not
 repeat the verdict or explain the code. PR target: the Base branch above.
 Only post a complete, checked draft via `bash scripts/pipeline-vcs.sh
-comment-issue <N> --body-file -` with a fresh quoted heredoc. Its first line is
-`**PM spec:** ...`: no Comment header, or the router cannot see the spec.
+comment-issue <N> --body-file -` with a fresh quoted heredoc. It holds the spec
+alone, from its first line `**PM spec:** <title>`: no Comment header, verdict,
+findings or code fence around it, or the router cannot see the spec.
 Then run `bash scripts/pipeline-criteria.sh spec-usable <N>` once. If it names a
 fault you can fix, post one corrected complete spec; otherwise leave it to PM.
 Report failed writes. Never approve design, set spec:ready or pipeline:dev, or advance past

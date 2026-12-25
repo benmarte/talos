@@ -5,7 +5,8 @@ objects. A PR-number read between two equal head observations is not a proof:
 the branch could have moved and moved back. The spec, fences, docs selection,
 size verdict and all judgments remain live for each render.
 """
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+import fcntl
 import hashlib
 import hmac
 import json
@@ -18,11 +19,13 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 
 VCS = Path(__file__).resolve().with_name('pipeline-vcs.sh')
 MAX_BYTES = 1024 * 1024
+MISS_WAIT_S = 10
 CONTEXT = re.compile(r'([0-9a-f]{40}):spec-[0-9a-f]{16}:[0-9a-f]{64}:[0-9a-f]{64}')
 
 
@@ -220,15 +223,58 @@ def verified(data, base, head):
     return bounded([*cmd, base + '...' + head, '--'], len(data), env) == data
 
 
-def cache(directory, key, identity, limit, data=None):
-    """Sixteen direct-mapped slots. A collision, bad MAC or torn read is a miss."""
-    if data is not None:
-        directory.mkdir(mode=0o700, exist_ok=True)
+@contextmanager
+def private(directory):
     dfd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(dfd)
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            return None
+            raise PermissionError('directory is not private')
+        yield dfd
+    finally:
+        os.close(dfd)
+
+
+@contextmanager
+def single_miss(directory, identity):
+    """Yield whether another process was already fetching this key.
+
+    The first miss holds the lock exclusively until its entry is stored. Later
+    ones wait for a shared lock, so if there is no entry they all fetch at once
+    rather than in turn. The lock only saves work: on a timeout or any error the
+    caller fetches as usual. The kernel drops it when its holder exits.
+    """
+    fd, mode = None, fcntl.LOCK_EX
+    try:
+        with suppress(OSError):
+            with private(directory.parent) as dfd:
+                # Race only on mkdir, never on creation/open of a lock file.
+                # A directory descriptor also cannot alias a FIFO or device.
+                name = f'{directory.name}.{identity.hex()}.lock'
+                with suppress(FileExistsError):
+                    os.mkdir(name, mode=0o700, dir_fd=dfd)
+                fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+            deadline = time.monotonic() + MISS_WAIT_S
+            while True:
+                try:
+                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    mode = fcntl.LOCK_SH
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+        yield mode == fcntl.LOCK_SH
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def cache(directory, key, identity, limit, data=None):
+    """Sixteen direct-mapped slots. A collision, bad MAC or torn read is a miss."""
+    if data is not None:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    with private(directory) as dfd:
         slot = identity.hex()[0]
         mac = hmac.new(key, identity, 'sha256')
         if data is None:
@@ -254,8 +300,6 @@ def cache(directory, key, identity, limit, data=None):
         except OSError:
             os.unlink(temp, dir_fd=dfd)
             raise
-    finally:
-        os.close(dfd)
 
 
 def main(pr, review, host, repo, paths, output):
@@ -273,16 +317,33 @@ def main(pr, review, host, repo, paths, output):
     os.environ.pop('TALOS_PASS_CACHE', None)
     try:
         cap = prompt_cap()
-        identity = address(pr, review, host, repo, paths, base, head, cap)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except ValueError:
         return 2
+
+    def observe():
+        with suppress(OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return address(pr, review, host, repo, paths, base, head, cap)
+
+    def lookup():
+        with suppress(OSError):
+            return cache(directory, key, identity, limit)
+
+    identity = observe()
     if not identity:
         return 2
     limit = min(cap, MAX_BYTES)
-    try:
-        hit = cache(directory, key, identity, limit)
-    except OSError:
-        hit = None
+    hit = lookup()
+    if hit is not None:
+        return deliver(pr, output, directory, key, identity, limit, base, head, hit)
+    with single_miss(directory, identity) as waited:
+        hit = lookup()
+        # The snapshot predates the wait: a hit needs a fresh one.
+        if waited and hit is not None and observe() != identity:
+            return 2
+        return deliver(pr, output, directory, key, identity, limit, base, head, hit)
+
+
+def deliver(pr, output, directory, key, identity, limit, base, head, hit):
     # No caller-visible file on a failed read. On success the caller always
     # sees the complete original diff, including when it cannot be cached.
     try:

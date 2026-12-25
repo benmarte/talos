@@ -9,7 +9,16 @@ cat > pipeline-vcs.sh <<'VCS'
 printf '%s\n' "$1" >> reads
 case "$1" in
   view-pr) cat metadata; exit "${META_RC:-0}" ;;
-  diff-pr) cat provider; printf 'provider diagnostic\n' >&2; exit "${DIFF_RC:-0}" ;;
+  diff-pr)
+    if [ -n "${DIFF_PEERS:-}" ]; then  # Stay in flight until every peer has missed.
+      for _ in {1..80}; do
+        [ "$(grep -cx view-pr reads)" -lt "$DIFF_PEERS" ] || break
+        sleep 0.1
+      done
+      sleep 1
+      [ -z "${DIFF_MOVED:-}" ] || cp "$DIFF_MOVED" metadata
+    fi
+    cat provider; printf 'provider diagnostic\n' >&2; exit "${DIFF_RC:-0}" ;;
   *) exit 91 ;;
 esac
 VCS
@@ -142,6 +151,60 @@ host=gitlab expect reused 'GitLab rechecks the immutable patch identity'
 printf '{"pullRequestId":7,"targetRefName":"refs/heads/main","repository":{"id":"repo-9","name":"widget"},"lastMergeSourceCommit":{"commitId":"%s"},"lastMergeTargetCommit":{"commitId":"%s"}}' "$later" "$head" > metadata
 host=azure expect live 'Azure reads its own PR metadata and diff'
 host=azure expect reused 'Azure confirms both merge inputs before reuse'
+
+# Roles that miss together share one provider read, but not a stale snapshot.
+together() {
+  local i pids='' codes=''
+  rm -f shared.*
+  : > reads
+  for ((i = 0; i < $1; i++)); do
+    DIFF_PEERS="$1" python3 -I change_evidence.py 7 '' github acme/widget '' "shared.$i" 2>/dev/null &
+    pids="$pids $!"
+  done
+  for i in $pids; do wait "$i"; codes="$codes$?"; done
+  outcomes="$(printf '%s' "$codes" | fold -w 1 | sort | tr -d '\n')"
+}
+github "$head" "$later"
+export TALOS_CHANGE_CACHE="$SANDBOX/together"
+together 3
+assert_eq 000 "$outcomes" 'concurrent misses all succeed'
+assert_eq 1 "$(grep -cx diff-pr reads)" 'concurrent misses on one key fetch the patch once'
+for i in 0 1 2; do
+  if cmp -s provider "shared.$i"; then pass "concurrent role $i gets the exact provider bytes"
+  else fail "concurrent role $i gets the exact provider bytes"; fi
+done
+export TALOS_CHANGE_CACHE="$SANDBOX/failing"
+DIFF_RC=1 together 3
+assert_eq 111 "$outcomes" 'a failed fetch is never shared as evidence'
+assert_eq 3 "$(grep -cx diff-pr reads)" 'each waiter falls back to its own fetch'
+github "$head" "$base"
+mv metadata moved
+github "$head" "$later"
+export TALOS_CHANGE_CACHE="$SANDBOX/moving"
+DIFF_MOVED=moved together 2
+assert_eq 02 "$outcomes" 'a head that moves during the wait cannot authorize a hit'
+github "$head" "$later"
+if python3 -I - <<'PY'
+import os, runpy, time
+from pathlib import Path
+main = runpy.run_path('change_evidence.py')['main']
+env = main.__globals__
+env['MISS_WAIT_S'] = 0.2
+key = os.environ['TALOS_CHANGE_KEY']
+for error in (BlockingIOError, OSError):
+    def flock(*_):
+        raise error
+    env['fcntl'].flock = flock
+    os.environ.update(TALOS_CHANGE_KEY=key, TALOS_CHANGE_CACHE=os.path.abspath(error.__name__))
+    Path('reads').write_text('')
+    start = time.monotonic()
+    assert main('7', '', 'github', 'acme/widget', '', 'unlocked') == 0
+    assert time.monotonic() - start < 8
+    assert Path('unlocked').read_bytes() == Path('provider').read_bytes()
+    assert Path('reads').read_text().split() == ['view-pr', 'diff-pr']
+PY
+then pass 'a held or unavailable lock falls back to a live fetch in bounded time'
+else fail 'a held or unavailable lock falls back to a live fetch in bounded time'; fi
 
 # Measure the actual first-shape renderer, including its head fence and trust
 # reads. The fixture journals every provider invocation and byte delivered,
