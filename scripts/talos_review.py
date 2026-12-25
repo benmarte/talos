@@ -95,6 +95,41 @@ def outstanding(reviews, trusted):
     return pending
 
 
+def restated(bodies, reviews, trusted):
+    """(what a prompt says of the previous reviews, the comments it comes from).
+
+    `bodies` mark the newest reviewed head. Older comments supply findings only:
+    their Coverage/Policy lines would make a valid latest receipt ambiguous, or
+    mask a missing one. With one trusted newest comment, text it already holds
+    is not said again; any doubt about which finding is meant keeps the whole
+    line. Every source stays listed, so its original is there on demand."""
+    sources, earlier = dict.fromkeys(bodies), {}
+    for (head, line), (_, body) in outstanding(reviews, trusted).items():
+        if body not in bodies:
+            earlier.setdefault(line, []).append(head)
+            sources[body] = None
+
+    def wording(site, line):  # a fix moves a finding's line number, not its text
+        return site.rsplit(':', 1)[0], line.split(site, 1)[1]
+
+    previous, stated = list(bodies), {}
+    if trusted and len(bodies) == 1:
+        lines = bodies[0].split('\n')
+        previous = ['\n'.join(s for s in lines if not (s.startswith('Blocked by: ') and s[12:] in lines))]
+        found, _ = findings(bodies[0].splitlines())
+        sites = Counter(site for site, _, _ in found)
+        texts = Counter(wording(site, line) for site, line, _ in found)
+        stated = {wording(site, line): site for site, line, _ in found
+                  if sites[site] == 1 and texts[wording(site, line)] == 1}
+    for line, heads in earlier.items():
+        found, _ = findings([line])
+        now = stated.get(wording(*found[0][:2])) if found else None
+        if now:
+            line = min(line, f'{found[0][0]}, stated above at {now}', key=len)
+        previous.append(f'Earlier finding at {", ".join(heads)}: {line}')
+    return previous, sources
+
+
 def progress(reviews, current, rounds):
     """(policy key, causes the newest round closed) when one role's rounds
     converge on the PR's `current` head, else None. `reviews` is every findings

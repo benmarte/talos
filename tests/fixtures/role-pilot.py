@@ -323,8 +323,22 @@ def compare(show_profiles):
         store.write_text('[]')
         result = triage(verdict, SPEC)
         print(verdict, result, 'spec=' + str(bool(json.loads(store.read_text()))))
-    # Switching back requires no profile edits.
+    # The list nominates exactly its numbers and keeps every exclusion.
     del POLICY['pipeline']['role_pilot_issue']
+    for name, group in [('unlisted', [4, 420]), ('malformed', ['*', 42]), ('group', [7, 42])]:
+        POLICY['pipeline']['role_pilot_issues'] = group
+        Path('talos.pipeline.json').write_text(json.dumps(POLICY))
+        store.write_text('[]')
+        chosen = [str(n) for n in (7, 42, 43) if 'Role pilot:' in prompt('developer', n)]
+        print(name, 'nominates', ','.join(chosen) or '-', issue('pipeline:ready'))
+    for label in ('epic', 'design', 'area:auth'):
+        print('group', label, issue('pipeline:ready', label))
+    if 'Role pilot:' in prompt('qa'):
+        raise ValueError('group nomination changed QA')
+    print('group risk-pr', pr(router, 'internal/auth/session.js\ndocs/guide.md'))
+    store.write_text('[]')
+    # Switching back requires no profile edits.
+    del POLICY['pipeline']['role_pilot_issues']
     Path('talos.pipeline.json').write_text(json.dumps(POLICY))
     print('restored', issue('pipeline:ready'))
     print('epic', issue('pipeline:confirmed', 'epic'))

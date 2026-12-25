@@ -234,11 +234,27 @@ The `threat` stage runs the security agent in Design mode (`agents/security.md`)
 
 With `pr.draft` true (the default; it resolves to false when CI lacks a `ready_for_review` trigger, and for the `github-api` and `file` providers) the order changes: developer opens a draft PR, docs, reviewer and security (and adversarial) review the draft in one batch, one developer fix round covers all findings, `ready-pr` starts the one CI run, then QA, then merge. With `pr.ready_gate: qa-local`, QA runs on the draft before `ready-pr` instead. With `roles.fix_on_first_findings` a ready PR gets the same order (docs, reviewer, security, adversarial, then QA), so one fix round runs before QA spends a run ([Draft PRs](#draft-prs)). See [Gates: verify, QA, CI and merge](#gates-verify-qa-ci-and-merge).
 
+### Checking test output before review
+
+After committing the test files, use `bash scripts/pipeline-criteria.sh label-check <N>`
+for the final targeted `Tests:` run in the developer worktree. Unlike `placement`,
+it checks the actual runner output for each `(test)` and `(same)` ID. A green
+test without a recognizable label produces `missing-label AC<n>` and `GAP`.
+Fix the test label, not the spec. Prose and covered criteria are not judged.
+Exit 1 means a gap, failed run or missing/uncommitted test file; 3 means no
+runner, 4 a spec problem, 5 an environment failure and 76 a slot wait.
+This check does not replace other required verification or independent QA.
+
 ### Consolidated-role trial (off by default)
 
-In a trial repo, set
-`{"pipeline":{"role_pilot_issue":42}}` for one routine issue and start a fresh
-run. Remove the key and start fresh for the baseline. Keep independent QA,
+In the trial repository's base configuration, set
+`{"pipeline":{"role_pilot_issues":[42,57,61]}}` for a fixed group of routine
+issues, or `{"pipeline":{"role_pilot_issue":42}}` for one. The two selections
+combine. Use distinct positive integers, not ranges, strings or wildcards.
+An invalid list is ignored by standalone reads and refused at run startup.
+Record the selected issue numbers with the trial results. Nomination is not
+proof that the validator wrote a spec: check the actual dispatches and posts.
+Start fresh for each arm; remove both keys for the baseline. Keep independent QA,
 review, PM and validator enabled. The validator can post a separate checked
 spec after confirmation if PM skipping is enabled and the issue already passes
 `has-spec` but the test mapping is missing, refused, open-ended or assigns
@@ -1212,6 +1228,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
 | `pipeline.role_pilot_issue` | int | - | - | repo |
+| `pipeline.role_pilot_issues` | list | - | - | repo |
 | `pipeline.risk_areas` | list | - | - | repo |
 | `pipeline.stages` | list | - | - | repo |
 | `pipeline.stage_when.*` | list | - | - | repo |
@@ -1679,7 +1696,7 @@ Each attempt reports `tokens` (input + output + cache-creation, no cache reads; 
 talos:usage runner=<r> tokens=<N|null> input=<N|null> output=<N|null> cache_write=<N|null> cache_read=<N|null>
 ```
 
-In a driver dispatch, each failed launch before failover becomes a `stage_attempt`, even if its usage is unknown. `attempt_index` starts at 1. A runner skipped before launch consumes no index. `stage_complete` carries the final launch's usage and the duration of the whole dispatch. Replay reports `total_usage` across all launches and flags missing slots. It never assigns old, unindexed retries by proximity.
+In a driver dispatch or standalone agent launch with `TALOS_ISSUE` set, each failed launch before failover becomes a `stage_attempt`, even if its usage is unknown. `attempt_index` starts at 1. A runner skipped before launch consumes no index. `stage_complete` carries the final launch's usage and the duration of the whole dispatch. Replay reports `total_usage` across all launches and flags missing slots. It never assigns old, unindexed retries by proximity.
 
 A runner interrupted before completion can leave `stage_interrupted` with
 the dispatch and attempt IDs, elapsed time and unverified observations.
@@ -2146,7 +2163,9 @@ ordered list of issues. Use a separate list for each lane. Normal eligibility,
 lease and verification checks apply. A clean lane can move past merged,
 closed or parked work without lifting a block. Revisit parked issues separately.
 A stop request, exhausted budget, failure or unfinished work can end the list
-early; stderr names unstarted issues. `--max-iterations` applies to the whole
+early; stderr names unstarted issues, including a handover that failed before
+its first pass. CI reruns and base synchronization park the issue. A recovered
+merge can free the lane; unpushed work holds it. `--max-iterations` applies to the whole
 list. Do not combine `--refill` with `--issue`, `--detach` or `--wait-retry`;
 the lane moves on rather than sleeping for `run.on_wait`.
 
@@ -2186,7 +2205,7 @@ Several lanes running heavy test suites at once can overload a machine. `admissi
 
 To turn it off, set `admission.verify_slots` to `0` or remove the `admission` block.
 
-A verification is one `pipeline-verify.sh` run, one `qa-run` or one `red-check` (a nested verify runs under its parent's slot). Test commands started any other way, `merge.queue_precheck` included, are not counted. The rest queue and are served in order. A slot is a kernel file lock under `${TALOS_HOME:-~/.talos}/admission` (`TALOS_ADMISSION_DIR` overrides it), shared by the wrapper and the command. The wrapper frees it when the command ends. If the wrapper dies first, the slot stays taken until the last process holding the inherited descriptor closes it. If that directory cannot be used, the verification runs without a slot and says so on stderr.
+A verification is one `pipeline-verify.sh` run, one `qa-run`, one `label-check` or one `red-check` (a nested verify runs under its parent's slot). Test commands started any other way, `merge.queue_precheck` included, are not counted. The rest queue and are served in order. A slot is a kernel file lock under `${TALOS_HOME:-~/.talos}/admission` (`TALOS_ADMISSION_DIR` overrides it), shared by the wrapper and the command. The wrapper frees it when the command ends. If the wrapper dies first, the slot stays taken until the last process holding the inherited descriptor closes it. If that directory cannot be used, the verification runs without a slot and says so on stderr.
 
 **A place in the queue** belongs to the run and issue, not to one attempt: a retry takes it again, and it ends when its run is gone. While a waiter that gave up is away, its turn is held for two minutes (`TALOS_ADMISSION_HOLD_S`), so one slot can stay idle that long.
 
@@ -2207,8 +2226,13 @@ with gaps is a lower bound. Stage seconds are not elapsed delivery time.
 
 The trial targets 30% fewer tokens and 25% fewer dispatches and stage seconds
 per completed issue, with at least ten starts per arm and no lower completion
-rate. A `trial_quality` entry needs `ts`, `repo`, `issue`, `pr`, `by` and
-`verdict` (`PASS` or `FAIL`). Supply independently reviewed results only.
+rate. Supply independent post-merge reviews with `--review <file.jsonl>`,
+separate from either events log. Each `trial_quality` entry needs `event`
+set to `trial_quality`, `ts`, `repo`, `issue`, `pr`, `by` and `verdict`
+(`PASS` or `FAIL`). A PASS in the events log cannot certify quality.
+Check `blockers` on both sides: ambiguous or unattributed work prevents a
+positive savings verdict. `dispatches` separates identified and unkeyed
+starts, interrupted and outstanding work, and completions without a start.
 The report cannot authenticate the reviewer or prove workload equivalence;
 it is not an approval gate.
 
@@ -3122,7 +3146,15 @@ Driver events can be joined by `run_id`. Within a run, match `stage_start`, `sta
 
 Every `post_stage` payload is also appended as one JSON line to `<git common dir>/talos/events.jsonl`, whether or not `hooks.post_stage` is set. `events.enabled` (default true) turns it off; `events.path` is relative to the git common dir. It is shared by all worktrees and never inside a git tree. A relative path that leaves the common dir is refused. Appends are single writes, so parallel stages never interleave lines; a write failure is a stderr note only.
 
-`talos.sh prompt` also appends a `stage_start` line (role `orchestrator`, field `stage`) per dispatched stage. It runs no hook and no cost view counts it.
+`talos.sh prompt` appends a `stage_start` line (role `orchestrator`, field `stage`) per native, inline or driver dispatch. It runs no post-stage hook and no cost view counts it.
+
+For an adapter that launches `pipeline-agent.sh` separately, render with
+`TALOS_PROMPT_ONLY=1 bash scripts/talos.sh prompt pm --issue 42`, then use
+`TALOS_ISSUE=42 bash scripts/pipeline-agent.sh pm - < "$prompt_file"`.
+Set `TALOS_PR` too when applicable. The render skips the start and label;
+the actual launch records a single start with its own run and dispatch IDs.
+These IDs are for accounting, not approvals. Do not export the preview flag
+or use it for an inline stage. The driver ignores it for its own dispatches.
 
 `talos.sh next` appends an `engineering_handoff` line (role `orchestrator`, plus `repo`, `issue`, `pr`, `sha`, `stage`, `ts`) when it can prove a PR's head has no engineering work left: the PR merges cleanly, no judged check is red, the spec stamp is current and the head has not moved, each actually read. It is written once per head (two `next` calls at the same moment can both write it; the report counts the issue once) ([Throughput trial](#throughput-trial)). It runs no hook and no cost view counts it.
 

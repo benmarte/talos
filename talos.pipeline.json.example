@@ -180,7 +180,7 @@
     "prefer_current_sprint": false
   },
 
-  "_note_role_pilot": "Leave pipeline.role_pilot_issue unset for normal routing. To try combined triage and spec writing on one eligible routine issue, set it to that issue number in the repository, then start a fresh run. Independent reviews and QA still apply.",
+  "_note_role_pilot": "For a trial, set pipeline.role_pilot_issues to a list of distinct positive issue numbers or pipeline.role_pilot_issue to one number in the repository. Start a fresh run. Keep both unset for normal routing. Independent reviews and QA still apply.",
   "pipeline": {
     "risk_areas": [],
     "stages": [],

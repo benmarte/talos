@@ -303,6 +303,24 @@
 #         AC<n> not-in-tests-files            one per missing id, then
 #         placement: GAP <n>                  exit 1
 #         placement: BLOCKED spec: <why>      exit 4 (the spec-usable reasons)
+#   pipeline-criteria.sh label-check <issue>
+#       Will QA find every (test) and (same) id in the test *output*? `placement`
+#       reads source labels; a runner can pass and still print none of them. The
+#       developer runs this on committed work, before the final verification: the
+#       `Tests:` files run once at HEAD as qa-run's head run does (same runner,
+#       selection, verify.ready and verify.targeted_commands patterns, same map).
+#       Prose and covered criteria are not judged. No red run, no PR, no full suite.
+#         missing-label AC<n>             no result line for the id, then per file the
+#                                         line shape QA reads
+#         failed AC<n>                    a failing result for the id
+#         label-check: ok                 exit 0
+#         label-check: skipped <why>      exit 0: no (test) or (same) criteria
+#         label-check: GAP <n>            exit 1: <n> ids missing
+#         label-check: FAIL <why>         exit 1: a failed id or run, or a Tests file
+#                                         missing or uncommitted (then nothing ran)
+#         label-check: BLOCKED spec: <why>           exit 4
+#         label-check: BLOCKED environment: <why>    exit 5 (verify.ready)
+#       No usable runner is exit 3.
 #   pipeline-criteria.sh red-check <issue> [<ref>]
 #       Is each criterion's kind right at the red commit (#747)? The red proof
 #       qa-run takes (the first commit after the merge-base with the base branch
@@ -472,7 +490,7 @@
 #       pick the feature file for each listed file instead of naming that path;
 #       the `**Tests:**` line and the marker keep the target.
 #
-# Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run), 76 no verify slot (qa-run, red-check: admission.verify_slots, #1737; nothing ran and nothing was judged).
+# Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run, label-check), 76 no verify slot (qa-run, red-check, label-check:admission.verify_slots, #1737; nothing ran and nothing was judged).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -1427,8 +1445,8 @@ _qa_restore_frozen() {
 # Exit hook: the restores, each tried.
 _qa_exit() { _qa_restore_frozen; _qa_restore; _qa_restore_home; }
 
-# Admission (#1737): with admission.verify_slots set, `qa-run` and `red-check`
-# each hold one of the host's verify slots for the whole verb, claimed before
+# Admission (#1737): with admission.verify_slots set, `qa-run`, `red-check` and
+# `label-check` each hold one of the host's verify slots for the whole verb, claimed before
 # anything they judge is read: a wait therefore leaves nothing stale, and their
 # own verify runs never claim again. _slots_wanted answers whether to claim;
 # _admitted VERB ARG... re-runs the verb under a slot (exit 76: none, nothing ran).
@@ -1439,7 +1457,7 @@ _slots_wanted() {
   case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 1 ;; esac
 }
 _admitted() {
-  # $2 is the issue (both verbs): it names this run's place in the queue.
+  # $2 is the issue (every verb): it names this run's place in the queue.
   TALOS_ADMISSION_ISSUE="${2:-}" \
     python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_SLOTS" -- bash "$SCRIPT_DIR/pipeline-criteria.sh" "$@"
 }
@@ -2735,6 +2753,110 @@ EOF
   return 0
 }
 
+# _lc_tail FILE: the last lines of a run's output, as data.
+_lc_tail() {
+  echo "test output (data):"
+  tail -n 30 "$1" 2>/dev/null | tr -d '\000-\010\013-\037\177' | cut -c1-200 | sed 's/^/  /'
+}
+
+# label-check ISSUE: qa-run's head run and map, for the developer, before a PR or
+# a review is paid for. It judges only what the runner printed.
+cmd_label_check() {
+  local issue="${1:-}" top tmp
+  [ $# -eq 1 ] || usage
+  case "$issue" in ''|*[!0-9]*) usage ;; esac
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pipeline-criteria: label-check: not inside a git checkout" >&2; return 1; }
+  cd "$top" || return 1
+  _VERB=label-check
+  if [ -f "$SCRIPT_DIR/pipeline-cfg-cache.sh" ]; then
+    # shellcheck source=pipeline-cfg-cache.sh
+    . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  else
+    cfg() { :; }
+  fi
+  if _slots_wanted; then _admitted label-check "$issue"; return $?; fi
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-label-check.XXXXXX")" && [ -d "$tmp" ] \
+    || { echo "pipeline-criteria: label-check: no scratch directory" >&2; return 1; }
+  if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  _verify_base_set
+
+  local spec="$tmp/spec.md" table paths filters refused found spec_why suite_ids
+  if ! _spec_usable "$issue" "$spec"; then
+    printf 'label-check: BLOCKED spec: %s\n' "$spec_why"
+    return 4
+  fi
+  grep -Eq ' (test|same)$' <<<"$table" || { echo "label-check: skipped no (test) or (same) criteria"; return 0; }
+
+  # QA judges the commit: a Tests file that is not in it would prove nothing.
+  local p present=() n_bad=0
+  for p in ${paths[@]+"${paths[@]}"}; do
+    if [ -d "$p" ]; then
+      printf 'label-check: BLOCKED spec: Tests: path is a directory: %s\n' "$p"
+      return 4
+    elif [ ! -f "$p" ] || ! git cat-file -e "HEAD:$p" 2>/dev/null; then
+      echo "label-check: missing at HEAD: $p"; n_bad=$((n_bad + 1))
+    elif ! git --literal-pathspecs diff --quiet HEAD -- "$p" 2>/dev/null; then
+      echo "label-check: uncommitted changes: $p"; n_bad=$((n_bad + 1))
+    else
+      present+=("$p")
+    fi
+  done
+  if [ "$n_bad" -gt 0 ]; then
+    echo "label-check: FAIL $n_bad test file(s) missing or uncommitted; nothing ran"
+    return 1
+  fi
+
+  local runner vline runner_why runner_rc=0 c
+  _tc_load
+  _QA_READY=(); _QA_ENV_FAIL=""
+  while IFS= read -r c; do [ -z "$c" ] || _QA_READY+=("$c"); done <<EOF
+$(cfg verify.ready 2>/dev/null)
+EOF
+  _runner_pick . ${present[@]+"${present[@]}"} || runner_rc=$?
+  case "$runner_rc" in
+    4) printf 'label-check: BLOCKED spec: %s\n' "$runner_why"; return 4 ;;
+    3) echo "label-check: no tests/run-tests.sh and no test command in verify:"; return 3 ;;
+  esac
+
+  local bref mb run_rc=0 map id st n_miss=0 n_fail=0
+  _merge_base_of HEAD
+  _qa_pc_arm HEAD
+  _qa_exec "$tmp/head.out" ${present[@]+"${present[@]}"} || run_rc=$?
+  _qa_pc_disarm
+  if [ -n "$_QA_ENV_FAIL" ]; then
+    printf 'label-check: BLOCKED environment: %s\n' "$_QA_ENV_FAIL"
+    _lc_tail "$tmp/ready.out"
+    return 5
+  fi
+  map="$(cmd_map "$tmp/head.out" --spec "$spec")" && [ -n "$map" ] \
+    || { echo "label-check: FAIL could not map the test output"; return 1; }
+  while read -r id st; do
+    case "$st" in
+      pass) ;;
+      missing) echo "missing-label $id"; n_miss=$((n_miss + 1)) ;;
+      *) echo "failed $id"; n_fail=$((n_fail + 1)) ;;
+    esac
+  done <<<"$map"
+  if [ "$n_miss" -gt 0 ]; then
+    for p in ${present[@]+"${present[@]}"}; do
+      if _tc_pick "$p" && [ -n "${TC_PASS[$TC_SEL]}" ]; then
+        printf 'label-check: %s: a passing line must match %s ({n} is the criterion number)\n' "$p" "${TC_PASS[$TC_SEL]}"
+      else
+        printf 'label-check: %s: a passing line must start with: ok  AC<n>\n' "$p"
+      fi
+    done
+  fi
+  [ "$run_rc" -eq 0 ] || _lc_tail "$tmp/head.out"
+  if [ "$n_miss" -gt 0 ]; then
+    echo "label-check: GAP $n_miss"
+    return 1
+  elif [ "$n_fail" -gt 0 ] || [ "$run_rc" -ne 0 ]; then
+    echo "label-check: FAIL $n_fail criteria failed, run exited $run_rc"
+    return 1
+  fi
+  echo "label-check: ok"
+}
+
 # The throwaway worktree of red-check's red commit (removed on every path out).
 _RC_HOME=""
 _RC_WT=""
@@ -3217,6 +3339,7 @@ case "$sub" in
   spec-check) cmd_spec_check "$@" ;;
   spec-usable) cmd_spec_usable "$@" ;;
   placement) cmd_placement "$@" ;;
+  label-check) cmd_label_check "$@" ;;
   red-check) cmd_red_check "$@" ;;
   revise-spec) cmd_revise_spec "$@" ;;
   test-footprint) cmd_test_footprint "$@" ;;

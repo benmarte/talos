@@ -10,12 +10,16 @@ merge. Nothing else (a PR, a ready flag, a stage exit) is proof.
         --log LOG [--log LOG2 ...]
     python3 -I talos_throughput.py compare --log PILOT --since TS --until TS [--as-of TS]
         [--baseline-log OLD ...] --baseline-since TS --baseline-until TS [--baseline-as-of TS]
+        [--review REVIEWS ...]
 
 `compare` sets a pilot window beside a historical one (the same logs unless
 `--baseline-log` is given) and judges the targets on work that started in each
-window. Its quality floor reads only `trial_quality` records an independent
-reviewer supplies: `repo`, `issue`, `pr`, `verdict` (PASS or FAIL) and `by`, with
-a `ts` no later than `--as-of`. A null is unknown, never a saving.
+window. Its quality floor is met only by `--review`, a JSONL file apart from the
+events logs, of the `trial_quality` records an independent reviewer supplies:
+`repo`, `issue`, `pr`, `verdict` (PASS or FAIL) and `by`, with a `ts` no later
+than `--as-of`. Such a record in an events log can only fail the floor. A null is
+unknown, never a saving, and any of a side's `blockers` rules a saving out. The
+decision is advice: it approves nothing.
 
 `handoffs` prints the new records for a collect state (pipeline-hooks.sh appends
 them), with `--list` only each candidate's `<pr> <issue> <head>`, so the driver
@@ -257,11 +261,13 @@ def dispatches(histories):
     A key starts with the repo, and is (repo, run, dispatch) for a full identity.
     An identity is joined across its repo's issues, so one reused by two issues
     is a conflict in `spent`, not two charges. A record without one belongs to
-    the last unfinished start of its issue and role. A verdict that names usage
-    but no launch is kept, for `spent` to call unknown."""
+    the last unfinished start of its issue and role, and the same completion
+    logged twice is one. A verdict that names usage but no launch is kept, for
+    `spent` to call unknown."""
     groups = {}
     for (repo, issue), records in histories:
         current = {}  # role: its latest group with no identity, and whether it completed
+        ended_by = set()  # the completions with no identity already charged
         for at, rec in records:
             event = rec.get("event")
             verdict = event in VERDICTS
@@ -271,6 +277,11 @@ def dispatches(histories):
             if key:
                 groups.setdefault((repo,) + key, []).append((at, rec))
             elif verdict or event in LAUNCH:
+                if event == "stage_complete":
+                    same = json.dumps(rec, sort_keys=True)
+                    if same in ended_by:
+                        continue
+                    ended_by.add(same)
                 role = str(rec.get("stage" if event in MARKERS else "role"))
                 group, ended = current.pop(role, (None, False))
                 if group is None or event == "stage_start" or (ended and not verdict):
@@ -282,12 +293,21 @@ def dispatches(histories):
             if any(rec["event"] in LAUNCH or count(rec.get("tokens")) is not None for _, rec in group))
 
 
+def conflicting(key, group):
+    """Whether the records of one full identity cannot be one dispatch: the
+    identity is reused or repeated, or names no valid role or issue."""
+    row = {"order": {}, "usage": {}, "wait": None}
+    return len(key) == 3 and not all(record(row, rec, rec["event"], n) for n, (_, rec) in enumerate(group, 1)
+                                     if rec["event"] != "stage_interrupted")
+
+
 def entry(key, group):
     """One dispatch, folded. `tokens` is its whole cost or None; `recorded` is
     what its launches did report, a lower bound (one figure per launch index, so
     a conflicting repeat is not added), or None when they reported nothing."""
     row = dict(repo=key[0], id="/".join(key[1:]) if len(key) == 3 else None, issues=set(), pr=None,
-               at=min(at for at, _ in group), start=None, launches=[], completed=False,
+               at=min(at for at, _ in group), last=max(at for at, _ in group),
+               ambiguous=conflicting(key, group), start=None, launches=[], completed=False,
                interrupted=False, verdict=None, tokens=spent(group), unit=None, origin="no_issue")
     first, approved, clean, best, ends = group[0][1], False, False, {}, []
     row["role"] = str(first.get("stage" if first["event"] in MARKERS + ("stage_effect",) else "role"))
@@ -329,9 +349,11 @@ def ledger(issues, loose):
 
     A transcript's `usage` record counts once per agent. It names no dispatch, so
     it is matched only when an issue and role have as many of them as dispatches
-    and no figure disagrees: it then fills a missing figure or repeats a known
-    one. Without any it is the stage_complete's own tokens that count. Usage of a
-    role with no dispatch is a launch of its own. Any other usage may or may not
+    and no figure or time disagrees: it then fills a missing figure (never that of
+    a conflicting identity or another PR) or repeats a known one. Without any it
+    is the stage_complete's own tokens that count. Usage of a role with no
+    dispatch is a launch of its own, unless only one of the two names an issue:
+    they may be the same launch. Any other usage may or may not
     be charged already, so it makes the totals it belongs to unknown."""
     histories = list(issues.items()) + list(loose.items())
     found = [entry(key, group) for key, group in dispatches(histories)]
@@ -353,27 +375,31 @@ def ledger(issues, loose):
                 agents[key]["tokens"] = None  # one agent, two figures
     for use in agents.values():
         roles[use["repo"], use["issue"], use["role"]].append(use)
-    own = []
+    own, held = [], {(d["repo"], d["role"], bool(d["issues"])) for d in found}
     for (repo, issue, role), uses in roles.items():
         mine = by_role[repo, issue, role]
         mine.sort(key=lambda d: d["at"])
         uses.sort(key=lambda u: u["at"])
-        if not mine:
+        if not mine and (repo, role, issue is None) in held:
+            stray += uses
+        elif not mine:
             for use in uses:
                 duration = talos_events.number(use["rec"].get("duration_s"))
                 own.append(dict(
                     repo=repo, id=None, issues={issue} if issue else set(), pr=count(use["rec"].get("pr")) or None,
-                    at=use["at"], start=None, completed=False, interrupted=False, verdict=None, unit=None,
+                    at=use["at"], last=use["at"], ambiguous=False, start=None, completed=False, interrupted=False, verdict=None, unit=None,
                     origin="no_issue", role=role, tokens=use["tokens"], recorded=use["tokens"], duration_s=duration,
                     passed=False, missing_launches=0, retries=0,
                     launches=[{"attempt_index": None, "tokens": use["tokens"], "outcome": "unrecorded",
                                "duration_s": duration}]))
-        elif len(mine) == len(uses) and all(None in (d["tokens"], u["tokens"]) or d["tokens"] == u["tokens"]
+        elif len(mine) == len(uses) and all((None in (d["tokens"], u["tokens"]) or d["tokens"] == u["tokens"])
+                                            and (not d["start"] or d["at"] <= u["at"])
                                             for d, u in zip(mine, uses)):
             for d, use in zip(mine, uses):
                 # Only a sole first launch: usage cannot say which retry it was.
                 if (d["tokens"] is None and use["tokens"] is not None and d["recorded"] in (None, use["tokens"])
-                        and len(mine) == 1 and not d["interrupted"] and not d["retries"]
+                        and len(mine) == 1 and not d["ambiguous"] and not d["interrupted"] and not d["retries"]
+                        and (None in (d["pr"], use["rec"].get("pr")) or d["pr"] == use["rec"]["pr"])
                         and len(d["launches"]) < 2 and not d["missing_launches"]):
                     d["tokens"] = d["recorded"] = use["tokens"]
                     for launch in d["launches"]:
@@ -488,7 +514,30 @@ def report(paths, since, until, as_of):
 
 # ── compare: a pilot window beside a historical one ──────────────────────────
 
-def units(issues, found, since, until):
+def reviewed(paths, logs):
+    """The (time, failed, (repo, issue, pr), verdict) of each supplied review, in
+    time order, a FAIL last. A file that is an events log, or holds anything but
+    whole reviews by someone who is no pipeline role, is refused."""
+    out = []
+    for path in map(Path, paths):
+        try:
+            if any(path.samefile(log) for log in logs if Path(log).is_file()):
+                sys.exit("talos-throughput: --review needs a file apart from the events logs: %s" % path)
+            lines = path.read_text(encoding="utf-8").split("\n")
+        except (OSError, ValueError):
+            sys.exit("talos-throughput: cannot read the review: %s" % path)
+        for line in filter(str.strip, lines):
+            rec = talos_events.parse_line(line) or {}
+            at, repo, by, verdict = stamp(rec.get("ts")), rec.get("repo"), rec.get("by"), rec.get("verdict")
+            if (rec.get("event") != "trial_quality" or at is None or not isinstance(repo, str) or not repo
+                    or not count(rec.get("issue")) or not count(rec.get("pr")) or verdict not in ("PASS", "FAIL")
+                    or not isinstance(by, str) or by.strip().lower() in ("", "orchestrator", *VERDICTS)):
+                sys.exit("talos-throughput: not an independent trial_quality review: %s" % path)
+            out.append((at, verdict == "FAIL", (repo, str(rec["issue"]), rec["pr"]), verdict))
+    return sorted(out)
+
+
+def units(issues, found, since, until, reviews):
     """Each (issue, PR) as one piece of work, so an old PR of an issue and a new
     one are apart. A dispatch that names no PR belongs to the next PR its issue
     worked on, else to its only PR not merged by then, else to none.
@@ -530,17 +579,18 @@ def units(issues, found, since, until):
             passes = any(rec.get("event") == "qa" and rec.get("verdict") in PASSING["qa"]
                          and rec.get("pr") in (None, pr) for _, rec in records)
             local = any(d["role"] == "qa" and d["passed"] for d in work)
-            reviews = [rec["verdict"] for _, rec in records
-                       if rec.get("event") == "trial_quality" and pr and rec.get("pr") == pr
-                       and rec.get("verdict") in ("PASS", "FAIL")
-                       and isinstance(rec.get("by"), str) and rec["by"].strip()]
+            # The log's own word is no proof of quality: it can only fail the work.
+            failed = any(rec.get("event") == "trial_quality" and pr and rec.get("pr") == pr
+                         and rec.get("verdict") == "FAIL" for _, rec in records)
+            review = reviews.get(key + (pr,))
+            quality = review[1] if review and pr in merged and review[0] >= merged[pr] else None
             name = "%s#%s" % key + (" pr=%s" % pr if pr else "")
             for d in work:
                 d["unit"], d["origin"] = name, origin
             out.append(dict(name=name, key=key, pr=pr, work=work, origin=origin, merged=merged.get(pr),
                             rejected=pr is None and follow(records)["rejected"],
                             qa="local" if local else "remote_or_unproven" if passes else "missing",
-                            quality=reviews[-1] if reviews else None))
+                            quality="FAIL" if failed else quality))
     return out
 
 
@@ -566,16 +616,17 @@ def hotspots(work):
     return sorted(out, key=lambda r: (-r["repeat_dispatches"], -r["retries"], r["role"]))
 
 
-def side(paths, since, until, as_of):
+def side(paths, since, until, as_of, reviews=()):
     """One window of `compare`. `spend` is every dispatch begun in the window by
     origin. `cohort` is only the work that started in it, followed to as_of and
     with its failures charged: a carryover's earlier cost is outside the window,
-    so it is in neither the cost nor the completions."""
+    so it is in neither the cost nor the completions. `blockers` counts the
+    evidence that leaves the window's costs open to doubt."""
     issues, loose = load(paths, as_of)
     found, stray = ledger(issues, loose)
     within = lambda t: t is not None and since <= t < until
     begun = [d for d in found if within(d["at"])]
-    every = units(issues, found, since, until)
+    every = units(issues, found, since, until, {key: (at, verdict) for at, _, key, verdict in reviews if at <= as_of})
     rows = [u for u in every if within(u["merged"]) or any(within(d["at"]) for d in u["work"])]
     new = [u for u in rows if u["origin"] == "new"]
     work = list({id(d): d for u in new for d in u["work"]}.values())
@@ -587,6 +638,17 @@ def side(paths, since, until, as_of):
     gaps = {"qa_not_local": [u["name"] for u in merged if u["qa"] != "local"],
             "unmatched_usage": sum((u["repo"], u["issue"]) in keys for u in stray)}
     whole = not gaps["qa_not_local"] and not gaps["unmatched_usage"]
+    scope = {id(d): d for d in begun + work}.values()
+    orphans = [d for d in begun if d["completed"] and not d["start"]]
+    open_ = [d for d in begun if (d["start"] or d["interrupted"]) and not d["completed"]]
+    blockers = {
+        "unmatched_usage": sum(within(u["at"]) or (u["repo"], u["issue"]) in keys for u in stray),
+        "unkeyed_dispatches": sum(d["id"] is None for d in scope),
+        "ambiguous_identities": sum(d["ambiguous"] and d["at"] < until and d["last"] >= since for d in found),
+        "completions_without_start": sum(d["completed"] and not d["start"] for d in scope),
+        "no_issue_dispatches": sum(not d["issues"] for d in scope),
+        "unknown_origins": sum(u["origin"] == "unknown" for u in rows),
+    }
 
     def cost(values, recorded):
         total = total_of(values) if whole else None
@@ -607,16 +669,22 @@ def side(paths, since, until, as_of):
         "window": {"since": iso(since), "until": iso(until), "as_of": iso(as_of)},
         "dispatches": {
             "starts": sum(d["start"] is not None for d in begun),
+            "identified_starts": sum(d["start"] is not None and d["id"] is not None for d in begun),
+            "unkeyed_starts": sum(d["start"] is not None and d["id"] is None for d in begun),
             "completions": sum(d["completed"] for d in begun),
-            "completions_without_start": sum(d["completed"] and not d["start"] for d in begun),
+            "completions_without_start": len(orphans),
+            "tokens_without_start": total_of(d["recorded"] for d in orphans if d["recorded"] is not None),
+            "interrupted": sum(d["interrupted"] for d in open_),
+            "outstanding": sum(not d["interrupted"] for d in open_),
             "failed_launches": sum(launch["outcome"] == "failed" for launch in launches),
             "interrupted_launches": sum(launch["outcome"] == "interrupted" for launch in launches),
             "retries": sum(d["retries"] for d in begun),
             "missing_launches": sum(d["missing_launches"] for d in begun),
             "missing_completions": [
                 {"unit": d["unit"], "role": d["role"], "at": iso(d["at"]), "interrupted": d["interrupted"],
-                 "verdict": d["verdict"]} for d in begun if (d["start"] or d["interrupted"]) and not d["completed"]],
+                 "verdict": d["verdict"]} for d in open_],
         } if begun else None,
+        "blockers": blockers,
         "spend": {origin: charge([d for d in begun if d["origin"] == origin])
                   for origin in ("new", "carryover", "unknown", "no_issue")} if begun else None,
         "unmatched_usage": sum(within(u["at"]) for u in stray),
@@ -650,13 +718,13 @@ def side(paths, since, until, as_of):
 
 
 def judge(base, pilot, percent):
-    """Whether the pilot is `percent` below the baseline. What was recorded is a
-    lower bound: a gap in the baseline can only have hidden more cost, so it may
-    still be met, and a gap in the pilot can only make it worse, never met."""
+    """Whether the pilot is `percent` below the baseline: met only when both
+    totals are whole and not zero. What was recorded is a lower bound, so a pilot
+    with a gap may still be not_met."""
     total, low = "per_completed_issue", "recorded_per_completed_issue"
-    known = base[total] and pilot[total] is not None
+    known = base[total] and pilot[total]
     status = "unknown"
-    if pilot[total] is not None and base[low] and pilot[total] * 100 <= base[low] * (100 - percent):
+    if known and pilot[total] * 100 <= base[total] * (100 - percent):
         status = "met"
     elif base[total] is not None and pilot[low] is not None and pilot[low] * 100 > base[total] * (100 - percent):
         status = "not_met"
@@ -667,6 +735,10 @@ def judge(base, pilot, percent):
 def compare(baseline, pilot):
     old, new = baseline["cohort"], pilot["cohort"]
     checks = {name: judge(old[name], new[name], percent) for name, percent in TARGETS.items()}
+    if any(baseline["blockers"].values()) or any(pilot["blockers"].values()):
+        for check in checks.values():
+            check["reduction_percent"] = None
+            check["status"] = "unknown" if check["status"] == "met" else check["status"]
     # The floor is absolute: every pilot completion passes a review from outside
     # the pipeline, and no smaller share of the started issues completes.
     review, rates = new["quality"], (old["completion_rate"], new["completion_rate"])
@@ -676,7 +748,7 @@ def compare(baseline, pilot):
     enough = all((s["started_issues"] or 0) >= MIN_SAMPLE for s in (old, new))
     states = [check["status"] for check in checks.values()]
     decision = "unknown" if not enough else next((s for s in ("not_met", "unknown") if s in states), "met")
-    return {"decision": decision, "sample": {"minimum": MIN_SAMPLE, "sufficient": enough},
+    return {"decision": decision, "advisory": True, "sample": {"minimum": MIN_SAMPLE, "sufficient": enough},
             "checks": checks, "baseline": baseline, "pilot": pilot}
 
 
@@ -701,6 +773,7 @@ def main(argv):
     read.add_argument("--baseline-since", required=True)
     read.add_argument("--baseline-until", required=True)
     read.add_argument("--baseline-as-of")
+    read.add_argument("--review", action="append", default=[], help="independent trial_quality records, not an events log")
     args = parser.parse_args(argv)
     if args.verb == "handoffs":
         try:
@@ -727,7 +800,8 @@ def main(argv):
         shared = {Path(p).resolve() for p in logs} & {Path(p).resolve() for p in args.log}
         if shared and before[0] < times[1] and times[0] < before[1]:
             parser.error("the two windows of one log overlap")
-        result = compare(side(logs, *before), side(args.log, *times))
+        reviews = reviewed(args.review, logs + args.log)
+        result = compare(side(logs, *before, reviews), side(args.log, *times, reviews))
     print(json.dumps(result, indent=2))
     return 0
 

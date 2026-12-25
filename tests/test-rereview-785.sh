@@ -456,6 +456,53 @@ comments "owner1:$SANDBOX/f.tagged" "owner1:$SANDBOX/f.carried" "owner1:$SANDBOX
 render_rr reviewer
 assert_eq 1 "$(count_line "$PF" "Earlier finding at $SHA_DIV: $carried")" 'AC35 resolving one sha leaves the other open'
 
+# Repeated work, measured: the same finding open over two rounds, posted by the
+# driver's own validator. Before = the newest comment whole plus the earlier
+# finding line whole; after = the PREVIOUS section the prompt really carries.
+long="the retry timer still fires after a reload $(printf 'and writes the stale row again %.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"
+tags='[cause=timer; fix=cancel; test=reload]'
+round() {  # FILE ROLE SHA LINE [EXTRA EVIDENCE]: a structured findings comment
+  local verdict=FINDINGS; [ "$2" != reviewer ] || verdict=CHANGES
+  python3 -I -c 'import json, sys
+role, verdict, head, finding, extra, receipt = sys.argv[1:]
+print(json.dumps(dict(version=1, role=role, dispatch="1", head=head, verdict=verdict, summary="1 finding",
+                      evidence=[finding] + [s for s in (extra + "\n" + receipt).splitlines() if s])))' \
+    "$2" "$verdict" "$3" "- [Important] a.txt:$4 — $long$tags" "${5:-}" "$(receipt "$3")" > "$SANDBOX/result"
+  TALOS_DISPATCH_ID=1 TALOS_DISPATCH_SHA="$3" TALOS_RESULT_CONTEXT=x python3 -I -B "$TALOS_ROOT/scripts/talos_result.py" \
+    validate "$2" "$verdict" "$SANDBOX/result" "$1" "**Agent:** $2 (talos)" > /dev/null
+}
+for role in reviewer security adversarial; do
+  fixture
+  round "$SANDBOX/r.1" "$role" "$BASE_SHA" 1
+  round "$SANDBOX/r.2" "$role" "$SHA_A" 2 'Repro: reload twice'
+  comments "owner1:$SANDBOX/r.1" "owner1:$SANDBOX/r.2"
+  embed=--embed-change; [ "$role" != adversarial ] || embed=""
+  carried_render() { render "$role" --issue 468 --pr 77 ${embed:+"$embed"}; }
+  carried_render
+  is_delta "carried $role" "$SHA_A"
+  section PREVIOUS "$PF" > "$GOT"
+  before=$(($(wc -c < "$SANDBOX/r.2") + $(printf '\nEarlier finding at %s: - [Important] a.txt:1 — %s\n' "$BASE_SHA" "$long$tags" | wc -c)))
+  after=$(($(wc -c < "$GOT")))
+  if [ "$after" -gt 0 ] && [ $((after * 100)) -le $((before * 60)) ]; then pass "carried $role: repeated context $before -> $after bytes"
+  else fail "carried $role: at least 40% less repeated context" "$before -> $after bytes"; fi
+  assert_eq "1 1 1" "$(grep -Fc "$long" "$GOT") $(grep -Fxc 'Repro: reload twice' "$GOT") $(grep -Fxc "Earlier finding at $BASE_SHA: a.txt:1, stated above at a.txt:2" "$GOT")" \
+    "carried $role: the finding once, its repro, and the sha and site it is still open at"
+  # The cap is the same; what fits under it is a delta, no longer a whole-diff read.
+  cap=$((after + $(wc -c < "$DELTA_WANT")))
+  TALOS_PROMPT_CHANGE_MAX_BYTES="$cap" carried_render
+  is_delta "carried $role at a cap the repeats were over" "$SHA_A"
+done
+# Doubt keeps the whole line: other text, or one text at two current sites.
+round "$SANDBOX/r.2" reviewer "$SHA_A" 2 "- [Important] a.txt:3 — $long$tags"
+round "$SANDBOX/r.1" reviewer "$BASE_SHA" 1
+comments "owner1:$SANDBOX/r.1" "owner1:$SANDBOX/r.2"
+render_rr reviewer
+assert_eq 1 "$(count_line "$PF" "Earlier finding at $BASE_SHA: - [Important] a.txt:1 — $long$tags")" 'an ambiguous carried finding keeps its whole line'
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/r.1" "owner1:$SANDBOX/f.a"
+render_rr reviewer
+assert_eq 1 "$(count_line "$PF" "Earlier finding at $BASE_SHA: - [Important] a.txt:1 — $long$tags")" 'a finding the newest review does not restate keeps its whole line'
+
 # `prompt` computes the key itself, so an inline dispatch and `run` agree. It
 # binds the spec and the base's review guide, never the base sha.
 KEYORIGIN="$SANDBOX/keyorigin.git"

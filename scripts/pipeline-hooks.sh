@@ -18,7 +18,7 @@
 #          [--ci-runs N] [--model M] [--runner R] [--effort E]
 #          [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
 #          [--pool api|plan] [--batch-size N] [--attempt-index N]
-#        pipeline-hooks.sh stage_start <role> <issue> [--pr N]
+#        pipeline-hooks.sh stage_start <role> <issue> [--pr N] [--no-title]
 #        pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>
 #        pipeline-hooks.sh stage_interrupted <role> <issue> --attempt-index N [--pr N]
 #          [--runner R] [--duration-s N] [--writes F] [--qa-results F]
@@ -112,8 +112,9 @@
 # contract as stage_start: no hooks.post_stage command delays a stopping run.
 #
 # stage_start (#550) appends one `stage_start` event to the events log when a
-# stage is dispatched (talos.sh prompt calls it), so the status line
-# (talos-status.sh) can show the stage as running. It only appends: the
+# stage is dispatched, so the status line can show it running: by `talos.sh
+# prompt`, or by pipeline-agent.sh at the first runner launch of a standalone
+# stage (with --no-title: no provider call there). It only appends: the
 # hooks.post_stage command is not run, and the event is recorded under role
 # `orchestrator` (the dispatched role is in `stage`), so no cost or spend report
 # counts it as a stage run. Same events.enabled / events.path rules and
@@ -471,7 +472,7 @@ _HOOKS_SUMMARY_MAX=4096
 # _hooks_usage -- the usage text, shared by the bad-verb and missing-value exits.
 _hooks_usage() {
   echo "Usage: pipeline-hooks.sh pre_dispatch <role> <issue> [<pr>] [<worktree_path>] [files_hint...]" >&2
-  echo "       pipeline-hooks.sh stage_start <role> <issue> [--pr N]" >&2
+  echo "       pipeline-hooks.sh stage_start <role> <issue> [--pr N] [--no-title]" >&2
   echo "       pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>" >&2
   echo "       pipeline-hooks.sh stage_interrupted <role> <issue> --attempt-index N [--pr N] [--runner R] [--duration-s N] [--writes F] [--qa-results F]" >&2
   echo "       pipeline-hooks.sh run_end <stop line> [--issue N]" >&2
@@ -775,22 +776,24 @@ json.dump(payload, sys.stdout)
   return 0
 }
 
-# stage_start ROLE ISSUE [--pr N]: see the header.
+# stage_start ROLE ISSUE [--pr N] [--no-title]: see the header.
 stage_start() {
-  local role="${1:-}" issue="${2:-}" pr=""
+  local role="${1:-}" issue="${2:-}" pr="" title=1
   case "$role" in ''|*[!a-z-]*) _hooks_usage; exit 2 ;; esac
   case "$issue" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
   shift 2
   if [ "${1:-}" = "--pr" ]; then
     case "${2:-}" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
     pr="$2"
+    shift 2
   fi
+  [ "${1:-}" != "--no-title" ] || title=""
   _hooks_dispatch_context
   _hooks_stage_marker stage_start "$role" "$issue" "$pr"
   # #875: cache the issue's title for the project map, which makes no provider
   # call. Best effort: pipeline-meta.sh always exits 0 and a failed read is not
   # kept; nothing it prints reaches stdout.
-  if [ -f "$SCRIPT_DIR/pipeline-meta.sh" ]; then
+  if [ -n "$title" ] && [ -f "$SCRIPT_DIR/pipeline-meta.sh" ]; then
     bash "$SCRIPT_DIR/pipeline-meta.sh" --repo "$(cfg vcs.repo)" issue-title "$issue" >/dev/null 2>&1 || true
   fi
 }

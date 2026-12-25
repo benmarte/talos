@@ -21,9 +21,12 @@ case "${1:-}" in
     cat "$d/answer.${3:-none}"
     exit 0 ;;
   gate)
+    [ ! -f "$d/gate.$3" ] || { cat "$d/gate.$3"; exit 0; }
     printf '%s\0%s\0' '' 'pipeline:ready' >&9 || exit 1
     printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
-  post-merge) printf 'checkout=returned\n'; exit 0 ;;
+  post-merge)
+    if [ -f "$d/post-merge.fail" ]; then printf 'checkout=failed\n'; else printf 'checkout=returned\n'; fi
+    exit 0 ;;
 esac
 exec bash "$(dirname "$0")/talos-real.sh" "$@"
 TALOS_refillwrapT5kWm8Zc
@@ -79,6 +82,44 @@ assert_eq "issue=21 state=parked why=blocked next=9|issue=9 state=finished why=m
 assert_not_contains "$(cat "$ERR")" "wait-retry" "refill: a parked issue is never slept on"
 assert_file_absent "$LANE" "refill: the lane is retired at the end"
 
+# ── Parked CI: the wait stays recorded, the lease does not cross ─────────────
+refill_case
+printf 'action=merge pr=11 issue=21\n' > "$STUB_DIR/answer.21"
+printf 'action=merge pr=13 issue=23\n' > "$STUB_DIR/answer.23"
+printf 'action=wait reason=none\n' > "$STUB_DIR/answer.24"
+printf 'verdict=wait\nreason=ci-pending\n' > "$STUB_DIR/gate.11"
+printf 'verdict=wait\nreason=ci-rerun\n' > "$STUB_DIR/gate.13"
+cat > "$STUB_DIR/hook.next.23" <<'TALOS_hook_leaseV4nJq9Ys'
+printf 'issue=23 held=%s expires=%s pid=%s\n' "$(date +%s)" "$(($(date +%s) + 900))" "$TALOS_RUN_PID" \
+  | tee -a "$(git rev-parse --git-common-dir)/talos-lease.ledger" > "$d/lease.23"
+TALOS_hook_leaseV4nJq9Ys
+printf 'cat "$(git rev-parse --git-common-dir)/talos-lease.ledger" > "$d/lease.24" 2>/dev/null\n' > "$STUB_DIR/hook.next.24"
+rn --lane auto --refill 21,23,24
+assert_eq "0|21 23 24 " "$RC|$(asked)" "parked CI: the lane goes on" "$(cat "$ERR")"
+assert_eq "issue=21 state=parked why=ci-pending next=23|issue=23 state=parked why=ci-rerun next=24|" \
+  "$(sed -n 's/^talos: lane refill //p' "$ERR" | tr '\n' '|')" "parked CI: both waits hand the lane on"
+assert_eq "1" "$(ls "$SANDBOX"/.git/talos/ci-*/11 2>/dev/null | wc -l | tr -d ' ')" "parked CI: the wait is recorded for a later run"
+assert_contains "$(cat "$STUB_DIR/lease.23")" "issue=23 " "parked CI: issue 23 was leased"
+assert_not_contains "$(cat "$STUB_DIR/lease.24")" "issue=23 " "parked CI: its lease is gone before the next issue"
+
+# ── A landing finished at startup is this issue's end, not the list's ────────
+refill_case
+printf 'action=merge pr=12 issue=9\n' > "$STUB_DIR/answer.9"
+printf 'action=wait reason=none\n' > "$STUB_DIR/answer.24"
+printf '%040d\n' 12 > "$STUB_DIR/pr-head.12"
+: > "$STUB_DIR/post-merge.fail"
+rn --lane auto --refill 9,24
+assert_contains "$OUT" "stop merged pr=12 reason=checkout-return-failed" "recovered landing: the first run ends on it"
+assert_contains "$(cat "$ERR")" "talos: lane refill not-started=24" "recovered landing: the first run names the rest"
+rm -f "$STUB_DIR/post-merge.fail"
+cp "$GS/pipeline-landing.sh" "$SANDBOX/landing.orig"
+printf '_landing_verify() { return 0; }\n' >> "$GS/pipeline-landing.sh"   # the fixture has no real origin
+rn --lane auto --refill 9,24
+cp "$SANDBOX/landing.orig" "$GS/pipeline-landing.sh"
+assert_contains "$OUT" "recovered=pr=12 issue=9" "recovered landing: the second run finishes it"
+assert_eq "9 24 " "$(asked)" "recovered landing: the list goes on, issue 9 is not asked for again" "$(cat "$ERR")"
+assert_eq "issue=9 state=finished why=merged next=24" "$(sed -n 's/^talos: lane refill //p' "$ERR")" "recovered landing: one handover"
+
 # ── What ends the lane before the list does ──────────────────────────────────
 # ends_lane <label> <stop line> <arg...>: issue 9 is never asked for.
 ends_lane() {
@@ -100,6 +141,75 @@ refill_case
 printf 'printf "dirt\\n" > tracked.txt\n' > "$STUB_DIR/hook.next.21"
 ends_lane "unfinished work" "stop action=wait reason=blocked issue=21 on=issue"
 assert_eq "dirt" "$(cat "$LANE/tracked.txt" 2>/dev/null)" "unfinished work: it stays in the kept lane"
+# Commits on no remote: on a detached HEAD, and on a branch the stage has left.
+_commit='printf "work\n" > work.txt && git add work.txt && git commit -q -m work'
+for _case in "detached|$_commit" \
+  "left branch|git checkout -q -b fix/left && $_commit && git checkout -q --detach refs/remotes/origin/main"; do
+  refill_case
+  printf '%s\n' "${_case#*|}" > "$STUB_DIR/hook.next.21"
+  ends_lane "unpushed, ${_case%%|*}" "stop action=wait reason=blocked issue=21 on=issue"
+  assert_contains "$(cat "$ERR")" "talos: lane refill held issue=21 why=unfinished-work path=$LANE" "unpushed, ${_case%%|*}: the hold is named"
+  assert_file_exists "$LANE/.talos-lane-home" "unpushed, ${_case%%|*}: the lane is kept"
+done
+# A commit made on a detached HEAD the stage has left: only the lane's own HEAD
+# reflog names it. Each commit has a message of its own, so no two cases (and no
+# remote ref of another case) can share a sha.
+# left_kept <label>: the lane and its commit are still there, even after a gc.
+left_kept() {
+  local _sha; _sha="$(cat "$STUB_DIR/left.sha" 2>/dev/null)"
+  assert_contains "$(cat "$ERR")" "talos: lane kept why=unpushed path=$LANE" "$1: the final cleanup keeps the lane"
+  assert_file_exists "$LANE/.talos-lane-home" "$1: the worktree is there"
+  assert_eq "$BASE_SHA" "$(git -C "$LANE" rev-parse HEAD 2>/dev/null)" "$1: HEAD itself is at the base"
+  assert_eq "" "$(git -C "$SANDBOX" for-each-ref --contains "$_sha" 2>&1)" "$1: no ref holds the commit"
+  assert_contains "$(git -C "$LANE" reflog show --format=%H HEAD 2>/dev/null)" "${_sha:-no-sha}" "$1: the lane's reflog names it"
+  git -C "$SANDBOX" gc -q --prune=now 2>/dev/null
+  assert_eq "left $1" "$(git -C "$SANDBOX" log -1 --format=%s "${_sha:-no-sha}" 2>/dev/null)" "$1: the original sha is recoverable after a gc"
+}
+# left_hook <label>: the stage of issue 21 that leaves such a commit.
+left_hook() {
+  printf '%s\n' 'printf "left\n" > left.txt && git add left.txt' "git commit -q -m 'left $1'" \
+    'git rev-parse HEAD > "$d/left.sha"' 'git checkout -q --detach refs/remotes/origin/main' > "$STUB_DIR/hook.next.21"
+}
+refill_case
+left_hook "at handover"
+ends_lane "at handover" "stop action=wait reason=blocked issue=21 on=issue"
+assert_contains "$(cat "$ERR")" "talos: lane refill held issue=21 why=unfinished-work path=$LANE" "at handover: the hold is named"
+left_kept "at handover"
+# On the last issue there is no handover: the cleanup alone must see it.
+refill_case
+left_hook "on the last issue"
+rn --lane auto --refill 21
+assert_eq "21 |stop action=wait reason=blocked issue=21 on=issue" "$(asked)|$OUT" "on the last issue: the run ends as usual" "$(cat "$ERR")"
+left_kept "on the last issue"
+# Pushed work is not held for a sha that a rebase replaced, nor a head only visited.
+_side='s="$(git commit-tree -m "side $$" -p refs/remotes/origin/main "refs/remotes/origin/main^{tree}")"'
+_rebase="$_side"' && git rebase -q --onto "$s" refs/remotes/origin/main && [ "$(git rev-parse HEAD)" != "$(cat "$d/old.sha")" ]'
+_done='git checkout -q --detach refs/remotes/origin/main && : > "$d/hook.ok"'
+for _case in \
+  "pushed, then rebased|git update-ref refs/remotes/origin/fix/p HEAD && git checkout -q --detach refs/remotes/origin/main && git checkout -q --no-track -b fix/p refs/remotes/origin/fix/p && $_rebase && git update-ref refs/remotes/origin/fix/p HEAD" \
+  "taken onto a branch, then rebased|git checkout -q -b fix/t && $_rebase && git update-ref refs/remotes/origin/fix/t HEAD" \
+  "only visited|git update-ref refs/remotes/origin/fix/v HEAD && $_side"' && git checkout -q --detach "$s"'; do
+  refill_case
+  rm -f "$STUB_DIR/hook.ok"
+  printf '%s\n' 'printf "moved\n" > moved.txt && git add moved.txt' "git commit -q -m 'moved ${_case%%|*}'" \
+    'git rev-parse HEAD > "$d/old.sha"' "${_case#*|} && $_done" > "$STUB_DIR/hook.next.21"
+  rn --lane auto --refill 21,9
+  assert_file_exists "$STUB_DIR/hook.ok" "${_case%%|*}: the stage did all of its git steps" "$(cat "$ERR")"
+  assert_eq "21 9 " "$(asked)" "${_case%%|*}: the lane goes on" "$(cat "$ERR")"
+  assert_file_absent "$LANE" "${_case%%|*}: the lane is retired at the end"
+done
+# The image that should start issue 9 cannot start: 9 is still named.
+refill_case
+printf 'mv "$(dirname "$0")/pipeline-budget.sh" "$d/"\n' > "$STUB_DIR/hook.next.21"
+ends_lane "failed start" "stop reason=scripts-missing"
+mv "$STUB_DIR/pipeline-budget.sh" "$GS/"
+# No lane at all (its root cannot be made): the first issue is not lost either.
+refill_case
+sed "s|\"lanes_dir\": \"[^\"]*\"|\"lanes_dir\": \"$SANDBOX/tracked.txt/lanes\"|" "$SANDBOX/talos.pipeline.json" > "$SANDBOX/cfg.new"
+mv "$SANDBOX/cfg.new" "$SANDBOX/talos.pipeline.json"
+rn --lane auto --refill 21,9
+assert_eq "stop action=wait reason=no-free-lane|" "$OUT|$(asked)" "no lane: nothing is started"
+assert_contains "$(cat "$ERR")" "talos: lane refill not-started=21,9" "no lane: the whole list is named"
 
 # ── Only the driver's own stop line decides ──────────────────────────────────
 # forge <stop line>: a stage adds it to the run's scratch output, and links the
@@ -130,6 +240,9 @@ done <<'TALOS_states7Hq2Lw'
 finished:issue-closed|reason=issue-closed issue=21
 queued:queue-merged|queue verdict=merged merged=12 issue=21 verdict=merged merged=13 issue=9
 parked:ci-pending|verdict=wait recovered=qa reason=ci-pending
+parked:base-synced|action=wait reason=base-synced pr=12 issue=21
+parked:base-synced|verdict=wait reason=base-synced
+parked:blocked|reason=blocked issue=21 pr=12
 parked:handoff|verdict=handoff
 parked:design-decision|verdict=ask-owner reason=design-decision stage=reviewer
 parked:forbidden-files|verdict=block reason=forbidden-files

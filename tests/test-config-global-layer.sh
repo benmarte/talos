@@ -90,6 +90,7 @@ merge.union_paths
 observers
 pipeline.risk_areas
 pipeline.role_pilot_issue
+pipeline.role_pilot_issues
 pipeline.stage_when.*
 pipeline.stages
 qa.browser

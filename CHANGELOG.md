@@ -3,6 +3,12 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): keep unstarted issues visible across failed lane handovers and continue past recovered merges without abandoning unpushed work.
+- fix(events): separate adapter prompt rendering from launches and match standalone agent attempts to their issue when `TALOS_ISSUE` is set.
+- fix(measurement): require separate post-merge reviews and complete evidence in both windows before reporting that a trial met its savings targets.
+- fix(developer): `pipeline-criteria.sh label-check <N>` identifies tests that pass without printing the labels QA needs.
+- feat(pilot): nominate a fixed group of routine issues with `pipeline.role_pilot_issues` without changing the default route or independent approvals.
+- perf(review): shorten repeated findings in trusted re-reviews while retaining earlier revisions, locations and access to the original reports.
 - feat(measurement): compare trial windows, distinguish carryovers and show repeated work, interrupted launches and missing usage.
 - feat(run): `run --lane auto --refill 21,9,23` moves a clean lane through an explicit list without retrying parked work.
 - fix(run): deriving the repository from the Git remote no longer invalidates a guarded run.

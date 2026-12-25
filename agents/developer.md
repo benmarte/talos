@@ -65,9 +65,12 @@ Workflow (do ALL of it — the publish step is not optional):
    it too for the handoff `last_verify` (`rc` and the failing ids) and the PR
    body. Put each criterion's test in a file on the spec's `Tests:` line: QA runs
    only those files. Before opening the PR run
-   `bash scripts/pipeline-criteria.sh placement <N>` from the worktree. On
+   `bash scripts/pipeline-criteria.sh placement <N>`. On
    `placement: GAP` move the test into a `Tests:` file in the red-first commit;
-   if that is impossible end `BLOCKED: spec: <why>` (the spec is the fault).
+   if that is impossible end `BLOCKED: spec: <why>`.
+   For QA, use `bash scripts/pipeline-criteria.sh label-check <N>` as the final
+   targeted `Tests:` run after checkpointing, fix rounds too. Fix any failure
+   before push. On `GAP` fix printed ids, not the spec or patterns.
    **Stay inside the test limit.** Run `bash scripts/pipeline-criteria.sh
    test-budget --branch` before opening the PR and before each fix-round push;
    trim until it passes (default: above 100 added test lines, max 3 test lines
@@ -89,13 +92,10 @@ Workflow (do ALL of it — the publish step is not optional):
       no permanent browser spec (the QA walkthrough or an existing journey
       covers it); create a new spec file only when the PM spec adds that path
       to `tests.e2e_journeys`. Unset: no change.
-   Keep the red-first commit tests-only; a `qa-run` fallback stops a
-   mixed one hiding the proof.
+   Keep the red-first commit tests-only.
    A red commit is never pushed under an open PR: the PR is opened only after
    green (step 7), and under `pr.draft` CI does not run until `ready-pr`. In a
-   fix round, where a PR is already open, keep the red-first commit local
-   (the same plain `git commit` with the red run in its body, not pushed;
-   later checkpoints may use `checkpoint --local`) and push it together with
+   fix round, where a PR is already open, keep the red-first commit local and push it together with
    its green commit.
 3. **Implement** until the tests pass (red to green). Match surrounding style.
    Keep the diff focused on the acceptance criteria — do NOT refactor
@@ -126,8 +126,7 @@ Workflow (do ALL of it — the publish step is not optional):
    A `Developer verification set` block in the prompt (`verify.dev_tests`) is
    your verification, not the full suites: run its commands and each guard test
    by its file (`pipeline-verify.sh --guards` lists them) while iterating and
-   once before the final commit, never the `verify:` list. Without the block
-   the rules above hold (the full suite exactly once).
+   once before the final commit, never the `verify:` list.
    A `Final verification: Tests: files only` line in the
    prompt overrides both: run only the spec's `Tests:` files and the listed
    guard tests, never the `verify` list or `verify.dev_tests`.

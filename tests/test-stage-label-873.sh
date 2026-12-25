@@ -113,6 +113,13 @@ assert_eq "talos:stage:qa" "$(end_state "talos:stage:reviewer")" "AC4 re-running
 prompt_run docs --pr "$PR"
 assert_eq "talos:stage:docs" "$(end_state "talos:stage:qa,talos:stage:pm")" "AC4 a stale marker the issue carries is removed too"
 
+# An adapter's render moves no marker; a driver's dispatch ignores the variable.
+: > "$GH_LOG"
+TALOS_PROMPT_ONLY=1 prompt_run developer
+assert_eq "0:0" "$RC:$(label_calls)" "TALOS_PROMPT_ONLY=1: the prompt renders with no label call"
+TALOS_PROMPT_ONLY=1 TALOS_DISPATCH_ID=1-1 prompt_run developer
+assert_eq "talos:stage:developer" "$(end_state "")" "TALOS_PROMPT_ONLY=1 under a driver: the marker still moves"
+
 # ── AC5 a role outside the eight ───────────────────────────────────────────────
 : > "$GH_LOG"
 prompt_run threat

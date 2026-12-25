@@ -23,8 +23,8 @@
 #            verdict; a review/qa verdict that is not passing sends the work back:
 #            developer shows pending until it finishes again, and the gates after
 #            a new developer finish are pending too. merge is the `merged` event.
-#   running  a `stage_start` event (talos.sh prompt writes it, pipeline-hooks.sh
-#            stage_start) newer than the role's last finishing event and not
+#   running  a `stage_start` event (pipeline-hooks.sh, written when a stage is
+#            dispatched) newer than the role's last finishing event and not
 #            older than 6 hours (a crashed run's marker must not stay running).
 # The label is the newest running stage, else the first pending one, printed
 # as `stage: <name>` on the issue line (`talos idle` keeps no stage).

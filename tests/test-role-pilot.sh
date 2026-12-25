@@ -86,4 +86,50 @@ assert_contains "$report" 'epic planner' 'an epic still needs planning'
 assert_contains "$report" 'design designer' 'design is not absorbed by the validator'
 assert_contains "$report" 'risk pm threat' 'a risky issue still needs PM and threat modeling'
 assert_contains "$report" 'ambiguous pm' 'unspecified scope retains PM'
+# A group is an explicit list: exactly its numbers, with every exclusion kept.
+while read -r line; do
+  assert_eq "$line" "$(printf '%s\n' "$report" | grep -Fx -- "$line")" "group nomination: $line"
+done <<'CELLS'
+unlisted nominates - validator
+malformed nominates - validator
+group nominates 7,42 validator[pilot]
+group epic validator
+group design validator
+group area:auth validator
+group risk-pr reason=docs-paths pending=qa,docs,reviewer[pilot],security,adversarial
+CELLS
+# The list itself: typed, refused whole, repo-only and pinned for a run.
+make_sandbox || exit 1
+CFG_SH="$TALOS_ROOT/scripts/pipeline-config.sh"
+export TALOS_HOME="$SANDBOX/user" PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+mkdir -p "$TALOS_HOME" || exit 1
+group_cfg() { printf '{"pipeline": {"role_pilot_issue": 9, "role_pilot_issues": %s}}\n' "$1" > "$PIPELINE_CONFIG"; }
+group() { bash "$CFG_SH" "${1:-pipeline.role_pilot_issues}" 2>"$SANDBOX/err"; }
+dumped() { bash "$CFG_SH" --dump 2>"$SANDBOX/err" | tr '\0' '\n' | grep -c '^pipeline\.role_pilot_issues'; }
+in_run() {
+  env TALOS_RUN_PID="$$" TALOS_RUN_STARTED=2026-01-01T00:00:00Z PIPELINE_RUN_ID=fixture \
+    TALOS_RUN_PROJECT="$PIPELINE_CONFIG" "$@"
+}
+for bad in '"*"' '42' '{"a": 42}' '["*"]' '[42, "43"]' '[42, true]' '[42, 0]' '[-1]' '[1.5]' '[[42]]' '[null]' '[42, 42]'; do
+  group_cfg "$bad"
+  assert_eq '' "$(group)" "malformed list $bad nominates nothing"
+  assert_contains "$(cat "$SANDBOX/err")" 'pipeline.role_pilot_issues must be' "malformed list $bad is named"
+  assert_eq 0 "$(dumped)" "malformed list $bad never reaches cfg()"
+  assert_eq 9 "$(group pipeline.role_pilot_issue)" "malformed list $bad leaves the single nomination alone"
+done
+in_run bash "$CFG_SH" --pin-run main >/dev/null 2>&1
+assert_eq 3 "$?" 'a run refuses to start on a malformed list'
+group_cfg '[]'
+assert_eq '' "$(group)$(cat "$SANDBOX/err")" 'an empty list is off, without a warning'
+group_cfg '[7, 42]'
+assert_eq "$(printf '7\n42')" "$(group)" 'a valid list prints one issue per line'
+PIN="$(in_run bash "$CFG_SH" --pin-run main)"
+pinned() { in_run env TALOS_RUN_SEAL="${PIN%% *}" TALOS_RUN_POLICY="${PIN#* }" bash "$CFG_SH" pipeline.role_pilot_issues 2>&1; }
+assert_eq "$(printf '7\n42')" "$(pinned)" 'a run reads the list it was pinned with'
+group_cfg '[7, 42, 43]'
+assert_contains "$(pinned)" 'run-policy-input-changed' 'a list edited during a run is refused, not adopted'
+rm -f "$PIPELINE_CONFIG"
+unset PIPELINE_CONFIG
+printf '%s\n' '{"pipeline": {"role_pilot_issues": [42]}}' > "$TALOS_HOME/talos.pipeline.json"
+assert_eq '' "$(group)" 'the user-level file cannot nominate a group'
 finish

@@ -610,10 +610,24 @@ attempts 1 0 70 null "usage with no recorded dispatch is a launch of its own"
 : > "$LOG"
 cut_ 10:05 1 1-1 1
 attempts 1 1 null null "an interrupted launch with no start is unmeasured, not absent"
+: > "$LOG"
+began 10:00 1 1-1; began 10:01 1 1-1; use_ 10:20 1 a 70
+attempts 1 1 null null "usage does not fill a dispatch whose identity was used twice"
+: > "$LOG"
+start 10:30 1; use_ 10:20 1 a 70
+attempts 1 1 null null "usage older than the only start is not that start's"
+pm_() { ev "$1" stage_complete "$2" "\"role\":\"pm\",\"tokens\":$3"; }
+: > "$LOG"
+pm_ 10:00 5 50; pm_ 10:00 5 50
+attempts 1 0 50 null "one orphan completion logged twice is one charge"
+ev 10:01 usage null '"role":"pm","agent_id":"p","tokens":50'
+attempts 1 0 null null "usage with no issue may repeat an orphan completion: unknown, not two charges"
 
 # compare: a historical window (08:00) beside the pilot's (10:00).
+REVIEW="$SANDBOX/review.jsonl"   # the independent reviews, apart from the log
+: > "$REVIEW"
 bench() {
-  python3 -I "$TP" compare --log "$LOG" --baseline-since 2026-01-01T08:00:00Z --baseline-until 2026-01-01T10:00:00Z \
+  python3 -I "$TP" compare --log "$LOG" --review "$REVIEW" --baseline-since 2026-01-01T08:00:00Z --baseline-until 2026-01-01T10:00:00Z \
     --since 2026-01-01T10:00:00Z --until 2026-01-01T12:00:00Z --as-of 2026-01-01T13:00:00Z "$@"
 }
 # stage <HH:MM> <issue> <dispatch> <role> <tokens> [pr]: one finished launch, 60 s.
@@ -631,7 +645,7 @@ work() {
   stage "$1:20" "$2" "$2-2" qa 100 "$pr"
   disp "$1:20" qa "$2" "$2-2" "\"role\":\"qa\",\"verdict\":\"PASS\",\"pr\":$pr"
   merge_ "$1:30" "$2" "$pr"
-  ev "$1:40" trial_quality "$2" "\"pr\":$pr,\"verdict\":\"PASS\",\"by\":\"owner\""
+  LOG="$REVIEW" ev "$1:40" trial_quality "$2" "\"pr\":$pr,\"verdict\":\"PASS\",\"by\":\"owner\""
 }
 # states <report>: the decision, then the five checks.
 states() {
@@ -650,15 +664,55 @@ R="$(bench)"
 assert_eq "met met met met met met" "$(states "$R")" "compare: every target and the quality floor are met"
 assert_eq "33.3 200.0" "$(get "$R" checks.tokens.reduction_percent) $(get "$R" pilot.cohort.tokens.per_completed_issue)" \
   "compare: tokens per completed issue come from stage_complete"
+sed 's/T10:40/T10:05/' "$REVIEW" > "$SANDBOX/early.jsonl"
+assert_eq "unknown met met met unknown met" "$(states "$(REVIEW="$SANDBOX/early.jsonl"; bench)")" \
+  "compare: a pre-merge review cannot attest to the merged result"
 ev 12:40 trial_quality 11 '"pr":111,"verdict":"FAIL","by":"owner"'
 assert_eq "not_met met met met not_met met" "$(states "$(bench)")" "compare: one failed independent review breaks the floor"
+ev 12:41 trial_quality 11 '"pr":111,"verdict":"PASS","by":"owner"'
+assert_eq "not_met met met met not_met met" "$(states "$(bench)")" "compare: an in-log PASS cannot undo a reported failure"
 cp "$SANDBOX/even.jsonl" "$LOG"; began 11:30 30 30-1
 R="$(bench)"
 assert_eq "not_met unknown met unknown met not_met null 2000" \
   "$(states "$R") $(get "$R" pilot.cohort.tokens.total) $(get "$R" pilot.cohort.tokens.recorded)" \
   "compare: a pilot launch with no usage is never a saving"
 cp "$SANDBOX/even.jsonl" "$LOG"; began 09:30 30 30-1
-assert_eq "met met met met met met" "$(states "$(bench)")" "compare: a gap in the baseline can only hide more cost"
+assert_eq "unknown unknown met unknown met met" "$(states "$(bench)")" "compare: a gap in the baseline leaves the saving unknown"
+
+# gap <label> <function and arguments>: one doubtful record beside the 10+10 complete ones.
+gap() {
+  local label="$1"
+  shift
+  cp "$SANDBOX/even.jsonl" "$LOG"; "$@"
+  R="$(bench)"
+  assert_eq "unknown unknown unknown unknown met met null" "$(states "$R") $(get "$R" checks.dispatches.reduction_percent)" \
+    "compare: no saving beside $label"
+}
+gap "an orphan PM completion" pm_ 11:00 null 50
+gap "an orphan PM completion in the baseline" pm_ 09:00 null 50
+gap "an unkeyed start" start 11:00 11 docs
+gap "an identity that completed twice" ended 11:00 11 11-1 1 100
+gap "usage that fits no dispatch" use_ 11:00 11 z 5
+gap "a merge of unknown origin" merge_ 11:00 42 142
+sed 's/"tokens":100/"tokens":0/' "$SANDBOX/even.jsonl" > "$LOG"
+assert_eq "unknown unknown met met met met" "$(states "$(bench)")" "compare: a zero baseline is no saving"
+cp "$SANDBOX/even.jsonl" "$LOG"; : > "$SANDBOX/none.jsonl"
+assert_eq "unknown unknown unknown unknown met unknown" "$(states "$(bench --baseline-log "$SANDBOX/none.jsonl")")" \
+  "compare: a missing baseline is no saving"
+cat "$REVIEW" >> "$LOG"                              # the log's own PASS records
+assert_eq "unknown met met met unknown met" "$(states "$(REVIEW="$SANDBOX/none.jsonl"; bench)")" \
+  "compare: a PASS in the events log is not an independent review"
+sed 's/"by":"owner"/"by":"qa"/' "$REVIEW" > "$SANDBOX/self.jsonl"
+for f in "$LOG" "$SANDBOX/even.jsonl" "$SANDBOX/self.jsonl"; do
+  assert_eq "refused" "$(bench --review "$f" 2>/dev/null || echo refused)" "compare: ${f##*/} is refused as a review"
+done
+
+# What a live window holds: a keyed start cut off, an unkeyed one still out, an orphan logged twice.
+: > "$LOG"
+began 10:00 1 1-1; cut_ 10:10 1 1-1 1; start 10:05 1 qa; pm_ 10:20 null 50; pm_ 10:20 null 50
+D="$(get "$(bench)" pilot.dispatches)"
+assert_eq "2 1 1 1 1 1 50" "$(for k in starts identified_starts unkeyed_starts interrupted outstanding completions_without_start tokens_without_start; do get "$D" "$k"; done | xargs)" \
+  "compare: identified, unkeyed, interrupted, outstanding and orphan dispatches are apart"
 
 # Carryovers, an unexplained merge, and a second PR of one issue.
 : > "$LOG"

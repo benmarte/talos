@@ -1836,6 +1836,22 @@ def _validate_journeys(key, value):
     )
     return None
 
+# pipeline.role_pilot_issues: distinct issue numbers, named one by one. No
+# wildcard, range or string: a malformed list is refused whole, never in part.
+def _validate_pilot_issues(key, value):
+    if key != "pipeline.role_pilot_issues" or value is None:
+        return value
+    if (isinstance(value, list) and all(type(v) is int and v > 0 for v in value)
+            and len(set(value)) == len(value)):
+        return value
+    if _running:
+        _reject()
+    sys.stderr.write(
+        "pipeline-config: pipeline.role_pilot_issues must be a list of distinct "
+        "positive issue numbers -- got: %r -- reading it as unset\n" % (value,)
+    )
+    return None
+
 # tests.budget.* (#1374): each rule key stands alone; an invalid value warns
 # once on stderr and reads as unset.
 def _validate_budget(key, value):
@@ -1926,6 +1942,7 @@ def _validate_observers(key, value):
 def _lookup(key, default, no_default):
     value = _validate_dev_tests(key, walk(cfg, key.split(".")))
     value = _validate_journeys(key, value)
+    value = _validate_pilot_issues(key, value)
     value = _validate_budget(key, value)
     value = _validate_observers(key, value)
     # "verify" is historically a flat list of shell commands; the dict form
@@ -2015,11 +2032,13 @@ def _dump(env_keys, secrets_path):
         del flat["verify.dev_tests"]
 
     # Judged on the unflattened value: a refused mapping was flattened into
-    # tests.e2e_journeys.<k> pairs, and those go too.
-    _journeys = walk(cfg, ["tests", "e2e_journeys"])
-    if _journeys is not None and _validate_journeys("tests.e2e_journeys", _journeys) is None:
-        for _jkey in [k for k in flat if (k + ".").startswith("tests.e2e_journeys.")]:
-            del flat[_jkey]
+    # <key>.<k> pairs, and those go too.
+    for _lkey, _lcheck in (("tests.e2e_journeys", _validate_journeys),
+                           ("pipeline.role_pilot_issues", _validate_pilot_issues)):
+        _listed = walk(cfg, _lkey.split("."))
+        if _listed is not None and _lcheck(_lkey, _listed) is None:
+            for _gone in [k for k in flat if (k + ".").startswith(_lkey + ".")]:
+                del flat[_gone]
 
     for _bname in ("max_test_to_prod_ratio", "free_test_lines", "forbid_ticket_named_files",
                    "forbid_ticket_named_funcs", "browser_specs_only_for_journeys",

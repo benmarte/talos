@@ -4,8 +4,8 @@
 #   (a) pipeline-hooks.sh stage_start <role> <issue> [--pr N]: one event line in
 #       the events log (role orchestrator, so no cost/spend report counts it),
 #       never the hooks.post_stage command, nothing when events.enabled is false
-#   (b) talos.sh prompt <role> ...: the one dispatch point (the playbook and
-#       `talos.sh run` both render the stage prompt there) writes it
+#   (b) talos.sh prompt <role> ... writes it once the prompt is rendered, except an
+#       adapter's TALOS_PROMPT_ONLY=1 render outside a driver
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -206,7 +206,7 @@ bash "$HOOKS" stage_start developer 5 --pr 7 2>/dev/null
 assert_eq "$BEFORE" "$(bash "$EVENTS" cost --issue 5 --json)" "cost --json is unchanged by a stage_start"
 assert_eq "$LINE_BEFORE" "$(bash "$EVENTS" cost --issue 5 --line)" "cost --line is unchanged by a stage_start"
 
-# ── (b) talos.sh prompt is the dispatch point ───────────────────────────────
+# ── (b) talos.sh prompt writes it ───────────────────────────────────────────
 rm -f "$LOG"
 bash "$TALOS" prompt developer --issue 5 > "$SANDBOX/out" 2>"$SANDBOX/err"; RC=$?
 PF="$(sed -n 's/^prompt_file=//p' "$SANDBOX/out")"; [ -z "$PF" ] || rm -f "${PF:?}"
@@ -216,6 +216,7 @@ assert_eq "" "$(cat "$SANDBOX/err")" "and its stderr stays empty"
 assert_eq "1" "$(lines)" "prompt wrote one event"
 L="$(tail -n 1 "$LOG")"
 assert_eq "stage_start" "$(field "$L" event)" "prompt developer: stage_start"
+assert_eq "orchestrator" "$(field "$L" role)" "prompt developer: role orchestrator"
 assert_eq "developer" "$(field "$L" stage)" "prompt developer: stage developer"
 assert_eq "5" "$(field "$L" issue)" "prompt developer: issue"
 
@@ -224,12 +225,38 @@ PF="$(sed -n 's/^prompt_file=//p' "$SANDBOX/out")"; [ -z "$PF" ] || rm -f "${PF:
 L="$(tail -n 1 "$LOG")"
 assert_eq "qa" "$(field "$L" stage)" "prompt qa: stage qa"
 assert_eq "9" "$(field "$L" pr)" "prompt qa --pr 9: pr recorded"
+assert_eq "stage_start" "$(field "$L" event)" "prompt qa inline: stage_start"
+
+# An adapter's render starts nothing: pipeline-agent.sh writes the launch. A judge's
+# prompt still pins its head. Only the value 1 counts, and a driver's dispatch ignores it.
+rm -f "$LOG"
+preview() {  # <prompt args...>: one TALOS_PROMPT_ONLY=1 render, its text in $TEXT
+  TALOS_PROMPT_ONLY="${ONLY-1}" bash "$TALOS" prompt "$@" > "$SANDBOX/out" 2>/dev/null; RC=$?
+  PF="$(sed -n 's/^prompt_file=//p' "$SANDBOX/out")"; TEXT=""
+  [ -z "$PF" ] || { TEXT="$(cat "$PF")"; rm -f "${PF:?}"; }
+}
+preview developer --issue 5
+assert_eq "0" "$RC" "prompt only: developer renders"
+RECEIPT="$SANDBOX/.git/talos/stage-start/qa-pr9"; rm -f "$RECEIPT"
+preview qa --issue 5 --pr 9
+assert_eq "0" "$RC" "prompt only: qa renders"
+assert_eq "0" "$(lines)" "prompt only: no event of any kind"
+read -r _at SHA ID _rest < "$RECEIPT"
+assert_eq "$STUB_PR_HEAD_SHA" "$SHA" "prompt only: the fresh head is pinned"
+assert_contains "$TEXT" "TALOS_DISPATCH_ID=$ID TALOS_DISPATCH_SHA=$SHA" "prompt only: the prompt carries that pin"
+ONLY=0 preview developer --issue 5
+assert_eq "1" "$(lines)" "TALOS_PROMPT_ONLY=0 is an ordinary dispatch"
+export PIPELINE_RUN_ID=run-22 TALOS_DISPATCH_ID=22-1 TALOS_DISPATCH_SHA="$STUB_PR_HEAD_SHA"
+preview qa --issue 5 --pr 9
+unset PIPELINE_RUN_ID TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+L="$(tail -n 1 "$LOG")"
+assert_eq "2 stage_start qa run-22 22-1" "$(lines) $(field "$L" event) $(field "$L" stage) $(field "$L" run_id) $(field "$L" dispatch_id)" "a driver's dispatch ignores TALOS_PROMPT_ONLY"
 
 N="$(lines)"
 bash "$TALOS" prompt nonsense --issue 5 >/dev/null 2>&1; RC=$?
 assert_eq "2" "$RC" "an unknown role is still a usage stop"
 bash "$TALOS" prompt developer >/dev/null 2>&1
-assert_eq "$N" "$(lines)" "a prompt that does not render writes no stage_start"
+assert_eq "$N" "$(lines)" "a prompt that does not render writes no event"
 
 # A scripts dir without the hooks script still renders (an old partial install).
 mkdir -p "$SANDBOX/t-nohooks"

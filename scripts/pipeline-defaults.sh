@@ -199,6 +199,7 @@ issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any
 issues.prefer_current_sprint	bool	false	-	-	any
 pipeline.role_pilot_issue	int		-	-	repo
+pipeline.role_pilot_issues	list		-	-	repo
 pipeline.risk_areas	list		-	-	repo
 pipeline.stages	list		-	-	repo
 pipeline.stage_when.*	list		-	-	repo

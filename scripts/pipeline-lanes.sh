@@ -494,7 +494,9 @@ _talos_lane_add() {
 # is still held, then release it. Nothing on the image that goes on by exec.
 _talos_lane_end() {
   [ -z "${_TALOS_RUN_CONTINUES:-}" ] || return 0
-  case "${_RUN_REFILL:-}" in ,?*) echo "talos: lane refill not-started=${_RUN_REFILL#,}" >&2 ;; esac
+  local _left="${_RUN_REFILL_NEW:-}${_RUN_REFILL:-}"
+  _left="${_left#,}"
+  [ -z "${_left%,}" ] || echo "talos: lane refill not-started=${_left%,}" >&2
   _talos_lane_cleanup
   _talos_lane_release
 }
@@ -505,19 +507,63 @@ _talos_lane_release() {
   python3 -I -c "$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" 2>/dev/null || :
 }
 
-# _talos_lane_refs <lane>: the local branch refs this lane checked out, from its
+# _talos_lane_refs <lane> [since]: the local branch refs this lane checked out, from its
 # own HEAD reflog plus the branch it is on. refs/heads/ is shared by every
 # worktree of the repo, so it never says which branches are the lane's; logs/HEAD
-# is the lane's alone. rc 1 when the reflog cannot be read.
+# is the lane's alone. With [since] (unix seconds), only checkouts from then on.
+# rc 1 when the reflog cannot be read.
 _talos_lane_refs() {
   local _log _b
-  _log="$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null)" || return 1
+  _log="$(git -C "$1" reflog show --date=unix --format='%gd %gs' HEAD 2>/dev/null)" || return 1
   {
-    sed -n 's/^checkout: moving from [^ ]* to //p' <<<"$_log"
+    sed -n 's/^HEAD@{\([0-9]*\)} checkout: moving from [^ ]* to \(.*\)$/\1 \2/p' <<<"$_log" \
+      | awk -v since="${2:-0}" '$1 + 0 >= since + 0 { print $2 }'
     git -C "$1" symbolic-ref -q HEAD | sed 's|^refs/heads/||'
   } | sort -u | while IFS= read -r _b; do
     ! git -C "$1" show-ref --verify -q "refs/heads/$_b" || printf 'refs/heads/%s\n' "$_b"
   done
+}
+
+# _talos_lane_left_pushed <lane> <refs> [since]: 0 when no commit made on a
+# detached HEAD of this lane was left (since then) without being on a remote: no
+# branch names such a commit, only the lane's own HEAD reflog does. <refs> is
+# _talos_lane_refs's answer. Git names the full sha when a checkout leaves a
+# detached HEAD. Not counted:
+#   - a commit only visited (a fetched PR head), never made here;
+#   - one made on, or taken onto, a branch in <refs>: that branch is checked by
+#     itself, and a rebase of it leaves the old commit on no remote;
+#   - one a remote-tracking ref held before (its reflog): pushed, then rebased.
+# A fixed number of git calls, however many commits. 1 also when a read fails.
+_talos_lane_left_pushed() {
+  local _log _tips _o
+  _log="$(git -C "$1" reflog show --date=unix --format='%H %gd %gs' HEAD 2>/dev/null)" || return 1
+  # Newest first: the checkout read last says where the entries below it were made.
+  _tips="$(awk -v since="${3:-0}" '
+    /^refs\/heads\// { lane[$0] = 1; next }
+    $3 == "checkout:" && $4 == "moving" {
+      branch = (("refs/heads/" $6) in lane)
+      if (length($6) < 40 || $6 ~ /[^0-9a-f]/) next
+      t = $2; gsub(/[^0-9]/, "", t)
+      if ($1 == $6 && (("refs/heads/" $8) in lane)) taken[$6] = 1
+      else if (t + 0 >= since + 0) left[$6] = 1
+      next
+    }
+    branch { next }
+    {
+      m = $0; sub(/^[^ ]* [^ ]* ?/, "", m)
+      if (m ~ /^reset: / || m ~ /^[^:]*\((start|finish|abort)\):/) next
+      if (m ~ /^(merge|pull|rebase)[^:]*: Fast-forward$/ || m == "cherry-pick: fast-forward") next
+      made[$1] = 1
+    }
+    END {
+      for (s in left) if ((s in made) && !(s in taken)) print s
+      for (s in taken) print "^" s
+    }' <<<"$2"$'\n'"$_log")" || return 1
+  case "$_tips" in [0-9a-f]*) ;; *) return 0 ;; esac
+  _o="$({
+      printf '%s\n' "$_tips"
+      git -C "$1" rev-list -g --remotes 2>/dev/null | sed 's/^/^/'
+    } | git -C "$1" rev-list --max-count=1 --stdin --not --remotes 2>/dev/null)" && [ -z "$_o" ]
 }
 
 # _talos_lane_cleanup: at the run's final exit (never the image exec'd after a
@@ -556,6 +602,9 @@ _talos_lane_cleanup() {
         _o="$(git -C "$lane" rev-list "$_r" --not --remotes 2>/dev/null)" && [ -z "$_o" ] \
           || { _why=unpushed; break; }
       done
+      # A refill run also keeps a commit left on no branch, of any age: the reflog
+      # that still names it goes with the worktree.
+      [ -n "$_why" ] || [ -z "${_RUN_REFILL:-}" ] || _talos_lane_left_pushed "$lane" "$_refs" || _why=unpushed
     fi
     if [ -n "$_why" ]; then
       printf 'talos: lane kept why=%s path=%s\n' "$_why" "$lane" >&2
@@ -594,6 +643,8 @@ _talos_lane_detach() {
 # still decides eligibility, leases and caps. _RUN_REFILL holds the issues not
 # started yet, with a leading comma; `,` alone is refill with none left, and
 # empty is no refill. Each issue is started at most once per command.
+# _RUN_REFILL_NEW is the issue this image was given, until its first pass: a run
+# that ends before that (no lane, a failed start, a stop) names it as not started.
 
 # _talos_lane_refill_start <list>: check the list and take its first issue. Sets
 # the loop's _issue. A block found on an issue is never lifted for a fix round.
@@ -603,8 +654,19 @@ _talos_lane_refill_start() {
     && [ -z "$(tr ',' '\n' <<<"$1" | sort | uniq -d)" ] || _talos_stop usage 2
   _issue="${1%%,*}"
   _RUN_REFILL="${1#"$_issue"}"
-  _RUN_REFILL="${_RUN_REFILL:-,}"
+  _RUN_REFILL="${_RUN_REFILL:-,}" _RUN_REFILL_NEW="$_issue"
   _RUN_BLOCKS=""
+}
+
+# _talos_lane_refill_resume: what the image before this one left of the list.
+# Only an exec of the same process hands it over; no stage inherits it.
+_talos_lane_refill_resume() {
+  case "$_fresh:${TALOS_RUN_REFILL:-}" in
+    "0:$$:,"*)
+      _RUN_REFILL="${TALOS_RUN_REFILL#*:}"
+      [ "${TALOS_RUN_REFILL_NEW:-}" != "$$:$_issue" ] || _RUN_REFILL_NEW="$_issue" ;;
+  esac
+  unset TALOS_RUN_REFILL TALOS_RUN_REFILL_NEW
 }
 
 # _talos_lane_refill_state <stop line>: _state and _why when that end is about the
@@ -632,8 +694,8 @@ _talos_lane_refill_state() {
         case "$_k:$_r" in
           action=wait:blocked | action=wait:owner | action=wait:unassigned | action=wait:theirs \
             | action=wait:dependency | action=wait:batched | action=wait:human-merge | action=wait:lease \
-            | action=wait:ci | action=wait:ci-pending | action=wait:none \
-            | reason:stage-blocked | reason:spec-unusable | reason:qa-flaky | reason:duplicate-pr \
+            | action=wait:ci | action=wait:ci-pending | action=wait:none | action=wait:base-synced \
+            | verdict=wait:base-synced | verdict=wait:ci-rerun | reason:blocked | reason:stage-blocked | reason:spec-unusable | reason:qa-flaky | reason:duplicate-pr \
             | reason:fix-round-unchanged-head | reason:qa-fail-unchanged-head | reason:same-verdict-same-head \
             | verdict=wait:ci-pending | verdict=ask-owner:design-decision | verdict=ask-owner:ci-still-red \
             | verdict=block:forbidden-files | verdict=block:closing-keyword | verdict=block:pr-body-checklist \
@@ -659,6 +721,19 @@ with os.fdopen(fd, "wb") as f:
 os.replace(new, path)
 '
 
+# _talos_lane_refill_pushed: every local branch this run checked out in the lane,
+# and every detached HEAD it committed on and left, has all of its commits on a
+# remote. HEAD alone does not tell: a stage can leave it elsewhere. What was left
+# before the run (a hand home's branches) does not count.
+_talos_lane_refill_pushed() {
+  local _refs _r _o _since="${_RUN_SINCE%?????????}"
+  _refs="$(_talos_lane_refs "$_TALOS_LANE_DIR" "$_since")" || return 1
+  for _r in $_refs; do
+    _o="$(git -C "$_TALOS_LANE_DIR" rev-list "$_r" --not --remotes 2>/dev/null)" && [ -z "$_o" ] || return 1
+  done
+  _talos_lane_left_pushed "$_TALOS_LANE_DIR" "$_refs" "$_since"
+}
+
 # _talos_lane_refill: the run on one issue ended. Go on with the next one in this
 # lane (never returns), or return and let the run end as it did. The lane is
 # handed over only clean, with all of its commits on a remote, and at the base.
@@ -678,7 +753,7 @@ _talos_lane_refill() {
     _talos_emit stop "$_end"
     return 0
   fi
-  if ! { _talos_ci_clean && _talos_lane_detach "$_TALOS_LANE_DIR" \
+  if ! { _talos_ci_clean && _talos_lane_refill_pushed && _talos_lane_detach "$_TALOS_LANE_DIR" \
       && git -C "$_TALOS_LANE_DIR" checkout -q --detach "refs/remotes/origin/$(_talos_base_branch)" 2>/dev/null; }; then
     echo "talos: lane refill held issue=$_TALOS_RUN_ISSUE why=unfinished-work path=$_TALOS_LANE_DIR" >&2
     return 0
@@ -686,7 +761,8 @@ _talos_lane_refill() {
   python3 -I -c "$_TALOS_REFILL_PY" "$_TALOS_OUT" || return 0
   echo "talos: lane refill issue=$_TALOS_RUN_ISSUE state=$_state why=$_why next=$_next" >&2
   _rest="${_rest#"$_next"}"
-  _RUN_REFILL="${_rest:-,}" _RUN_MISS=""
+  _RUN_REFILL="${_rest:-,}" _RUN_REFILL_NEW="$_next" _RUN_MISS=""
+  export TALOS_RUN_REFILL_NEW="$$:$_next"
   _talos_lane clear
   # The pass is counted, so a list never outruns --max-iterations.
   _talos_run_continue "$_max" "$_iter" "$_next"

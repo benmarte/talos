@@ -618,6 +618,10 @@
           "type": "integer",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
         },
+        "role_pilot_issues": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
         "risk_areas": {
           "type": "array",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."

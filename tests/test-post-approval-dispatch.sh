@@ -42,7 +42,8 @@ cat > "$STUB_DIR/hook.reviewer.1" <<'HOOK'
 printf '%s %s\n' "${TALOS_DISPATCH_ID:-}" "${TALOS_DISPATCH_SHA:-}" > "$d/receipt"
 cp "$d/agent.stdin" "$d/review"
 HOOK
-rn --max-iterations 1
+TALOS_PROMPT_ONLY=1 rn --max-iterations 1
+assert_contains "$(journal)" 'hooks stage_start reviewer 9 --pr 12' 'the driver ignores TALOS_PROMPT_ONLY: its dispatch is started'
 assert_contains "$(cat "$STUB_DIR/review" 2>/dev/null)" '+reviewed-A' 'the reviewer was actually given diff A' "$OUT $(cat "$ERR")"
 read -r id sha < "$STUB_DIR/receipt" || exit 1
 post() {
@@ -116,6 +117,31 @@ STUB_PR_HEAD_SHA="$B" post post-verdict 12 qa --fail
 refused 'late inline QA failure cannot replace newer approval'
 STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
 refused 'superseded inline receipt stays stale even when the branch returns to A'
+
+# An adapter's render starts no stage but pins like any other: it replaces the
+# older receipt, and only its own identity can approve.
+unset TALOS_ROLE TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+printf '%s' "$A" > "$STUB_DIR/pr-head.12"
+: > "$STUB_DIR/journal"
+render qa
+older="$PIN"
+assert_contains "$(journal)" 'hooks stage_start qa 9 --pr 12' 'an inline dispatch is started'
+: > "$STUB_DIR/journal"
+TALOS_PROMPT_ONLY=1 render qa
+assert_eq 0 "$RC" 'an adapter render of QA succeeds'
+assert_not_contains "$(journal)" 'hooks stage_start' 'an adapter render starts no stage'
+STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
+refused 'an adapter render without its identity'
+read -r role_arg id_arg sha_arg <<< "$older"
+export "$role_arg" "$id_arg" "$sha_arg"
+STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
+refused 'the receipt an adapter render replaced'
+read -r role_arg id_arg sha_arg <<< "$PIN"
+export "$role_arg" "$id_arg" "$sha_arg"
+STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
+assert_eq 0 "$RC" 'the adapter render approves with its own fresh pin' "$OUT"
+printf '[]' > "$STUB_COMMENT_STORE"
+printf '%s' "$B" > "$STUB_DIR/pr-head.12"
 
 # #1744: the upsert edited an old comment, so all obsolete markers appear
 # *after* it. A crash can leave all their labels in place, or remove some.

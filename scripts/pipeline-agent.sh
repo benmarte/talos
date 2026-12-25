@@ -2190,12 +2190,47 @@ _usage_args() {
   # flushed.
   [ -z "$_AT_EFFORT" ] || printf '%s\n%s\n' --effort "$_AT_EFFORT"
 }
-# Record a failed attempt when another is about to start. Driver dispatches
-# and strict budgets need explicit gaps. The final attempt is stage_complete.
+# A standalone stage (no `talos.sh run`, no dispatch ID of the caller's) that names
+# its issue gets a run and dispatch ID of its own at its first runner launch, so its
+# start, retries and end join in the events log. The IDs are never exported to the
+# runner and never written to an approval receipt: they identify, they authorize
+# nothing. A caller that names no issue stays unattributed; nothing is guessed.
+unset _SA_RUN _SA_DISPATCH
+_SA_RUN="" _SA_DISPATCH=""
+# _stage_hook <pipeline-hooks.sh args...>: the hook under this stage's identity.
+_stage_hook() {
+  if [ -n "$_SA_DISPATCH" ]; then
+    PIPELINE_RUN_ID="$_SA_RUN" TALOS_DISPATCH_ID="$_SA_DISPATCH" TALOS_DISPATCH_SHA="" \
+      bash "$SCRIPT_DIR/pipeline-hooks.sh" "$@"
+  else
+    bash "$SCRIPT_DIR/pipeline-hooks.sh" "$@"
+  fi
+}
+# _launch_begin: called right before a runner is executed, after every check that
+# can still refuse it. Writes the stage_start once; a retry keeps the identity.
+_launch_begin() {
+  local _id
+  [ -z "$_SA_DISPATCH$_RUN_SAVES${TALOS_DISPATCH_ID:-}" ] || return 0
+  [[ "$TALOS_ISSUE_NUMBER" =~ ^[1-9][0-9]*$ && "$_stage_pr" =~ ^([1-9][0-9]*)?$ ]] || return 0
+  # The roles the event readers can join (talos_outcomes.py VERDICTS).
+  case "$ROLE" in
+    validator | planner | pm | designer | threat | developer | qa | reviewer | security | adversarial | docs) ;;
+    *) return 0 ;;
+  esac
+  [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
+  _id="$(date +%s)-$$-$RANDOM-$RANDOM"
+  [[ "$_id" =~ ^[0-9]+(-[0-9]+){3}$ ]] || return 0
+  _SA_RUN="standalone-$_id" _SA_DISPATCH="$_id"
+  _stage_hook stage_start "$ROLE" "$TALOS_ISSUE_NUMBER" ${_stage_pr:+--pr "$_stage_pr"} --no-title \
+    </dev/null >/dev/null 2>&1 || :
+}
+# Record a failed attempt when another is about to start. Identified dispatches
+# (a driver's or a standalone one) and strict budgets need explicit gaps, so one
+# with no usage is recorded too. The final attempt is stage_complete.
 _attempt_flush() {
   local _arg _args=()
   [ -n "$_AT_RUNNER" ] || return 0
-  [ -n "$_AT_TOKENS" ] || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] \
+  [ -n "$_AT_TOKENS$_SA_DISPATCH" ] || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] \
     || { [ -n "${PIPELINE_RUN_ID:-}" ] && [ -n "${TALOS_DISPATCH_ID:-}" ]; } || return 0
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   while IFS= read -r _arg; do
@@ -2203,7 +2238,7 @@ _attempt_flush() {
   done <<EOF
 $(_usage_args "$_AT_RUNNER")
 EOF
-  bash "$SCRIPT_DIR/pipeline-hooks.sh" post_stage stage_attempt "$ROLE" "$TALOS_ISSUE_NUMBER" \
+  _stage_hook post_stage stage_attempt "$ROLE" "$TALOS_ISSUE_NUMBER" \
     ${_stage_pr:+--pr "$_stage_pr"} --verdict FAIL --runner "$_AT_RUNNER" --effort "" ${_args[@]+"${_args[@]}"} || true
   _AT_RUNNER="" _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 }
@@ -2216,10 +2251,11 @@ _AT_LIVE="" _AT_WRITES=""
 _attempt_interrupted() {
   [ -n "$_AT_LIVE" ] && [ -n "$_AT_RUNNER" ] && [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
   _AT_LIVE=""
-  [ -n "${PIPELINE_RUN_ID:-}" ] && [ -n "${TALOS_DISPATCH_ID:-}" ] && [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
+  [ -n "$_SA_DISPATCH" ] || { [ -n "${PIPELINE_RUN_ID:-}" ] && [ -n "${TALOS_DISPATCH_ID:-}" ]; } || return 0
+  [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   local _qa=""
   [ "$ROLE" != qa ] || _qa="${TALOS_QA_RESULTS:-}"
-  bash "$SCRIPT_DIR/pipeline-hooks.sh" stage_interrupted "$ROLE" "$TALOS_ISSUE_NUMBER" ${_stage_pr:+--pr "$_stage_pr"} \
+  _stage_hook stage_interrupted "$ROLE" "$TALOS_ISSUE_NUMBER" ${_stage_pr:+--pr "$_stage_pr"} \
     --attempt-index "$_AT_INDEX" --runner "$_AT_RUNNER" --duration-s "$((SECONDS - _STAGE_T0))" \
     ${_AT_WRITES:+--writes "$_AT_WRITES"} ${_qa:+--qa-results "$_qa"} </dev/null >/dev/null 2>&1 || :
 }
@@ -2707,6 +2743,7 @@ case "$RUNNER" in
     if [ -n "$_UDIR" ]; then
       # #420: JSON output; its message text is printed below, as text mode would.
       _claude_perm_build
+      _launch_begin
       _cr_env _tmo claude -p --setting-sources project \
         ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} ${_CM_ARGS[@]+"${_CM_ARGS[@]}"} --output-format json \
         ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- <"$_PROMPT_FILE" >"$_UDIR/raw"
@@ -2714,6 +2751,7 @@ case "$RUNNER" in
       _usage_finish_claude "$_UDIR/raw"
     else
       _claude_perm_build
+      _launch_begin
       _cr_env _tmo claude -p --setting-sources project \
         ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} ${_CM_ARGS[@]+"${_CM_ARGS[@]}"} \
         ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- <"$_PROMPT_FILE"
@@ -2721,10 +2759,12 @@ case "$RUNNER" in
     fi
     ;;
   codex)
+    _launch_begin
     _tmo codex exec ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} - <"$_PROMPT_FILE"
     RC=$?
     ;;
   gemini)
+    _launch_begin
     _tmo gemini ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} <"$_PROMPT_FILE"
     RC=$?
     ;;
@@ -2737,12 +2777,14 @@ case "$RUNNER" in
       esac
       RC=1; return
     fi
+    _launch_begin
     _tmo agy ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} -p "$_AGY_PROMPT"
     RC=$?
     ;;
   pi)
     # pi print mode — one-shot headless stage (inline mode is the pi default;
     # this case exists for callers that want a single headless stage).
+    _launch_begin
     _tmo pi -p ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} <"$_PROMPT_FILE"
     RC=$?
     ;;
@@ -2754,6 +2796,7 @@ case "$RUNNER" in
       _AT_LIVE=""   # nothing was launched
       exit 1
     fi
+    _launch_begin
     # #420: the usage sidecar (see the header). A fresh directory per attempt;
     # an inherited TALOS_USAGE_FILE never reaches the runner.
     unset TALOS_USAGE_FILE
@@ -3358,7 +3401,7 @@ if [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ]; then
   done <<EOF
 $(_usage_args "$_PS_RUNNER")
 EOF
-  bash "$SCRIPT_DIR/pipeline-hooks.sh" "${_POST_STAGE_ARGS[@]}"
+  _stage_hook "${_POST_STAGE_ARGS[@]}"
 fi
 
 # #1207: the stage ended on the provider-quota classification -- every Claude
