@@ -43,7 +43,7 @@ verbs:
                                      prompt_file=<path>; --shape restamp (qa,
                                      reviewer, security, adversarial, docs)
                                      takes --restamp-file F; --embed-change
-                                     (reviewer, security, docs with --pr) puts
+                                     (review roles, docs with --pr) puts
                                      the spec and the PR diff in it, up to
                                      TALOS_PROMPT_CHANGE_MAX_BYTES (60000)
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]

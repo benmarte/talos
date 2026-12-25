@@ -1976,8 +1976,9 @@ def _lookup(key, default, no_default):
                 "security-relevant key\n" % key)
             sys.exit(3)
         print(default, end="")
-    elif key == "roles.required_when":
-        # The whole map as JSON (#835): `required-roles` judges its shape itself.
+    elif key in ("roles.required_when", "roles.independent_risk"):
+        # As JSON (#835): `required-roles` judges the shape itself, and can tell
+        # the boolean true from the string "true".
         import json
         print(json.dumps(value, separators=(",", ":")), end="")
     elif key == "pipeline.stage_when":
@@ -2323,7 +2324,7 @@ for row in sys.argv[3].splitlines():
     if len(cols) == 6 and cols[0].startswith("roles.") and cols[1] == "bool":
         role = cols[0][6:]
         value = roles.get(role)
-        switches[role] = cols[2] if value is None else value
+        switches[role] = cols[2] == "true" if value is None else value
 print(json.dumps({"stages": pipeline.get("stages", []),
                   "when": pipeline.get("stage_when", {}),
                   "roles": switches,

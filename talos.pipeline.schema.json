@@ -752,6 +752,11 @@
           "default": false,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "independent_risk": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
         "required_when": {
           "type": "object",
           "patternProperties": {

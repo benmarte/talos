@@ -146,7 +146,8 @@ APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:appr
 # The roles roles.required_when may skip (#835): qa and docs never are.
 REVIEW_ROLES = frozenset(('reviewer', 'security', 'adversarial'))
 REVIEW_WAIVER_RE = re.compile(
-    r'required-roles head=(\S+) roles=(\S+) skipped=(\S+) reason=no-match matched=- matched_count=0')
+    r'required-roles head=(\S+) roles=(\S+) skipped=(\S+) reason=(?:no-match matched=- matched_count=0'
+    r'|partial matched=(.+) matched_count=([1-9][0-9]{0,2}|[12][0-9]{3}))\n?')
 APPROVAL_LABEL = dict(APPROVALS)
 # A PR at one of these stages waits on someone else and holds no lane (#1129, #1166).
 # A `human-merge` PR only once handed off: see `handoff_due` in read_prs.
@@ -239,6 +240,9 @@ class StagePolicy:
             self.stages, self.when = validate_flow(cfg['stages'], cfg['when'])
             roles = cfg['roles']
             self.required_when = cfg['required_when']
+            # Anything but a boolean is None: it never lets a review role be skipped.
+            independent = roles.get('independent_risk')
+            self.independent_risk = independent if isinstance(independent, bool) else None
 
             def switched_on(role):
                 value = str(roles[role]).lower()
@@ -476,10 +480,11 @@ def required_enabled(n, head, enabled):
     """The enabled roles PR `n` needs under roles.required_when (#835): the one
     resolver is `pipeline-vcs.sh required-roles`. Only a review role the answer
     skips is dropped; a failed or unparsable answer, or one for another head,
-    drops nothing (every enabled role is required)."""
+    drops nothing (every enabled role is required). Only roles.independent_risk
+    allows a partial waiver. Under it the reviewer is never skipped, and an
+    answer that leaves out an enabled review role with no condition is malformed."""
     rc, out, _ = vcs('required-roles', str(n))
-    lines = out.splitlines()
-    m = REVIEW_WAIVER_RE.fullmatch(lines[0]) if rc == 0 and len(lines) == 1 else None
+    m = REVIEW_WAIVER_RE.fullmatch(out) if rc == 0 else None
     if not m or m.group(1) != head:
         return enabled
     try:
@@ -489,6 +494,18 @@ def required_enabled(n, head, enabled):
         return enabled
     if not skipped or not set(skipped).isdisjoint(needed):
         return enabled
+    policy = flow()
+    independent = policy.independent_risk
+    if independent is None or (independent and 'reviewer' in skipped):
+        return enabled
+    if independent and any(s in REVIEW_ROLES and not policy.when.get(s) and s not in needed + skipped
+                           for s in enabled):
+        return enabled
+    if m.group(4) is not None:
+        # At most 20 paths are listed. A path may itself hold a comma.
+        paths = m.group(4).split(',')
+        if not independent or paths == ['-'] or not all(paths) or len(paths) < min(int(m.group(5)), 20):
+            return enabled
     return [s for s in enabled if s not in skipped]
 
 

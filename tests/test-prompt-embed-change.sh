@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # test-prompt-embed-change.sh -- `scripts/talos.sh prompt --embed-change` (#596).
 #
-# With the flag the reviewer, security and docs prompts carry the change
+# With the flag the review-role and docs prompts carry the change
 # itself: the spec and the PR diff (docs: the doc-relevant hunks) between
 # BEGIN and END lines that hold a token drawn for that render, so reading the
 # change costs the stage no tool call. This file pins, by criterion id:
-#   AC1  reviewer and security: the lead line, a SPEC and a DIFF section, byte
+#   AC1  each review role: the lead line, a SPEC and a DIFF section, byte
 #        for byte, stdout still the single `prompt_file=` line
 #   AC2  no `**PM spec:**` comment: the SPEC section is the issue body
 #   AC3  docs with --docs-paths-file: the listed files' diff sections and
@@ -17,7 +17,7 @@
 #        the data or none of it
 #   AC8  a failed read is the fallback line, never a failed prompt
 #   AC9  the flag is a usage error on any other role, shape, or without --pr
-#   AC10 `talos.sh run` passes it on a first-shape reviewer, security and docs
+#   AC10 `talos.sh run` passes it on a first-shape review-role and docs
 #        dispatch, and on no other
 # Every test runs on stubs under make_sandbox: no GitHub read, no LLM call.
 set -u
@@ -233,8 +233,8 @@ embedded() {
   assert_eq "1" "$(grep -Ec '^----- BEGIN DIFF [A-Za-z0-9]{16,} -----$' "$PF")" "$1"
 }
 
-# ── AC1: reviewer and security carry the spec and the whole diff ──────────────
-for role in reviewer security; do
+# ── AC1: each review role carries the spec and the whole diff ─────────────────
+for role in reviewer security adversarial; do
   vcs_fixture
   render "$role" --issue 468 --pr 77 --embed-change
   assert_eq "0" "$RC" "AC1 $role: the prompt renders (exit 0)"
@@ -260,7 +260,7 @@ for role in reviewer security; do
 done
 
 # ── AC2: no PM spec comment, the issue body is the spec ───────────────────────
-for role in reviewer security; do
+for role in reviewer security adversarial; do
   vcs_fixture
   cp "$FIX/issue-nospec.json" "$STUB_DIR/view-issue.468"
   render "$role" --issue 468 --pr 77 --embed-change
@@ -312,7 +312,7 @@ render reviewer --issue 468 --pr 77 --embed-change
 tok2="$(token "$PF")"
 if [ -n "$tok" ] && [ -n "$tok2" ] && [ "$tok" != "$tok2" ]; then pass "AC5 two renders of the same input carry different tokens"
 else fail "AC5 two renders of the same input carry different tokens" "first: ${tok:-<none>} | second: ${tok2:-<none>}"; fi
-for role in reviewer security docs; do
+for role in reviewer security adversarial docs; do
   vcs_fixture
   render "$role" --issue 468 --pr 77 --embed-change
   end="$(line_no "$PF" "----- END DIFF $(token "$PF") -----")"
@@ -325,7 +325,7 @@ for role in reviewer security docs; do
 done
 
 # ── AC7: the size cap, all of the data or none of it ──────────────────────────
-for role in reviewer security; do
+for role in reviewer security adversarial; do
   vcs_fixture
   TALOS_PROMPT_CHANGE_MAX_BYTES=$((SPEC_BYTES + DIFF_BYTES - 1)) render "$role" --issue 468 --pr 77 --embed-change
   fell_back "AC7 $role, one byte over the cap" too-large
@@ -368,7 +368,7 @@ for v in abc 0; do
 done
 
 # ── AC8: a failed read never fails the prompt ─────────────────────────────────
-for role in reviewer security; do
+for role in reviewer security adversarial; do
   vcs_fixture
   printf 1 > "$STUB_DIR/diff-pr.77.rc"
   render "$role" --issue 468 --pr 77 --embed-change
@@ -426,23 +426,23 @@ for role in validator pm developer planner; do
   usage_stop "$role" "$role" --issue 468 --embed-change
 done
 usage_stop "qa" qa --issue 468 --pr 77 --embed-change
-usage_stop "adversarial" adversarial --issue 468 --pr 77 --embed-change
-usage_stop "reviewer --shape restamp" reviewer --issue 468 --pr 77 --shape restamp --embed-change
-usage_stop "security --shape restamp" security --issue 468 --pr 77 --shape restamp --embed-change
-for role in reviewer security docs; do
+for role in reviewer security adversarial; do
+  usage_stop "$role --shape restamp" "$role" --issue 468 --pr 77 --shape restamp --embed-change
+done
+for role in reviewer security adversarial docs; do
   usage_stop "$role without --pr" "$role" --issue 468 --embed-change
 done
 
-# ── AC10: `talos.sh run` passes the flag on the three first-shape dispatches ──
+# ── AC10: `talos.sh run` passes the flag on those first-shape dispatches ──────
 # The run driver has no re-stamp dispatch of its own (a stale approval is a
 # first-shape review of the new head); the shaped dispatch it does make is the
 # developer's fix round, pinned below, and AC9 pins the restamp refusal.
 rn() { OUT_RUN="$(bash "$RUN" run "$@" 2>"$ERR" < /dev/null)"; RC=$?; }
-run_fixture() {  # $1 = the collect stage of PR 12 (issue 9)
+run_fixture() {  # $1 = the collect stage of PR 12 (issue 9) ; $2 = extra roles members
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -f "$LEASE" "${LEASE:?}.lock.d"
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
-    > "$SANDBOX/talos.pipeline.json"
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true%s}, "pr": {"draft": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
+    "${2:-}" > "$SANDBOX/talos.pipeline.json"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
     "$1" > "$STUB_DIR/collect.json"
   printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
@@ -456,19 +456,19 @@ no_begin() {  # ROLE LABEL: the prompt that role received holds no BEGIN line
   assert_eq "0" "$(grep -c '^----- BEGIN ' "$STUB_DIR/prompt.$1" 2>/dev/null)" "$2"
 }
 
-# A reviewer CHANGES under pr.draft: security reviews the same head in the
-# batch, then the developer gets its fix round.
-run_fixture reviewer
+# A reviewer CHANGES under pr.draft: security and adversarial review the same
+# head in the batch, then the developer gets its fix round.
+run_fixture reviewer ', "adversarial": true'
 printf 'CHANGES: 1 findings\n1. scripts/x.sh:12 asserts nothing\n' > "$STUB_DIR/message.reviewer"
-printf 'CLEAR: nothing exploitable\n' > "$STUB_DIR/message.security"
+printf 'CLEAR: nothing exploitable\n' | tee "$STUB_DIR/message.security" > "$STUB_DIR/message.adversarial"
 printf 'https://github.com/acme/widget/pull/12\nfixed the findings\n' > "$STUB_DIR/message.developer"
 cat > "$STUB_DIR/hook.developer.1" <<'HOOK'
 printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"
 HOOK
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 1
-assert_eq "agent reviewer>agent security>agent developer" "$(grep '^agent ' "$STUB_DIR/journal" | tr '\n' '>' | sed 's/>$//')" \
-  "the run dispatched the reviewer, security in its batch and the developer's fix round"
-for role in reviewer security; do
+assert_eq "agent reviewer>agent security>agent adversarial>agent developer" "$(grep '^agent ' "$STUB_DIR/journal" | tr '\n' '>' | sed 's/>$//')" \
+  "the run dispatched the reviewer, the other reviews in its batch and the developer's fix round"
+for role in reviewer security adversarial; do
   : > "$GOT"
   [ ! -f "$STUB_DIR/prompt.$role" ] || section DIFF "$STUB_DIR/prompt.$role" > "$GOT"
   same_bytes "$FIX/diff" "$GOT" "AC10 the first-shape $role prompt of a run holds the DIFF section"

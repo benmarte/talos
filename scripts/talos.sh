@@ -386,20 +386,20 @@
 #         a required check is red there (#993); `--ci-sha <40 hex>` (#1137; `run`
 #         passes it for a queue-ejected round) adds the excerpt of that commit, the
 #         merge-queue candidate, first.
-#         `--embed-change` (#596; reviewer, security and docs, first shape, with
+#         `--embed-change` (#596; the review roles and docs, first shape, with
 #         --pr; anywhere else stop reason=usage) puts the change in the prompt:
 #         the spec (`view-issue --spec`: the latest `**PM spec:**` comment, else
-#         the issue body) and the `diff-pr` diff for reviewer and security, the
+#         the issue body) and the `diff-pr` diff for the review roles, the
 #         doc-relevant diff sections (the --docs-paths-file paths and
 #         CHANGELOG.md; the whole diff without the file) for docs, each between
 #         `----- BEGIN SPEC|DIFF <token> -----` and `----- END ... -----` lines
 #         whose token is new for every render and never part of the data. All of
 #         it or none: over TALOS_PROMPT_CHANGE_MAX_BYTES of data (env only,
 #         default 60000; not a positive integer means the default) or on a failed
-#         read, reviewer and security get one `Change: not embedded
+#         read, a review role gets one `Change: not embedded
 #         (too-large|fetch-failed)` line and docs the text it gets without the
-#         flag. `run` passes it on a first-shape reviewer, security and docs
-#         dispatch; without it every prompt renders as before.
+#         flag. `run` passes it on every first-shape dispatch of these roles; an
+#         adversarial prompt with a review key embeds the change without it too.
 #         Repo guides (#789; first shape): the reviewer, security and adversarial
 #         prompts carry REVIEW.md (key review.guide) and the qa prompt VERIFY.md
 #         (verify.guide) as repo guidance, read with plain git
@@ -409,7 +409,7 @@
 #         when cut. An explicit "" key, a missing file or ref: no block. An unsafe
 #         path: not read, one stderr line naming the key. A prompt with no guide
 #         is the one it was before.
-#         Re-review (#785; reviewer and security): when the stage already left
+#         Re-review (#785; the review roles): when the stage already left
 #         a marker on the PR (its `talos:reviewed` findings comment or its
 #         `talos:approval role=<stage>`, newest by list order, trusted authors
 #         only) the change is the delta since that sha instead: `reviewed_sha=`,
@@ -1367,7 +1367,7 @@ _talos_help_text() {
                                      prompt_file=<path>; --shape restamp (qa,
                                      reviewer, security, adversarial, docs)
                                      takes --restamp-file F; --embed-change
-                                     (reviewer, security, docs with --pr) puts
+                                     (review roles, docs with --pr) puts
                                      the spec and the PR diff in it, up to
                                      TALOS_PROMPT_CHANGE_MAX_BYTES (60000)
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
@@ -2246,14 +2246,34 @@ _talos_rw_set() {
 # line) and _RR_HEAD _RR_ROLES _RR_SKIPPED _RR_REASON _RR_MATCHED _RR_COUNT.
 _RR_OK=0
 _talos_roles_decide() {
+  local _r _on _TALOS_FLOW _TALOS_FLOW_STOP
   _RR_OK=0; _RR_HEAD=""; _RR_ROLES=""; _RR_SKIPPED=""; _RR_REASON=""; _RR_MATCHED=""; _RR_COUNT=""
   _talos_cap _vcs required-roles "$1"
   [ "$_RC" -eq 0 ] || return 0
   talos_review_decision "$_OUT" "${2:-}" || return 0
+  # Only roles.independent_risk allows a partial waiver; it never skips the reviewer.
+  # Read as JSON, not through cfg: the string "true" is not the boolean.
+  if [ "$_RR_SKIPPED" != - ]; then
+    case "$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.independent_risk 2> /dev/null):$_RR_REASON:,$_RR_SKIPPED," in
+      true:*,reviewer,*) return 0 ;;
+      true:*)
+        # An enabled review role with no condition is always named: an answer
+        # that leaves one out is malformed (as in pipeline-next.py).
+        _talos_flow_check || return 0
+        _on="${_TALOS_FLOW##*$'\n'enabled=}"
+        for _r in reviewer security adversarial; do
+          case ",$_on," in *",$_r,"*) ;; *) continue ;; esac
+          case "$_TALOS_FLOW" in *$'\n'"when=$_r="*) continue ;; esac
+          case ",$_RR_ROLES,$_RR_SKIPPED," in *",$_r,"*) ;; *) return 0 ;; esac
+        done ;;
+      false:no-match:*) ;;
+      *) return 0 ;;
+    esac
+  fi
   _RR_OK=1
 }
 
-# Only a verified no-match waiver can narrow the policy's active set.
+# Only a verified no-match or partial waiver can narrow the policy's active set.
 _talos_role_needed() {
   case ",$_TALOS_FLOW_ACTIVE," in *",$1,"*) ;; *) return 1 ;; esac
   [ "${_RR_OK:-0}" -eq 1 ] || return 0
@@ -2316,7 +2336,7 @@ _talos_roles_record() {
   _r="${_RR_ROLES//,/, }"
   [ "$_r" != "-" ] || _r=none
   _body="**Reviews this PR needs:** ${_r}."$'\n'
-  # Only reason=no-match skips a role.
+  # Only reason=no-match or partial skips a role.
   [ "$_RR_SKIPPED" = "-" ] \
     || _body="${_body}"$'\n'"Not needed: ${_RR_SKIPPED//,/, }. No changed file matches the ${_bt}roles.required_when${_bt} paths for a skipped review."$'\n'
   [ -z "$_list" ] || _body="${_body}"$'\n'"Matched paths (${_RR_COUNT}, at most 20 shown):"$'\n'"${_list}"
@@ -7019,9 +7039,9 @@ _talos_prompt() {
   case "$_spec" in pm | issue-body) : ;; *) _talos_stop usage 2 ;; esac
   [ "$_drv" -eq 0 ] || [ "$_role" = developer ] || _talos_stop usage 2
   [ -z "$_qrc" ] || { [ "$_role" = qa ] && [ -n "$_pr" ] && [ -n "$_wt" ]; } || _talos_stop usage 2
-  # #596: only the three first-shape prompts that read a PR's change take it.
+  # #596: only the first-shape prompts that read a PR's change take it.
   if [ "$_embed" -eq 1 ]; then
-    case "$_role" in reviewer | security | docs) : ;; *) _talos_stop usage 2 ;; esac
+    case "$_role" in reviewer | security | adversarial | docs) : ;; *) _talos_stop usage 2 ;; esac
     [ "$_shape" = first ] && [ -n "$_pr" ] || _talos_stop usage 2
   fi
   case "$_shape" in
@@ -7589,7 +7609,7 @@ _talos_prompt_finish() {
 
   case "$_role:$_draft" in
     reviewer:1 | security:1 | adversarial:1 | docs:1) _v="This is a draft review (#332): QA and CI have not run on" ;;
-    adversarial:0) _v="QA, review, and security passed" ;;
+    adversarial:0) _v="Independently review" ;;
     docs:0) _v="QA passed for" ;;
     reviewer:0 | security:0) _v="QA passed" ;;
     *) _v="" ;;
@@ -11791,9 +11811,9 @@ _talos_run_dispatch() {
   esac
   [ -z "$_dpf" ] || _pargs+=(--docs-paths-file "$_dpf")
   [ -z "$_drf" ] || _pargs+=(--restamp-file "$_drf")
-  # #596: the three stages that read the PR's change get it in a first-shape
+  # #596: the stages that read the PR's change get it in a first-shape
   # prompt, so reading it costs them no tool call.
-  case "$_role:$_shape" in reviewer: | security: | docs:) _pargs+=(--embed-change) ;; esac
+  case "$_role:$_shape" in reviewer: | security: | adversarial: | docs:) _pargs+=(--embed-change) ;; esac
   # #610: QA runs in the driver's own checkout, so its prompt names it.
   local _qawt="" _qrc="" _qprof=""
   if [ "$_role" = qa ]; then

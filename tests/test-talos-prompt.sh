@@ -393,7 +393,7 @@ text="$(body)"; drop
 assert_contains "$text" "You are the Reviewer. This is a draft review (#332): QA and CI have not run on PR #8 for issue #4." "reviewer --draft: the draft-review wording"
 render adversarial --issue 4 --pr 8
 text="$(body)"; drop
-assert_contains "$text" "QA, review, and security passed PR #8 for issue #4." "adversarial: QA, review, and security passed"
+assert_contains "$text" "You are the Adversarial Reviewer. Independently review PR #8 for issue #4." "adversarial: the lead claims no other role's pass"
 render docs --issue 4 --pr 8
 text="$(body)"; drop
 assert_contains "$text" "You are Documentation. QA passed for PR #8 for issue #4." "docs: QA passed for"

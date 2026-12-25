@@ -451,14 +451,21 @@
 #                                             One stdout line: `required-roles
 #                                             head=<sha> roles=<csv> skipped=<csv|->
 #                                             reason=<config-absent|no-match|matched|
-#                                             unclassified|unsupported-provider|
+#                                             partial|unclassified|unsupported-provider|
 #                                             config-invalid|files-unreadable>
 #                                             matched=<up to 20 paths|-> matched_count=<n>`.
 #                                             roles= is every enabled review role
 #                                             unless the key is set and no changed
 #                                             path matches any glob of any entry:
 #                                             then the roles that have an entry are
-#                                             skipped. Fails closed: an unreadable or
+#                                             skipped. With roles.independent_risk
+#                                             true, security and adversarial are each
+#                                             judged by their own entry (`partial`:
+#                                             some path matched, a role is skipped),
+#                                             the reviewer is never skipped, and a head
+#                                             that moved or a file count that differs
+#                                             from the PR's requires every role.
+#                                             Fails closed: an unreadable or
 #                                             empty file list, a path that is absolute
 #                                             or has `..`, a backslash or a control
 #                                             character, a rename whose previous name
@@ -16265,7 +16272,9 @@ fi
 # it again. stdin: the PR's changed files as the REST JSON array (filename, status,
 # previous_filename); env: RR_ENABLED (the enabled review roles, comma-joined),
 # RR_HEAD, RR_CONFIG (roles.required_when as JSON, empty when unset), RR_PROVIDER_OK
-# and RR_FILES_OK (1 when the provider is github / the files were read).
+# and RR_FILES_OK (1 when the provider is github / the files were read),
+# RR_INDEPENDENT (roles.independent_risk as JSON) and, for that mode, RR_CHANGED (the
+# PR's own changed_files, read after the list).
 _VCS_REQUIRED_ROLES_PY='
 import fnmatch, itertools, json, os, re, sys, unicodedata
 
@@ -16320,13 +16329,22 @@ if text in ("", "null", "{}"):
 if os.environ.get("RR_PROVIDER_OK") != "1":
     every("unsupported-provider")
 entries = config(text)
-if entries is None:
+independent = os.environ.get("RR_INDEPENDENT")
+if entries is None or independent not in ("true", "false"):
     every("config-invalid")
-globs = [v.lower() for gl in entries.values() for g in gl for v in variants(g)]
+independent = independent == "true"
+
+def segments_ok(p):
+    # Git has no empty or `.` segment: such a path is malformed, such a glob never matches.
+    return not independent or {"", "."}.isdisjoint(p.split("/"))
+
+if not all(segments_ok(g) for gl in entries.values() for g in gl):
+    every("config-invalid")
+globs = {r: [v.lower() for g in gl for v in variants(g)] for r, gl in entries.items()}
 
 def hits(path):
     low = path.lower()
-    return any(fnmatch.fnmatchcase(low, g) for g in globs)
+    return {r for r, gl in globs.items() if any(fnmatch.fnmatchcase(low, g) for g in gl)}
 
 if os.environ.get("RR_FILES_OK") != "1":
     every("files-unreadable")
@@ -16337,20 +16355,32 @@ except ValueError:
 # GitHub lists at most 3000 files of a PR: a list that long may be cut short.
 if not isinstance(files, list) or not files or len(files) >= 3000:
     every("files-unreadable")
-paths = []
+if independent and (head == "-" or os.environ.get("RR_CHANGED") != str(len(files))):
+    every("files-unreadable")
+hit = {}
 for f in files:
     p = f.get("filename") if isinstance(f, dict) else None
-    if not clean(p):
+    if not clean(p) or not segments_ok(p):
         every("unclassified")
     prev = f.get("previous_filename")
     if f.get("status") in ("renamed", "copied") or prev is not None:
-        if not clean(prev) or hits(prev):
+        if not clean(prev) or not segments_ok(prev) or hits(prev):
             every("unclassified")
-    paths.append(p)
-matched = [p for p in dict.fromkeys(paths) if hits(p)]
-if matched:
+    if independent and f.get("status") not in (
+            "added", "removed", "modified", "renamed", "copied", "changed", "unchanged"):
+        every("unclassified")
+    hit[p] = hits(p)
+if independent and len(hit) != len(files):
+    every("files-unreadable")
+matched = [p for p, roles in hit.items() if roles]
+if independent:
+    keep = {"reviewer"}.union(*hit.values())
+else:
+    keep = set(REVIEW if matched else ())
+skipped = [r for r in enabled if r in entries and r not in keep]
+if matched and not skipped:
     every("matched", matched)
-say([r for r in enabled if r not in entries], [r for r in enabled if r in entries], "no-match")
+say([r for r in enabled if r not in skipped], skipped, "partial" if matched else "no-match", matched)
 '
 
 # _vcs_pr_labels <pr>: the PR's labels, comma-joined (empty for none). Non-zero
@@ -16417,7 +16447,7 @@ _vcs_approval_roles() {
 # required-roles <n>: see the usage header. Handled before the provider dispatch,
 # so gitlab, azure and file answer too (every role, reason unsupported-provider).
 _vcs_required_roles() {
-  local _n="${ARGS[0]-}" _rt _en="" _head="" _files="[]" _pok=0 _fok=0 _role
+  local _n="${ARGS[0]-}" _rt _en="" _head="" _files="[]" _pok=0 _fok=0 _role _ind="" _pull _changed=""
   local _VCS_ACTIVE="${1:-}"
   case "$_n" in
     '' | *[!0-9]*) echo "pipeline-vcs: required-roles: PR number must be numeric (got '$_n')" >&2; exit 1 ;;
@@ -16434,14 +16464,27 @@ _vcs_required_roles() {
   # An unreadable config is a decision too: a string is no map, so config-invalid.
   _rt="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.required_when 2>/dev/null)" || _rt='"unreadable"'
   case "$_rt" in '' | '{}' | null) ;; *)
+    _ind="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.independent_risk 2>/dev/null)" || _ind=""
     case "$PROVIDER" in
       github | github-api)
         _pok=1
         _head="$(_gh_pull_cached "$_n" 2>/dev/null | _gh_field head.sha 2>/dev/null)" || _head=""
-        if _files="$(_gh_pages "$_GH_API/pulls/$_n/files?per_page=100" 2>/dev/null)"; then _fok=1; else _files="[]"; fi ;;
+        if _files="$(_gh_pages "$_GH_API/pulls/$_n/files?per_page=100" 2>/dev/null)"; then _fok=1; else _files="[]"; fi
+        # Read the PR again, uncached: the list must be whole and of this head.
+        # Any other answer leaves no head, so callers cannot use or record it.
+        if [ "$_ind:$_fok" = true:1 ]; then
+          _pull="$(_gh_try GET "$_GH_API/pulls/$_n" 2>/dev/null)" || _pull=""
+          [ "$(_gh_field head.sha <<< "$_pull" 2>/dev/null)" = "$_head" ] || _head=""
+          # Only a JSON integer is a count: not true, not "2".
+          _changed="$(python3 -I -c '
+import json, sys
+n = json.load(sys.stdin).get("changed_files")
+print(n if type(n) is int else "")' <<< "$_pull" 2>/dev/null)" || _changed=""
+        fi ;;
     esac ;;
   esac
   printf '%s' "$_files" | RR_ENABLED="$_en" RR_HEAD="$_head" RR_CONFIG="$_rt" RR_PROVIDER_OK="$_pok" RR_FILES_OK="$_fok" \
+    RR_INDEPENDENT="$_ind" RR_CHANGED="$_changed" \
     python3 -I -c "$_VCS_REQUIRED_ROLES_PY"
 }
 

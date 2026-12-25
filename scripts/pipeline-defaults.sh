@@ -220,6 +220,7 @@ roles.docs_mode	enum	auto	-	-	any
 roles.planner	bool	false	-	-	any
 roles.designer	bool	false	-	-	any
 roles.fix_on_first_findings	bool	false	-	-	any
+roles.independent_risk	bool	false	-	-	repo
 roles.required_when.*	list		-	-	repo
 design.approval	enum	none	-	-	any
 design.approvers	list		-	-	any

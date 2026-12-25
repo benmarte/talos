@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(review): opt-in, repo-only `roles.independent_risk` (default `false`) requires security and adversarial each only when a changed path matches that role's own `roles.required_when` globs. An enabled reviewer always runs, and unreadable or unknown data still requires every enabled role. Update every Talos install that works on the repo before setting it.
 - fix(qa): check the tested PR head before each evidence upload and comment. Refuse GitLab board moves that could remove a design hold (#1720, #1660).
 - fix(docs): carry a refused re-stamp into the next full docs review and clarify the verified no-change path for inline operators (#1735, #1744).
 - feat(run): `run --handoff` shows live and stopped lanes, unfinished work and where to continue. The clone keeps `talos-status.md` across worktree cleanup and reconciles interrupted drivers after restart.

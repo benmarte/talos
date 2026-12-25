@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-rereview-785.sh -- re-review of only the new commits, tagged findings (#785).
 #
-# On a fix round the reviewer and security prompts carry the delta since the
+# On a fix round the review-role prompts carry the delta since the
 # stage's last look (plus its previous comment) instead of the whole PR, and only
 # `Important` findings block. By id:
 #   AC1  no marker (first review): the SPEC and DIFF sections of today, byte for byte
@@ -561,6 +561,15 @@ fixture
 comments "owner1:$SANDBOX/f.sec" "owner1:$SANDBOX/ap.sec"
 render_rr reviewer
 is_full "AC7 a security marker never supplies the reviewer's sha" no-reviewed-sha
+# Adversarial too: another role's judgment never narrows its first review.
+render_rr adversarial
+is_full "AC7 only a security marker on the PR, adversarial" no-reviewed-sha
+fixture
+findings_body "$SANDBOX/f.adv" adversarial "$SHA_A"
+comments "owner1:$SANDBOX/f.adv" "owner1:$SANDBOX/ap.sec"
+render_rr adversarial
+is_delta "AC7 adversarial's own findings comment, with the flag" "$SHA_A"
+assert_not_contains "$(section PREVIOUS "$PF")" "security-" "AC7 adversarial gets no other role's report"
 
 # ── AC8: no PR file changed since the sha ─────────────────────────────────────
 g checkout -q -B merged-only "$SHA_A"
@@ -675,7 +684,7 @@ for role in reviewer security adversarial; do
   assert_contains "$t" 'lists every instance' "AC11 $role: a pattern names itself and lists every instance"
   assert_not_contains "$t" 'FOLLOW-UP:' "AC1 $role: no FOLLOW-UP line"
 done
-for role in reviewer security; do
+for role in reviewer security adversarial; do
   assert_contains "$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')" 'Re-review' "AC11 $role: the profile knows the Re-review block"
 done
 
