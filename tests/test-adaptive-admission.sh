@@ -407,26 +407,97 @@ SLEEP
 }
 provider_cases
 
-# Drive time locally: idle time following a quota cannot count as headroom.
-out="$(python3 -I - "$ADM" <<'PY'
+# #1738: the account limit rises on active admissions only. Time is driven
+# locally, through the real claim and its end; only the child is replaced.
+cat > "$SANDBOX/active.py" <<'TALOS_activeTz5Rb9Kc3Wn'
 import importlib.util, os, sys
-s = importlib.util.spec_from_file_location("adm",sys.argv[1])
+s = importlib.util.spec_from_file_location("adm", sys.argv[1])
 a = importlib.util.module_from_spec(s)
 s.loader.exec_module(a)
-def attempt(t, action):
-    a.time.time = lambda: t
-    return a.provider_slot("claude=2", "profile:timed:claude", "adaptive", action)
-attempt(1, "quota")
-for t in (9000, 9239, 9240):
-    first = attempt(t, "provider")
-    other = attempt(t, "probe")
-    print("one" if other is None else "two")
-    os.close(first)
-    if other is not None:
-        os.close(other)
-PY
-)"
-assert_eq $'one\none\ntwo' "$out" "AC7 recovery starts at the first admission after the reset"
+wall, mono = [1.0], [1.0]
+a.time.time = lambda: wall[0]
+a.time.monotonic = lambda: mono[0]
+key, out = "", []
+
+def tick(span, awake=None):
+    wall[0] += span
+    mono[0] += span if awake is None else awake
+
+def quota():
+    tick(1)
+    a.main(["quota", "claude=3", key, "adaptive"])
+
+def work(span, code=0, awake=None, during=None):
+    """One admission; `during` happens halfway through it."""
+    def execute(command, env, fd):
+        tick(span / 2, awake)
+        if during:
+            during()
+        tick(span / 2, awake)
+        os.close(fd)
+        return code
+    a.execute = execute
+    assert a.main(["provider", "claude=3", key, "adaptive", "child"]) == code
+
+def limit():
+    held = []
+    while True:
+        fd = a.provider_slot("claude=3", key, "adaptive", "probe")
+        if fd is None:
+            break
+        held.append(fd)
+    for fd in held:
+        os.close(fd)
+    out.append(len(held))
+
+def after(*steps):
+    """The limit at the next claim after these steps."""
+    for step in steps:
+        step()
+    work(0)
+    limit()
+
+case = sys.argv[2]
+key = "profile:%s:claude" % case
+quota()
+if case == "idle":
+    after(lambda: tick(90000))
+    after(lambda: work(239), lambda: tick(90000))
+    after(lambda: work(1))
+elif case == "steps":
+    after(quota)
+    after(lambda: work(9000))
+    after()
+    after(lambda: work(240))
+    after(lambda: work(9000))
+elif case == "interrupted":
+    after(lambda: work(9000, code=143), lambda: work(9000, code=1))
+    after(lambda: work(9000, during=quota))
+    after(lambda: work(240))
+elif case == "overlap":
+    after(lambda: work(200, during=lambda: work(200)))
+    after(lambda: work(40))
+elif case == "suspended":
+    after(lambda: work(9000, awake=1))
+    after(lambda: work(240))
+elif case == "old":
+    with open(os.path.join(a.directory(), key, "adaptive.json"), "w") as f:
+        f.write('{"limit": 1, "since": 5}')
+    after(lambda: tick(90000))
+    after(lambda: work(240))
+print(*out)
+TALOS_activeTz5Rb9Kc3Wn
+while IFS='|' read -r case want why; do
+  assert_eq "$want" "$(python3 -I "$SANDBOX/active.py" "$ADM" "$case" 2>&1)" "AC7 $why"
+done <<'TALOS_activeCasesHd2Vx6Mq'
+idle|2 2 3|idle time after a quota or between admissions is not headroom, active time adds up
+steps|1 2 2 3 3|each step needs its own active time, up to the configured slots
+interrupted|2 1 2|failed work and a sibling a quota interrupted raise nothing, new work does
+overlap|2 3|admissions that overlap are not counted twice
+suspended|2 3|the time a host was suspended is not active
+old|1 2|a state file from before the active time keeps its limit
+TALOS_activeCasesHd2Vx6Mq
+
 # ── `run`: the wait is a wait to the code around it ──────────────────────────
 export TALOS_ADMISSION_DIR="$SANDBOX/adm-run"
 mv "$GS/talos.sh" "$GS/talos-real.sh"

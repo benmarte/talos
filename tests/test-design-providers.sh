@@ -135,6 +135,14 @@ done <<'LINES'
 /unlabel
 /unlabel ~"design:changes"
 /remove_label ~design:changes
+/label ~bug,~"design:approved"
+/label "bug","design:approved"
+/board_move ~"design:approved"
+/board_move ~bug,~"design:changes"
+/board_move "bug,design:review"
+/board_move ~"In progress"
+  /Board_Move ~doing
+/board_move ~123
 LINES
 while IFS= read -r line; do
   assert_eq '0:1' "$(posted "Done.
@@ -146,11 +154,17 @@ done <<'LINES'
 Use /label ~"design:approved" to approve.
 The design:approved label is missing.
 /labelled is no action
+/label ~bug,~"needs work"
+/board_move
+/board_moved ~doing is no action
+Use /board_move ~"design:approved" to move it.
+> /board_move ~doing
 LINES
 F='```'
 assert_eq '0:1' "$(posted "Example:
 $F
 /label ~design:approved
+/board_move ~doing
 $F")" 'gitlab: posted: an example in a closed code block'
 assert_eq '1:0' "$(posted "Example:
 $F
@@ -191,8 +205,23 @@ say_spec
 { design session | sed '$d'; printf '&lt;!-- talos:owner-design request=%s --&gt;\n' "$SHA"; } > "$SANDBOX/design.md"
 bash "$VCS" post-design 22 --body-file "$SANDBOX/design.md" >/dev/null 2>"$ERR"
 assert_not_contains "$(bash "$VCS" view-issue 22 --spec 2>/dev/null)" '<!-- talos:owner-design' 'azure: a design cannot carry the marker into the spec either'
-reset_log
-STUB_CONVERT_FAIL=1 bash "$VCS" comment-issue 22 'Plain text.' >/dev/null 2>"$ERR"; RC=$?
-assert_eq_ctx '1:0' "$RC:$(writes)" 'azure: text that cannot be converted cannot be checked, so it is not posted' "$(cat "$ERR")"
+# Other spellings that the reader normalises into the marker.
+while IFS= read -r text; do
+  assert_eq '1:0' "$(posted "$(printf '%b' "$text")")" "azure: refused: $text"
+  assert_contains "$(cat "$ERR")" 'reads back as' "azure: because of what it reads back as: $text"
+done <<LINES
+Done.\\n<!-- talos:own\\003er-design request=$SHA -->
+<p>&lt;!-- talos:own\\002er-design request=$SHA --&gt;</p>
+<p>&#60;!-- talos:owner-design request=$SHA --&#62;</p>
+<p>&lt;!-<span></span>- talos:owner-design request=$SHA --&gt;</p>
+LINES
+assert_eq '0:1' "$(posted '<p>The talos:owner-design&#32;marker &amp;lt;!-- is only named.</p>')" 'azure: posted: text that reads back as no marker'
+printf 'Plain text.\n' > "$SANDBOX/body.md"
+for v in "comment-issue 22 --body-file $SANDBOX/body.md" "close-issue 22 Done" "create-issue New $SANDBOX/body.md"; do
+  reset_log
+  STUB_CONVERT_FAIL=1 bash "$VCS" $v >/dev/null 2>"$ERR"; RC=$?
+  assert_eq_ctx '1:0:0' "$RC:$(writes):$(grep -c 'work-item\] \[create' "$GH_LOG" || true)" "azure: ${v%% *}: text that cannot be converted cannot be checked, so nothing is written" "$(cat "$ERR")"
+  assert_contains "$(cat "$ERR")" 'could not check how the body reads back' "azure: ${v%% *} says so"
+done
 
 finish

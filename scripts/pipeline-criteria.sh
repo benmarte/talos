@@ -1495,6 +1495,7 @@ _qa_fail() {
 _QA_ART=0 _QA_ART_RAN=0 _QA_ART_DONE=0
 _QA_ART_DIR="" _QA_ART_MAXF=12 _QA_ART_MAXMB=25
 _QA_ART_TMP="" _QA_ART_TOP="" _QA_ART_PR="" _QA_ART_VCS=""
+_QA_ART_HEAD=""   # the commit qa-run tested: attach-files posts for no other (#1720)
 _QA_ART_INC=()
 # verify.walk (#827, repo-only, opt-in): with verify.walk.specs set, only the
 # recordings of the e2e specs the PR adds or touches are attached, in place of
@@ -1749,7 +1750,7 @@ EOF
     printf 'qa-run: work video not attached (%s)\n' "$reason"
     vreason="$reason"
   else
-    bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
+    TALOS_EVIDENCE_HEAD="$_QA_ART_HEAD" bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
     if [ "$rc" -ne 0 ]; then
       printf 'qa-run: work video not attached (upload failed (exit %s))\n' "$rc"
       return 0
@@ -1812,7 +1813,7 @@ for n in keep:
 $plan
 EOF
   [ "${#files[@]}" -gt 0 ] || return 0
-  bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
+  TALOS_EVIDENCE_HEAD="$_QA_ART_HEAD" bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
   [ "$rc" -eq 0 ] || printf 'qa-run: e2e artifacts upload failed (exit %s)\n' "$rc"
   return 0
 }
@@ -2481,6 +2482,7 @@ EOF
   local head head8
   head="$(git rev-parse HEAD 2>/dev/null)" || { _qa_fail "no HEAD after checkout"; return $?; }
   head8="${head:0:8}"
+  _QA_ART_HEAD="$head"
 
   # 4. The spec, its criteria table and its Tests: line, as data. A spec QA
   #    cannot use is a fault of the spec, not a finding on the PR (#610).

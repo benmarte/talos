@@ -168,10 +168,32 @@ try:
                 assert all(word in dialogs[0] for word in (one, 'validator', '#9', 'acme/first'))
                 assert status(one)['status'] == 'Running'
                 page.goto(base + board)
+                hurry = page.locator('[data-run="%s"] [data-stop="now"]' % one)
+                state = page.locator('[data-run="%s"] [role=status]' % one)
+                # An open log keeps the card from being redrawn: its controls
+                # must follow each answer by themselves.
+                page.locator('[data-run="%s"] summary' % one).click()
+                page.route('**/stop-lane', lambda route: route.fulfill(status=503, body='Stop failed'))
                 page.once('dialog', lambda dialog: dialog.accept())
                 button.press('Enter')
-                expect(page.locator('[data-run="%s"] [role=status]' % one)).to_have_text('Stop requested')
+                expect(state).to_have_text('Stop failed')
+                expect(button).to_be_enabled()
+                expect(hurry).to_be_enabled()
+                page.unroute('**/stop-lane')
+                assert status(one)['status'] == 'Running'
+                page.once('dialog', lambda dialog: dialog.accept())
+                button.press('Enter')
+                expect(state).to_have_text('Stop requested')
+                expect(button).to_be_disabled()
+                expect(hurry).to_be_enabled()
                 page.goto(base + '/')
+                expect(hurry).to_be_enabled()
+                expect(button).to_have_count(0)
+                # Hurry a graceful stop from the Fleet.
+                page.once('dialog', lambda dialog: dialog.accept())
+                page.locator('[data-run="%s"] [data-stop="graceful"]' % two).press('Enter')
+                expect(page.locator('[data-run="%s"] [role=status]' % two)).to_have_text('Stop requested')
+                expect(page.locator('[data-run="%s"] [data-stop="now"]' % two)).to_be_enabled()
                 def interrupt(dialog):
                     assert 'Interrupt' in dialog.message and two in dialog.message
                     dialog.accept()
@@ -185,7 +207,9 @@ try:
         assert request('/stop-lane', body)[0] == 202
         terminal(two, 'Stopped')
         assert status(one)['status'] == 'Stop requested'
-        assert 'Stop requested' in request(board)[1]
+        for path in ('/', board):
+            card = request(path)[1].split('data-run="%s"' % one)[1].split('</details>')[0]
+            assert 'Stop requested' in card and re.findall('data-stop="([a-z]+)"', card) == ['now'], card
         (a[1] / 'release').touch()
         terminal(one, 'Stopped')
         assert 'hooks post_stage validator' in (a[1] / 'journal').read_text()
@@ -200,4 +224,196 @@ finally:
 PY
 then pass 'detached terminal exit, scoped stops, authenticated Fleet and board'
 else fail 'detached terminal exit, scoped stops, authenticated Fleet and board'; fi
+
+# ── talos-status.md: how a detached run ended, with the map and events off ───
+HAND="$SANDBOX/.git/talos/talos-status.md"
+# hand_start: a detached run on issue 9 whose validator waits for $STUB_DIR/release.
+hand_start() {
+  reset_stubs; LEASE_RESET; rm -f "$HAND"
+  base_cfg ', "map": {"enabled": false}, "events": {"enabled": false}'
+  printf 'CONFIRMED: local\n' > "$STUB_DIR/message"
+  printf '%s\n' ': > "$d/started"' 'for i in $(seq 1 600); do [ ! -f "$d/release" ] || break; sleep 0.1; done' ': > "$d/ended"' > "$STUB_DIR/hook.validator.1"
+  # The last run holds the issue until its processes have ended.
+  wait_until 20 hand_admit
+  wait_until 25 test -f "$STUB_DIR/started"
+}
+hand_admit() { ID="$(bash "$RUN" run --detach --issue 9 --max-iterations 3 2>"$ERR" | sed -n 's/^run_id=\([0-9a-f]*\) .*/\1/p')"; [ -n "$ID" ]; }
+# hand_pid [<field>]: the driver's pid, or its watcher's.
+hand_pid() { bash "$RUN" run --status "$ID" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "${1:-pid}"; }
+hand_read() { bash "$RUN" run --handoff > "$SANDBOX/hand.read" 2>&1; grep -q 'Stopped: interrupted' "$SANDBOX/hand.read"; }
+RESUME="run --detach --issue 9 --max-iterations 3"
+hand_start
+assert_contains "$(cat "$HAND")" "Run: $ID" "handoff: a live run is listed by its ID" "$(cat "$ERR")"
+assert_contains "$(cat "$HAND")" "Last seen: stage validator" "handoff: its stage was written before the dispatch"
+assert_not_contains "$(cat "$HAND")" "$RESUME" "handoff: no resume command for a live run"
+kill -9 "$(hand_pid)"
+wait_until 15 grep -q 'Stopped: interrupted' "$HAND"
+assert_eq "0" "$?" "handoff: the watcher records kill -9"
+assert_contains "$(cat "$HAND")" "$RESUME" "handoff: the resume command keeps the scope"
+assert_eq "Before any restart|Resume, only after that check|" \
+  "$(sed -n -e 's/^- \(Before any restart\):.*/\1/p' -e 's/^- \(Resume.*\):$/\1/p' "$HAND" | tr '\n' '|')" \
+  "handoff: a stage was cut, so the checkout and its writers come before the restart"
+: > "$STUB_DIR/release"   # the stage outlived its driver
+wait_until 15 test -f "$STUB_DIR/ended"
+# The watcher dies first, then the driver: no process is left to write the end.
+hand_start
+_watcher="$(hand_pid watcher)" _driver="$(hand_pid)"
+kill -9 "$_watcher"; kill -9 "$_driver"
+assert_not_contains "$(cat "$HAND")" "Stopped:" "handoff: a detached run that lost its watcher is stale"
+wait_until 15 hand_read
+assert_eq "0" "$?" "handoff: the next read ends it" "$(cat "$SANDBOX/hand.read")"
+: > "$STUB_DIR/release"
+wait_until 15 test -f "$STUB_DIR/ended"
+hand_start
+bash "$RUN" run --stop "$ID" >/dev/null
+: > "$STUB_DIR/release"
+wait_until 20 grep -q 'Stopped: stop-requested' "$HAND"
+assert_eq "0" "$?" "handoff: a graceful stop"
+hand_start
+bash "$RUN" run --stop "$ID" --now >/dev/null
+wait_until 20 grep -q 'Stopped: aborted' "$HAND"
+assert_eq "0" "$?" "handoff: a stop now"
+: > "$STUB_DIR/release"
+
+# The file itself: many writers, a bound, and records nobody should trust.
+if python3 -I -B - "$GS/talos_handoff.py" "$SANDBOX/status" <<'PY'
+import errno, importlib.util, json, os, shlex, stat, subprocess, sys
+from pathlib import Path
+
+script, folder = sys.argv[1], Path(sys.argv[2])
+folder.mkdir(mode=0o700)
+page = folder / 'talos-status.md'
+mark = '<!-- talos-status-data '
+
+def put(since, *words, pid=os.getpid()):
+    return subprocess.Popen([sys.executable, '-I', script, 'put', folder, str(pid), str(since), 'mode=issue',
+                             'stage=qa', *words], stderr=subprocess.PIPE, text=True)
+
+def done(*procs):
+    for proc in procs:
+        assert proc.communicate()[1] == '' and proc.returncode == 0
+
+def records():
+    return json.loads(page.read_text().splitlines()[-1][len(mark):-4])
+
+def show():
+    return subprocess.run([sys.executable, '-I', script, 'show', folder], capture_output=True, text=True)
+
+# 20 live runs and one that needs a look, then a churn of quiet ends.
+done(*[put(n, 'issue=%d' % n) for n in range(1, 21)])
+done(put(50, 'issue=50', 'wip=unsaved', 'result=failed:agent-failed'))
+for start in range(100, 140, 10):
+    done(*[put(n, 'issue=%d' % n, 'result=ok:none') for n in range(start, start + 10)])
+kept = {r['since'] for r in records()}
+assert set(range(1, 21)) | {50} <= kept and len(kept) == 33, sorted(kept)
+
+# No watcher: a killed process is found out by the next run and by a read.
+for finder in (lambda: done(put(300, 'issue=1')), show):
+    victim = subprocess.Popen(['sleep', '60'])
+    done(put(200, 'issue=77', pid=victim.pid))
+    victim.kill()
+    finder()   # still a zombie here, which is dead too
+    victim.wait()
+    assert [r['result'] for r in records() if r['pid'] == victim.pid] == ['interrupted']
+
+# A record that was tampered with is dropped, not shown; the others stay.
+lines = page.read_text().splitlines()
+rows = records()
+rows[0]['root'] = '/x\n# forged'
+rows[1]['stage'] = 'qa; rm -rf /'
+page.write_text('\n'.join(lines[:-1] + [mark + json.dumps(rows) + ' -->']) + '\n')
+answer = show()
+assert 'unusable records dropped' in answer.stderr and 'forged' not in answer.stdout + page.read_text()
+assert 'rm -rf' not in page.read_text() and len(records()) == len(rows) - 2
+
+# Free text never becomes a field, and a refused write changes nothing.
+before = page.read_text()
+for word in ('result=ok:some text', 'stage=$(id)', 'run=token', 'issue=-1'):
+    proc = put(400, word)
+    proc.communicate()
+    assert proc.returncode and page.read_text() == before, word
+
+def section(issue):
+    return show().stdout.split('### Issue #%d\n' % issue)[1].split('\n##')[0]
+
+# Cut mid-stage: its own lane is looked at first, and is the only one offered.
+lane = folder.parent / "lane d'or $(x) `y` *z*"
+lane.mkdir()
+quoted = shlex.quote(str(lane))
+done(put(500, 'mode=refill', 'home=auto', 'max=3', 'issue=61', 'refill=,62,63', 'lane=%s' % lane,
+         'wip=unknown', 'result=interrupted'))
+text = section(61)
+assert '\n      git -C %s status\n' % quoted in text and "'$2 == %d'" % os.getpid() in text, text
+assert 'pgid=,comm= ' in text and 'command=' not in text, text   # arguments can hold secrets
+assert text.index('- Before any restart') < text.index('- Resume, only after that check'), text
+assert 'run --lane %s --refill 61,62,63 ' % quoted in text and '--lane auto' not in text, text
+# The lane is gone: what it held is not sent elsewhere, the untouched rest can go on.
+lane.rmdir()
+text = section(61)
+assert 'not here now' in text and '--lane auto --refill 62,63 ' in text and 'refill 61' not in text, text
+
+# A merge that may have happened is looked up, never repeated.
+for n, words in enumerate((('stage=merge', 'result=interrupted'), ('stage=merge', 'result=failed:state-unavailable'),
+                           ('result=ok:merge-failed',)), 64):
+    done(put(500 + n, 'issue=%d' % n, 'pr=9%d' % n, 'wip=clean', *words))
+    text = section(n)
+    assert 'PR #9%d may have been merged' % n in text and 'Resume' not in text, text
+
+for n, reason in enumerate(('max-total-dispatches', 'max-conflict-rounds', 'max-fix-attempts', 'budget-exceeded',
+                            'awaiting-human-merge'), 70):
+    done(put(500 + n, 'mode=refill', 'issue=%d' % n, 'refill=,99', 'wip=clean', 'result=failed:' + reason))
+    text = section(n)
+    assert 'has to settle #%d' % n in text and '--refill 99\n' in text and 'refill %d' % n not in text, text
+
+# Saved work is kept when the run moves on, and at an end that finds local commits.
+def saved(*words):
+    done(put(700, *words))
+    return next(r for r in records() if r['since'] == 700)
+saved('issue=81', 'stage=developer', 'wip=unknown')
+saved('stage=wait-provider-quota', 'wip=saved')
+assert saved('issue=82', 'stage=developer', 'wip=unknown')['parked'] == [[81, 'set-aside', True]]
+saved('stage=ci', 'wip=saved')
+assert saved('wip=clean')['wip'] == 'saved'
+assert saved('wip=unknown', 'result=interrupted')['wip'] == 'mixed'
+assert 'Parked earlier: #81, reason set-aside' in section(82)
+
+# Age says nothing about a run of another machine: it stays, bounded, as not verified.
+# Which two of the first 20 were dropped above depends on who wrote first.
+rows = records()
+far = sorted((r for r in rows if r['since'] <= 20), key=lambda r: r['since'])[-14:]
+for row in far:
+    row.update(where='elsewhere pid:[1]', time=row['since'])
+page.write_text('\n'.join(page.read_text().splitlines()[:-1] + [mark + json.dumps(rows) + ' -->']) + '\n')
+assert '## Not verified' in show().stdout
+text = section(far[-1]['issue'])
+assert '(elsewhere)' in text and 'Resume' not in text, text
+away = [r for r in records() if r['where'].startswith('elsewhere')]
+assert len(away) == 12 and not any(r['result'] for r in away), away
+
+# The rename is synced too, and a file system that cannot do that is no failure.
+spec = importlib.util.spec_from_file_location('handoff', script)
+handoff = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(handoff)
+real, synced = os.fsync, []
+def fsync(fd):
+    if stat.S_ISDIR(os.fstat(fd).st_mode):
+        synced.append(fd)
+        raise OSError(errno.EINVAL, 'unsupported')
+    real(fd)
+os.fsync = fsync
+handoff.put(str(folder), os.getpid(), 800, {'mode': 'issue', 'issue': '88', 'stage': 'qa'})
+assert synced and any(r['since'] == 800 for r in records())
+
+# Two Macs share no process numbers.
+from types import SimpleNamespace
+from unittest import mock
+with mock.patch.object(handoff.sys, 'platform', 'darwin'):
+    macs = []
+    for name in ('mac-a.local', 'mac-b.local'):
+        with mock.patch.object(handoff.os, 'uname', lambda: SimpleNamespace(nodename=name)):
+            macs.append(handoff.where())
+assert macs[0] != macs[1] and macs[0].startswith('mac-a.local '), macs
+PY
+then pass 'handoff: concurrent writers, churn, stale and tampered records'
+else fail 'handoff: concurrent writers, churn, stale and tampered records'; fi
 finish

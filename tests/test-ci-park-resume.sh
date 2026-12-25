@@ -216,6 +216,54 @@ printf 1 > "$d/pr-checks-required.12.rc"; printf 'unsupported provider\n' > "$d/
 rn --max-iterations 1
 assert_contains "$(cat "$SANDBOX"/.git/talos/ci-*/12 2>/dev/null)" '"gate": "qa-pending"' 'AC73 an unread check after ci-pending QA parks as qa-pending' "$OUT"
 
+# A second ci-pending QA FAIL in an untargeted run (#1693): the sibling goes on, and
+# A gets no third QA on that head, though its wait is due. A push is a new head, with
+# a count of its own. Under --wait-retry (`retry`) the run ends the same way.
+repeats() {  # repeats <next record of A>: A's QA ends ci-pending twice, then B's QA runs
+  two_prs
+  cfg_json '{"vcs":{"provider":"github"},"issues":{"max_parallel":1},"roles":{"qa":true},"pr":{"draft":true},"ci":{"parallel_with_qa":true},"merge":{"required_checks":["build"]},"verify":{"qa_mode":"ci","timeout_ms":600000}}'
+  rm -f "${d:?}/message.qa"
+  printf 'FAIL: ci-pending build\n' | tee "$d/message.qa.1" > "$d/message.qa.2"
+  printf 'PASS: checks green\n' | tee "$d/message.qa.3" "$d/message.qa.4" > "$d/message.qa.5"
+  state "$1"; mv "$d/collect.json" "$d/collect.next"; state "$a,$b"
+}
+DUE='for r in "'"$SANDBOX"'"/.git/talos/ci-*/1[23]; do [ ! -f "$r" ] || { sed '\''s/"due": [0-9]*/"due": 1/'\'' "$r" > "$r.new" && mv "$r.new" "$r"; }; done'
+napping() {  # napping [<script>]: each sleep of the run runs <script>; the third wait stops the run
+  { printf '#!/bin/bash\n[ "$1" = 0 ] || exec /bin/sleep "$@"\nd="%s"\n%s\n' "$d" "${1:-}"
+    printf '[ "$(grep -c "wait-retry sleep=" "%s")" -lt 3 ] || printf 9000000000000000000 > "%s/.git/talos/run.stop"\n' "$ERR" "$SANDBOX"
+  } > "$d/sleep"
+  chmod +x "$d/sleep"
+}
+for row in due:2 retry:2 pushed:3 repushed:4; do
+  next_a="$a" flag=""
+  case "$row" in pushed:* | repushed:*) next_a="${a/$head_a/$new}" ;; retry:*) flag=--wait-retry ;; esac
+  repeats "$next_a"
+  [ "$row" != repushed:4 ] || cp "$d/message.qa.1" "$d/message.qa.4"
+  {
+    printf 'cp "$d/collect.next" "$d/collect.json"\n%s\n' "$DUE"
+    [ "$next_a" = "$a" ] || printf 'printf %s > "$d/pr-head.12"\n' "$new"
+  } > "$d/hook.qa.3"
+  napping
+  max=3; [ -z "$flag" ] || max=4
+  PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 rn --max-iterations "$max" ${flag:+"$flag"}
+  assert_eq 1 "$(grep -c '^qa:10:13$' "$d/agent.env")" "a repeated ci-pending lets the sibling run (${row%:*})" "$OUT $(cat "$ERR")"
+  assert_eq "${row#*:}" "$(grep -c '^qa:9:12$' "$d/agent.env")" "QA runs of A in all (${row%:*})" "$OUT $(cat "$ERR")"
+  assert_not_contains "$(journal)" 'record-attempt' "a repeated wait is no attempt (${row%:*})"
+  assert_eq 0 "$(grep -c '^wait-retry sleep=' "$ERR")" "and nothing is slept on (${row%:*})"
+  [ "${row#*:}" != 2 ] || assert_contains "$OUT" 'stop action=wait reason=ci-pending pr=12 issue=9' "the run ends on the wait once nothing else is left (${row%:*})"
+done
+
+# B waits for its CI beside the repeated A: a retry run sleeps for B, tests it, then ends.
+repeats "$a"; pending 13
+cp "$d/message.qa.1" "$d/message.qa.3"
+printf 'cp "$d/collect.next" "$d/collect.json"\n' > "$d/hook.qa.4"
+napping "rm -f \"\$d/pr-checks-required.13.rc\" \"\$d/pr-checks-required.13.err\"; $DUE"
+PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 5
+assert_contains "$(cat "$ERR")" 'reason=ci-pending attempt=1 pr=13 issue=10' 'a retry run sleeps on the wait that can still end, not on the repeated one' "$OUT"
+assert_eq 2 "$(grep -c '^qa:10:13$' "$d/agent.env")" 'B is tested again once its checks are done' "$OUT $(cat "$ERR")"
+assert_eq 2 "$(grep -c '^qa:9:12$' "$d/agent.env")" 'A gets no third QA after the sleep' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'stop action=wait reason=ci-pending pr=12 issue=9' 'and with B done the run ends on A' "$(cat "$ERR")"
+
 # ── the real router (collect and next) ───────────────────────────────────────
 gc="$SANDBOX/gct/scripts"
 mkdir -p "$gc"
@@ -268,6 +316,39 @@ assert_contains "$(journal)" 'agent qa' 'AC72 fixture: A parks and B is tested'
 assert_contains "$(nxt 2000)" 'stage=qa pr=13' 'AC72 a due QA wait still pending never runs ahead of runnable work' "$(cat "$ERR")"
 printf 1 > "$d/pr-mergeable.12.rc"
 assert_contains "$(nxt 3000)" 'stage=qa pr=12' 'AC72 a parked PR that now conflicts is picked up for its base sync' "$(cat "$ERR")"
+
+# The repeat is matched on the PR, head and gate of the record, however it is laid out.
+twice="TALOS_CI_REPEAT=12:$head_a 12:$head_a"
+recorded() {  # recorded <gate>: a due wait of PR 12, keys in another order, over several lines
+  routed "$NOQA" "$NOQA"
+  nxt 1000 >/dev/null   # makes the scope directory
+  python3 -I -c 'import json, sys
+with open(sys.argv[1], "w") as f:
+    json.dump({"due": 1, "gate": sys.argv[2], "start": 1, "head": sys.argv[3], "issue": 9, "pr": 12}, f, indent=2)' \
+    "$(echo "$SANDBOX"/.git/talos/ci-*)/12" "$1" "$head_a"
+  : > "$d/journal"
+}
+recorded qa-pending
+assert_contains "$(nxt 1000 "$twice")" 'stage=qa pr=13' 'a repeated head is passed over' "$(cat "$ERR")"
+assert_eq 0 "$(journal | grep -c '^vcs pr-checks-required 12')" 'and its checks are not read'
+start_live_holder _holder
+capped() {  # the answer beside a repeated A while another run holds the only slot
+  LEASE_RESET
+  printf 'issue=99 held=1000 expires=9999 pid=%s\n' "$_holder" > "$LEASE"
+  env TALOS_NOW=1000 "$twice" bash "$gc/talos.sh" next </dev/null 2>"$ERR"
+}
+assert_contains "$(capped)" 'action=wait reason=cap' 'a full cap is named ahead of the repeated head: B can still run' "$(cat "$ERR")"
+LIST_PRS="[$(listed 12 fix/issue-9-x "$head_a" "$NOQA")]"
+LIST_ISSUES='[{"number":9,"title":"t","labels":[{"name":"pipeline:review"}],"body":""},{"number":10,"title":"u","labels":[{"name":"pipeline:ready"}],"body":""}]'
+assert_contains "$(capped)" 'action=wait reason=cap' 'and so it is with only a queued issue left to start' "$(cat "$ERR")"
+stop_live_holder "$_holder"
+LIST_ISSUES='[{"number":9,"title":"t","labels":[{"name":"pipeline:review"}],"body":""}]'
+assert_contains "$(nxt 1000 "$twice")" 'action=wait reason=ci-pending pr=12 issue=9 hint=ci-repeat' 'with nothing else left the repeated wait is the answer' "$(cat "$ERR")"
+for row in "qa-pending|12:$head_a|one ci-pending QA" "qa-pending|12:$other 12:$other|a repeat on another head" \
+  "qa-pending|13:$head_a 13:$head_a|a repeat of another PR" "qa|12:$head_a 12:$head_a|a wait of another gate"; do
+  recorded "${row%%|*}"; row="${row#*|}"
+  assert_contains "$(nxt 1000 "TALOS_CI_REPEAT=${row%%|*}")" 'stage=qa pr=12' "control: ${row#*|} leaves A routable" "$(cat "$ERR")"
+done
 
 # A read of a whole queue may itself outlast a poll interval. Simulate that
 # boundary by moving the due time back while the next PR is being checked.

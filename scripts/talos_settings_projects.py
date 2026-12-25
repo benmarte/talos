@@ -419,6 +419,20 @@ def unlinked_html(scope, global_path, entries):
 
 
 # ── local folder chooser and checkout suggestions ───────────────────────────
+# GLib's log prefix, e.g. "(zenity:12): Gtk-WARNING **: 10:00:00.000: ...".
+GTK_NOTE = re.compile(r"(?:\([^()]+:[0-9]+\): )?(?:Gtk|Gdk|GLib|GObject|GIO)(?:-[\w-]+)?-(?:WARNING|Message|INFO|DEBUG)(?: \*\*)?: ")
+# The warnings GTK gives when no dialog could be shown at all.
+GTK_FAILED = re.compile(r"\bopen (?:display|portal)\b", re.IGNORECASE)
+
+
+def cancelled(result):
+    """Whether a Linux chooser was dismissed. An error can exit 1 as well: only
+    GTK's own harmless warnings may come with a cancel, anything else is one."""
+    notes = [line for line in result.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+    return (result.returncode == 1 and not result.stdout.strip()
+            and all(GTK_NOTE.match(line) and not GTK_FAILED.search(line) for line in notes))
+
+
 def choose_folder():
     """Return the absolute directory chosen on the dashboard host, or None
     on cancel. Browser handles do not expose the path needed by git. Never
@@ -438,7 +452,7 @@ end try''']
         raise OSError("no desktop folder chooser")
     result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=120)
-    if result.returncode == 1 and not result.stderr and sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux") and cancelled(result):
         return None
     result.check_returncode()
     path = result.stdout.decode("utf-8")

@@ -188,6 +188,9 @@ denied 'the marker in a PR body' create-pr fix/issue-22-x 'Fix' "$SANDBOX/body.m
 bash "$VCS" label-issue 22 --add bug >/dev/null 2>"$ERR"
 bash "$VCS" comment-issue 22 'The label design:approved is missing.' >/dev/null 2>>"$ERR"
 assert_eq_ctx 'bug,pipeline:dev:2' "$(labels):$(writes)" 'ordinary labels and text that names a gate label still go through' "$(cat "$ERR")"
+reset_log
+bash "$VCS" comment-issue 22 '/board_move ~"design:approved"' >/dev/null 2>"$ERR"; RC=$?
+assert_eq_ctx '0:1' "$RC:$(writes)" 'a GitLab quick action is plain text on GitHub' "$(cat "$ERR")"
 CFG_APPROVAL=pm; write_cfg
 bash "$VCS" label-issue 22 --add design:approved >/dev/null 2>"$ERR"
 assert_contains "$(labels)" 'design:approved' 'with pm the labels are ordinary ones'

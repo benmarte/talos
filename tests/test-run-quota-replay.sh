@@ -366,6 +366,7 @@ hook developer.1 "$WORK"; hook developer.1 'printf "secret\n" >> key.pem'; quota
 run --issue 9
 assert_contains "$OUT" "stop reason=work-unsaved issue=9 path=" "AC21 the run stops work-unsaved" "$(cat "$ERR")"
 assert_eq "1 secret three $BR " "$RC $(tail -n 1 key.pem) $(tail -n 1 work.txt) $(git symbolic-ref -q --short HEAD) $(refs)" "AC21 exit 1, the edits are still in the checkout, no ref"
+assert_eq "9 NOT saved|" "$(handoff_wip)|$(refs)" "AC21 the status record says the work is not saved" "$(handoff_ended)"
 
 # AC33 an edit of a tracked file the repo allows is saved like any other.
 fx "$DEV" "$DEV" "$END"
@@ -525,10 +526,19 @@ assert_eq "$BACK" "$(cat "$STUB_DIR/seen" 2>/dev/null)" "AC17 on the saved work,
 git worktree remove --force "$HOME/lane-1681"
 
 # AC32 a stage that does not start gives the work back: the ref is there again.
-fx "$DEV" "$DEV" "$END"
+# Issue 7's run ends first, and an owner's question holds 9 between its two stages.
+fx 'action=wait reason=owner issue=7 on=issue' "$DEV" 'action=wait reason=owner issue=9 on=issue' "$DEV" "$END"
+rn --issue 7 --max-iterations 1
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
 assert_eq "0 $REF" "$RC $(refs)" "AC32 without --wait-retry the work is saved and the run ends on the wait" "$OUT $(cat "$ERR")"
 assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=2" "AC32 on the same line as before"
+assert_eq "9 saved to a local ref" "$(handoff_wip)" "AC32 the status record's newest run is issue 9's, saved" "$(handoff_ended)"
+_hold="$(handoff_ended | grep 'On hold')"
+rn --issue 9 --max-iterations 1
+assert_eq "developer|9 saved to a local ref|$REF three" "$(agents)|$(handoff_wip)|$(refs) $(git show "$REF:work.txt" 2>/dev/null | tail -n 1)" \
+  "AC32 a restart the owner holds runs no stage, its record still says saved, and the ref has the work" "$(handoff_ended)"
+_held="$(handoff_ended | grep 'On hold')"
+if [ -n "$_held" ] && [ "$_held" != "$_hold" ]; then pass "AC32 and it says the issue is on hold"; else fail "AC32 and it says the issue is on hold" "before: $_hold | held: $_held"; fi
 mv "$SANDBOX/templates/prompts/developer.md" "$SANDBOX/developer.md.off"
 rn --issue 9 --max-iterations 1
 mv "$SANDBOX/developer.md.off" "$SANDBOX/templates/prompts/developer.md"
@@ -544,14 +554,17 @@ for _case in 69:provider-failed 75:provider-failed 1:dispatch-failed 70:dispatch
   assert_contains "$OUT" "reason=${_case#*:}" "AC32 the agent ends ${_case%%:*}: the run stops as before" "$(cat "$ERR")"
   assert_eq "$BACK $REF |" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
     "AC32 the agent ends ${_case%%:*}: the work is saved again, the checkout is clean" "$(cat "$ERR")"
+  assert_eq "9 saved to a local ref|$REF" "$(handoff_wip)|$(refs)" "AC32 the agent ends ${_case%%:*}: the status record agrees" "$(handoff_ended)"
 done
 # AC32 and when it cannot be saved again, the run says where it is.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
+assert_eq "9 saved to a local ref|$REF" "$(handoff_wip)|$(refs)" "AC32 setup: the first run's record says saved" "$(handoff_ended)"
 hook developer.2 'printf "secret\n" >> key.pem; printf "pipeline-agent: ended\n" > "$d/agerr"; printf 1 > "$d/agrc"'
 rn --issue 9 --max-iterations 1
 assert_eq "path=$(pwd)|1|three secret|" "$(sed -n 's/^talos.sh run: work-unsaved issue=9 //p' "$ERR")|$(grep -c 'key.pem' "$ERR")|$(tail -n 1 work.txt) $(tail -n 1 key.pem)|$(refs)" \
   "AC32 work that cannot be saved again stays, named once with its path" "$OUT $(cat "$ERR")"
+assert_eq "9 NOT saved|" "$(handoff_wip)|$(refs)" "AC32 the newest record says not saved, whatever the older run's says" "$(handoff_ended)"
 # AC32 and one that `run --stop --now` ends: a TERM to the run's own process group.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1

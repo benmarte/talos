@@ -378,15 +378,19 @@ printf 'f\n' > "$W50/f.txt"; (cd "$W50" && bash "$WT" checkpoint 50 </dev/null >
 mkdir -p "$SANDBOX/shim"
 cat > "$SANDBOX/shim/git" <<TALOS_g4r8w1y6zt3k
 #!/bin/sh
-# fails only the handoff-dir lookups: `git -C . rev-parse --git-common-dir`
-# (the pre-#517 main-worktree resolver) and bare `git rev-parse
-# --git-common-dir` (_talos_state_dir, the resolver now used)
-[ "\$1" = "-C" ] && [ "\$2" = "." ] && [ "\$3" = "rev-parse" ] && [ "\$4" = "--git-common-dir" ] && exit 1
-[ "\$1" = "rev-parse" ] && [ "\$2" = "--git-common-dir" ] && exit 1
+# The common dir holds both the stage writer records and the handoff.
+# Fail either at the initial writer check or only after the checkout is gone.
+if [ "\$1" = rev-parse ] && [ "\$2" = --git-common-dir ]; then
+  [ "\${FAIL_AFTER_REMOVE:-}" = 1 ] && [ -d "$W50" ] || exit 1
+fi
 exec $(command -v git) "\$@"
 TALOS_g4r8w1y6zt3k
 chmod +x "$SANDBOX/shim/git"
-OUT="$(PATH="$SANDBOX/shim:$PATH" bash "$WT" remove 50 2>&1)"; rc=$?
+OUT="$(PATH="$SANDBOX/shim:$PATH" bash "$WT" remove 50 2>&1)"
+assert_contains "$OUT" "stage records cannot be found" "remove cannot rule out a writer without the common directory"
+assert_eq "yes" "$([ -d "$W50" ] && echo yes)" "an unreadable writer registry preserves the checkout"
+assert_file_exists "$HF_DIR/50.json" "the preserved checkout keeps its handoff"
+OUT="$(FAIL_AFTER_REMOVE=1 PATH="$SANDBOX/shim:$PATH" bash "$WT" remove 50 2>&1)"; rc=$?
 assert_eq "0" "$rc" "remove still exits 0 when the handoff directory cannot be resolved"
 assert_contains "$OUT" "could not resolve the handoff directory" "remove says it skipped the handoff delete"
 assert_eq "0" "$([ -d "$W50" ] && echo 1 || echo 0)" "remove still removed the worktree"

@@ -30,8 +30,7 @@ PASS_VERDICTS = frozenset(("PASS", "APPROVED", "CLEAR", "CONFIRMED", "RESTAMP_PA
 # The gates whose failing verdict sends a PR back to the developer.
 PR_GATES = frozenset(("qa", "reviewer", "security", "adversarial"))
 WEEK = 7  # the days every "7 days" figure covers: today and the six before it
-# A run entry the snapshot has not touched for this long is an ended run: a live
-# run writes the snapshot at every pass and stage, and no stage takes this long.
+# Discard older snapshot entries unless live run control corroborates the lane.
 RUN_STALE_AFTER = timedelta(hours=6)
 CI_REASONS = frozenset(("ci", "ci-pending"))
 # The stops that mean a run could not start or a guard could not read the state:
@@ -411,7 +410,10 @@ class Judge:
                     here["participating"] = True
                     self.participating[rec["issue"]] = rec
                 continue
-            extra[rec["worktree"]] = dict(rec, visiting=True, participating=True)
+            # A lane past RUN_STALE_AFTER left self.lanes, but its local record
+            # still says the issue's figures are this checkout's.
+            aged = self.now - parse_ts(rec["ts"]) > RUN_STALE_AFTER
+            extra[rec["worktree"]] = dict(rec, visiting=not (aged and rec["issue"] in self.lane_issues), participating=True)
             self.participating[rec["issue"]] = rec
         if extra:
             self.lanes.extend(extra.values())

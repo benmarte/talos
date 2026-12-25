@@ -793,9 +793,13 @@
 #                                             120 characters at most>)` and so is every file
 #                                             when the head SHA, the evidence branch or the
 #                                             token is missing (the heading then reads `QA
-#                                             evidence for PR #<n>`): the comment is always
-#                                             posted and the verb exits 0 (#811). Only a
-#                                             failure to post the comment itself is non-zero.
+#                                             evidence for PR #<n>`): the comment is still
+#                                             posted and the verb exits 0 (#811). Non-zero: the
+#                                             comment could not be posted, or (#1720) the PR's
+#                                             head is not, or cannot be confirmed as, the commit
+#                                             QA was dispatched on and tested; it is read again
+#                                             before each upload and before the comment, and
+#                                             then nothing more is uploaded or posted.
 #                                             --dry-run prints the planned calls, exit 0.
 #   attach-design <issue> <file>...           (#1659) attach-files for the designer: the files
 #                                             go to the `talos-evidence` branch at
@@ -3400,6 +3404,8 @@ _vcs_shared_upsert_pr_comment() {
   local _uc_n="$1" _uc_name="$2" _uc_file="$3" _uc_read="$4" _uc_write="$5"; shift 5
   local _uc_marker="<!-- talos:$_uc_name -->" _uc_user _uc_raw _uc_found
   local _uc_state _uc_id _uc_url _uc_resp _uc_method _uc_path _uc_design=""
+  # attach-files bound its commit already; the marker by hand is held to the same one.
+  [ "$_uc_name" != qa-evidence ] || [ -n "$_ATT_PR" ] || _vcs_evidence_bind "$_uc_n"
   # attach-design (its marker is `design`): the body is rendered from the state.
   [ -z "${_ATT_MARKER:-}" ] || { _uc_design=plain; [ -z "$_ATT_BUILT" ] || _uc_design=built; [ -z "$_ATT_MERGED" ] || _uc_design=merged; }
   # The login must be one we made: fail-closed, so a lookup that fails or prints
@@ -3456,6 +3462,7 @@ else:
   IFS=$'\t' read -r _uc_state _uc_id _uc_url <<EOF
 $_uc_found
 EOF
+  _vcs_evidence_fence publication || exit 1
   if [ "$_uc_state" != "unchanged" ]; then
     [ -z "$_uc_design" ] || _check_body_caps "$(cat "$_uc_file")"
     # JSON for the body, staged in a file the writer redirects to stdin: never argv.
@@ -3544,6 +3551,73 @@ _TALOS_ATTACH_BODY_FILE=""
 _ATT_HEADING="" _ATT_MARKER="" _ATT_URL_FALLBACK=""
 # attach-design --built / --merged (#1661), set by the argument check below.
 _ATT_BUILT="" _ATT_MERGED="" _ATT_MERGED_LINE="" _ATT_SECTION_FILE="" _ATT_PR_REF="" _ATT_SUB="design"
+
+# QA evidence belongs to one commit (#1720). _ATT_HEAD is that commit, empty for
+# attach-design and for a manual call whose head cannot be read (which uploads
+# nothing and names no commit).
+_ATT_PR="" _ATT_HEAD=""
+
+# _vcs_evidence_live <pr>: the PR's head read now, never from the pass cache;
+# nothing when it cannot be read.
+_vcs_evidence_live() {
+  local _el
+  _el="$(TALOS_PASS_CACHE="" _GH_CACHE="-" VERB=pr-head ARGS=("$1"); _vcs_dispatch_provider 2>/dev/null)" || return 1
+  _vcs_ref_is_sha "$_el" && printf '%s' "$_el"
+}
+
+# _vcs_evidence_bind <pr>: sets _ATT_PR and _ATT_HEAD, or exits 1. The commit is
+# the one QA was dispatched on: from its environment, else (an inline qa-run has
+# no identity) from the dispatch receipt. TALOS_EVIDENCE_HEAD, set by qa-run, is
+# the commit it tested. Each can only narrow what is accepted. The live head is
+# taken as it is only when there is none of them: a manual call.
+_vcs_evidence_bind() {
+  local _sd _path _record="" _want="" _live _why=""
+  local _pat='^[0-9]+ ([0-9a-f]{40}) [0-9][0-9-]{0,79}( [0-9a-f]{32})?$'
+  _ATT_PR="$1" _ATT_HEAD=""
+  if [ "${TALOS_ROLE:-qa}" != qa ] || [ "${TALOS_PR:-$1}" != "$1" ]; then
+    _why="this stage was not dispatched as qa on PR #$1"
+  elif [ -n "${TALOS_DISPATCH_ID:-}${TALOS_DISPATCH_SHA:-}" ]; then
+    _want="${TALOS_DISPATCH_SHA:-}"
+    [[ "${TALOS_DISPATCH_ID:-}" =~ ^[0-9][0-9-]{0,79}$ ]] && _vcs_ref_is_sha "$_want" \
+      || _why="the dispatch names no valid head"
+  else
+    . "$SCRIPT_DIR/pipeline-paths.sh"
+    _sd="$(_talos_state_dir 2>/dev/null)" || _sd=""
+    _path="$_sd/stage-start/qa-pr$1"
+    if [ -n "$_sd" ] && { [ -e "$_path" ] || [ -L "$_path" ]; }; then
+      [ ! -L "$_sd/stage-start" ] && [ -f "$_path" ] && [ ! -L "$_path" ] && _record="$(cat "$_path")"
+      if [[ "$_record" =~ $_pat ]]; then _want="${BASH_REMATCH[1]}"; else _why="the qa dispatch receipt is unreadable"; fi
+    elif [ -n "${TALOS_ROLE:-}${TALOS_RUN_STARTED:-}${TALOS_PR:-}" ]; then
+      _why="the qa stage has no dispatch receipt"
+    fi
+  fi
+  if [ -z "$_why" ] && [ -n "${TALOS_EVIDENCE_HEAD:-}" ]; then
+    if _vcs_ref_is_sha "$TALOS_EVIDENCE_HEAD" && [ "${_want:-$TALOS_EVIDENCE_HEAD}" = "$TALOS_EVIDENCE_HEAD" ]; then
+      _want="$TALOS_EVIDENCE_HEAD"
+    else
+      _why="the tested commit is not the dispatched head"
+    fi
+  fi
+  if [ -z "$_why" ]; then
+    _live="$(_vcs_evidence_live "$1")" || _live=""
+    [ -z "$_want" ] || [ "$_live" = "$_want" ] || _why="the head is no longer $_want (now ${_live:-unreadable})"
+  fi
+  if [ -n "$_why" ]; then
+    echo "pipeline-vcs: $VERB: PR #$1: $_why; nothing uploaded or posted, dispatch QA again" >&2
+    exit 1
+  fi
+  _ATT_HEAD="$_live"
+}
+
+# _vcs_evidence_fence <step>: returns 1 unless the head is still _ATT_HEAD, right
+# before a write. A head that cannot be read is not confirmed.
+_vcs_evidence_fence() {
+  [ -n "$_ATT_HEAD" ] || return 0
+  [ "$(_vcs_evidence_live "$_ATT_PR")" != "$_ATT_HEAD" ] || return 0
+  echo "pipeline-vcs: $VERB: PR #$_ATT_PR moved from $_ATT_HEAD, or its head could not be read, before the $1; no evidence posted, dispatch QA again" >&2
+  return 1
+}
+
 _vcs_shared_attach_post() {
   local _ap_pr="$1" _ap_sha8="$2" _ap_manifest="$3" _ap_md _ap_mark="${_ATT_MARKER:-qa-evidence}"; shift 3
   _TALOS_ATTACH_BODY_FILE="$(mktemp)" && [ -n "$_TALOS_ATTACH_BODY_FILE" ] || {
@@ -7260,7 +7334,8 @@ _gh_attach_files() {
   fi
   _af_manifest="$(mktemp)" && [ -n "$_af_manifest" ] || { echo "pipeline-vcs: attach-files: could not create a temp file; nothing posted" >&2; exit 1; }
   _talos_on_exit 'rm -f "'"$_af_manifest"'"'
-  _af_sha="$(_gh_pull_cached "$_af_pr" | _gh_field head.sha)"
+  _vcs_evidence_bind "$_af_pr"
+  _af_sha="$_ATT_HEAD"
   if [ -z "$_af_sha" ]; then
     _af_sha8="PR #$_af_pr"
     _AF_WHY="could not resolve the head SHA of PR #$_af_pr"
@@ -7282,6 +7357,7 @@ _gh_attach_files() {
   for _af_f in "$@"; do
     _af_name="${_ATT_NAMES[$_af_i]}"
     _af_i=$((_af_i + 1))
+    _vcs_evidence_fence upload || { rm -f "${_af_pl:?}"; exit 1; }
     _gh_attach_put "$_af_f" "$_af_name" "pr-$_af_pr/$_af_sha8/$_af_name" "QA evidence for PR #$_af_pr at $_af_sha8: $_af_name" "$_af_root" "$_af_manifest" "$_af_pl"
   done
   rm -f "${_af_pl:?}"
@@ -9229,6 +9305,7 @@ open(out, "w").write(json.dumps(body))
         || _AF_WHY="could not read the files"
     fi
     if [ -z "$_AF_WHY" ]; then
+      _vcs_evidence_fence upload || { rm -f "${_ac_body:?}" "${_ac_err:?}"; exit 1; }
       : > "$_ac_err"
       if ! glab api --method POST "projects/$_ac_proj/repository/commits" --input "$_ac_body" \
         --header 'Content-Type: application/json' >/dev/null 2>"$_ac_err"; then
@@ -10053,14 +10130,8 @@ if first.startswith("removed this merge request from the merge train"):
       local _af_pr="${1:-}" _af_sha _af_sha8 _af_i=0 _af_f _af_name _af_manifest
       _gl_require_iid attach-files "$_af_pr" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab mr view $_af_pr --output json (head sha); glab api projects/$(_gl_api_project) (default branch, web_url); glab api projects/$(_gl_api_project)/repository/branches/$_TALOS_EVIDENCE_BRANCH; glab api projects/$(_gl_api_project)/repository/tree?path=pr-$_af_pr/<sha8>&ref=$_TALOS_EVIDENCE_BRANCH; one glab api --method POST projects/$(_gl_api_project)/repository/commits --input <json file> (every file at pr-$_af_pr/<sha8>/<name>, create or update, base64; start_branch when the branch is absent); then upsert-pr-comment's calls for <!-- talos:qa-evidence -->"; return 0; }
-      _af_sha="$(glab mr view "$_af_pr" --output json $RARG 2>/dev/null | python3 -I -c "
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    d = {}
-print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower())
-" 2>/dev/null)"
+      _vcs_evidence_bind "$_af_pr"
+      _af_sha="$_ATT_HEAD"
       _af_manifest="$(mktemp)" && [ -n "$_af_manifest" ] || { echo "pipeline-vcs: attach-files: could not create a temp file; nothing posted" >&2; exit 1; }
       _talos_on_exit 'rm -f "'"$_af_manifest"'"'
       if [ -z "$_af_sha" ]; then
@@ -10587,6 +10658,7 @@ open(out, "w").write(json.dumps({"refUpdates": [{"name": "refs/heads/" + branch,
                                  "commits": [{"comment": msg, "changes": changes}]}))
 ' "$_AZ_STAGE" "$_TALOS_EVIDENCE_BRANCH" "$_AZ_OID" "$_es_msg" "$_es_ex" "${_es_pairs[@]}" \
     || { _AZ_WHY="could not read the files"; return 1; }
+  _vcs_evidence_fence upload || { rm -f "${_AZ_STAGE:?}"; exit 1; }
   _az_ev_req POST "$_AZ_GB/pushes?api-version=7.1" "$_AZ_STAGE" || { _az_ev_refused; return 1; }
 }
 
@@ -12639,14 +12711,8 @@ except (KeyError, TypeError, ValueError):
       local _af_pr="${1:-}" _af_sha _af_sha8 _af_i=0 _af_f _af_name _af_gb _af_tok _af_manifest _af_why
       _az_require_id attach-files "$_af_pr" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az repos pr show --id $_af_pr (head sha); az account get-access-token --resource $ADO_RESOURCE; curl GET .../refs?filter=heads/$_TALOS_EVIDENCE_BRANCH, else GET the default branch's ref and POST .../refs; GET .../items?scopePath=/pr-$_af_pr/<sha8>; one curl POST .../pushes with every file at /pr-$_af_pr/<sha8>/<name> (add, or edit for a path already there; body from a file); then upsert-pr-comment's calls for <!-- talos:qa-evidence -->"; return 0; }
-      _af_sha="$(az repos pr show --id "$_af_pr" $ORG_ARG --output json 2>/dev/null | python3 -I -c "
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    d = {}
-print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
-" 2>/dev/null)"
+      _vcs_evidence_bind "$_af_pr"
+      _af_sha="$_ATT_HEAD"
       _af_gb="$(_azure_git_base)" || {
         echo "pipeline-vcs: attach-files: needs org/project/repo (vcs.azure.org_url, vcs.azure.project, vcs.repo)" >&2
         exit 1; }
@@ -14194,6 +14260,10 @@ if provider == "gitlab":
         verb, rest = m[1].lower(), (m[2] or "").strip()
         if verb in ("copy_metadata", "relabel"):
             refuse("/%s replaces or copies labels, the design gate included" % verb)
+        # A move takes every other list label of the board off, whatever its target
+        # and however that is quoted. Without a target GitLab does nothing.
+        if verb == "board_move" and rest:
+            refuse("/board_move takes the labels of the other board lists off, the design gate included")
         if verb in ("unlabel", "remove_label") and not rest:
             refuse("/%s without a label removes the design gate too" % verb)
         if verb in ("label", "labels", "unlabel", "remove_label") and (names_gate(rest) or re.search(r"~\d+(?![\w:-])", rest)):

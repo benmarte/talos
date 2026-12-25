@@ -192,6 +192,7 @@ verbs:
   run --detach --issue <N>           admit one independent bounded run; print run_id
   run --list                         local live and recent runs, including IDs
   run --status <id> | --logs <id>    local run details or private lifecycle log
+  run --handoff                      refresh and print talos-status.md: where each run stopped, how to resume
   run --stop <id> [--now]            finish this stage, or interrupt this run now
   run --stop                         ask every live `run` of this clone to stop
                                      after its stage, or within one poll of a CI or

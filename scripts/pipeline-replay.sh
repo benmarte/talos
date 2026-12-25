@@ -16,6 +16,7 @@ _RUN_BATCH_FIRST="" _RUN_BATCH_SUM="" _RUN_BATCH_LEFT=""  # the review batch bei
 _RUN_BACK=""         # `<issue> <role> <dir>`: what <dir> holds unfinished is saved if the run ends
 _RUN_UNSUPPORTED=""  # set when a save answers state=unsupported: the work stayed
 _RUN_SAVED=""        # the commit of the last save that moved work
+_RUN_SAVED_ISSUE=""  # and the issue it was saved for
 
 # _talos_run_unsaved <issue> <dir>: the end of a run whose checkout holds work
 # that could not be taken out of it or put back whole.
@@ -32,7 +33,7 @@ _talos_run_save() {
   _o="$(cd "$3" && TALOS_RUN_STAGE="$(pwd -P)" bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay save "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   grep '^talos:saved-work state=saved ' <<<"$_o" >&2 || :
-  case "$_o" in "talos:saved-work state=saved "*) _RUN_SAVED="${_o##* commit=}" ;; esac
+  case "$_o" in "talos:saved-work state=saved "*) _RUN_SAVED="${_o##* commit=}" _RUN_SAVED_ISSUE="$1" ;; esac
   case "$_o" in "talos:saved-work state=unsupported "*)
     _RUN_UNSUPPORTED=1
     echo "talos.sh run: work not saved issue=$1 why=submodule path=$(cd "$3" && pwd) -- a checked-out submodule or nested repository is not covered, the work stays in the checkout" >&2 ;;
@@ -102,7 +103,10 @@ _talos_run_keep_lease() {
 # clock (a suspended machine does not add to them). Every tick honours `run
 # --stop`; the lease of <issue> is renewed at half its TTL. With <runner> it also
 # ends when that runner's row is taken out of providers.json before it expires.
+# A fifth argument names the wait in the handoff file, written once per call;
+# `ci` writes nothing: that caller waits in short chunks and has recorded the stage.
 _talos_run_ticks() {
+  [ "${5:-}" = ci ] || _talos_hand "${5:-wait}" "${2:-0}"
   local _s="$1" _n="$2" _r="${3:-}" _t=0 _t0=$SECONDS _last=$SECONDS _scale="${TALOS_RETRY_SLEEP_SCALE:-1}" _ivl="${TALOS_LEASE_RENEW_S:-}"
   local _file="${4:-}" _seen="" _cur _row=""
   [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
@@ -148,7 +152,7 @@ print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds
   case "$3" in model:*) _connection="${3%:*}" ;; esac
   [ -z "$(_talos_run_mark_left "$3")" ] || _file="$(_talos_run_prov_file)"
   echo "wait-retry sleep=$1 reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1)) runner=${_connection##*:} until=$_u${4:+ $4}${_file:+ file=$_file}" >&2
-  _talos_run_ticks "$1" "$2" "$3" "$_file"
+  _talos_run_ticks "$1" "$2" "$3" "$_file" wait-provider-quota
 }
 
 # _talos_run_mark_wait <issue or empty>: sleep for as long as a runner is marked

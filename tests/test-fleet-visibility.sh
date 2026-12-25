@@ -133,6 +133,59 @@ rec = lane(os.getpid(), 'mine', 22)
 fleet.publish(slug, rec)
 path = share / ('lane-%d.json' % os.getpid())
 valid = path.read_bytes()
+
+# #1713: past six hours a live pid is not enough. The run-control lock must be
+# held by a run that owns the pid and the issue and predates the record.
+import talos_runs
+late = now + timedelta(hours=7)
+published = int(now.timestamp()) - 125
+umask = os.umask(0o077)
+talos_runs.root(True)
+control = home / 'run-control' / ('a' * 32)
+control.mkdir()
+talos_runs.index(control)
+
+def admit(**fields):
+    (control / 'info').write_text(json.dumps(dict(dict(
+        id=control.name, slug=slug, worktree=rec['worktree'], pid=os.getpid(), issue=22, owner='me',
+        visible=True, detached=False, started=(published - 1) * 10**9), **fields)))
+
+assert fleet.active(now) and not fleet.active(late), 'a live pid alone kept a stale lane'
+admit()
+assert not fleet.active(late), 'a run whose lock is free kept a stale lane'
+life = talos_runs.locked(control / 'live')
+assert [r['issue'] for r in fleet.active(late)[slug]] == [22]
+for fields in ({'started': (published + 1) * 10**9}, {'pid': os.getpid() + 1}, {'issue': 23}, {'slug': other}, {'visible': False}):
+    admit(**fields)
+    assert not fleet.active(late), fields
+    assert fleet.active(now), 'the fresh-record rule changed'
+admit()
+
+# The served page draws that lane with this checkout's own figures. #1725: a
+# graceful stop leaves Stop now, an immediate one leaves nothing to press.
+(state / 'lanes/mine.json').write_text(json.dumps(rec))
+pinned, os.environ['TALOS_NOW'] = os.environ['TALOS_NOW'], str(int(late.timestamp()))
+def buttons():
+    shared, controls = {}, []
+    settings.live_stamp(scope, '/', False, shared, controls)
+    deck = mc.Deck(str(home), late, ask=ask, shared=shared)
+    deck.controls = controls
+    assert [(r['issue'], r['visiting']) for _, r in deck.lanes()] == [(22, False)]
+    return re.findall('data-stop="([a-z]+)"', deck.lanes_html())
+assert buttons() == ['graceful', 'now']
+(control / 'stop').touch()
+assert buttons() == ['now']
+(control / 'now').touch()
+assert buttons() == []
+os.environ['TALOS_NOW'] = pinned
+(control / 'result').write_text('stop-requested')
+assert not fleet.active(late), 'a finished run kept a stale lane'
+(control / 'result').unlink()
+assert fleet.active(late)
+os.close(life)
+assert not fleet.active(late), 'a dead driver kept a stale lane'
+os.umask(umask)
+
 for fields in ({'issue': True}, {'pid': -1}, {'pr': '1'}, {'slug': 'https://user:pw@host/path'},
                {'worktree': '../outside'}, {'role': []}, {'profile': '<script>'}, {'runner': 'secret'},
                {'token': 'secret'}, {'ts': '9999-12-31T23:59:59Z', 'stage_start': '9999-12-31T23:59:59Z'}):

@@ -145,9 +145,22 @@ def connection(pid, role, issue, key):
             _replace(folder, name, rec)
 
 
+def _live_runs():
+    """The runs whose driver holds its control lock now (talos_runs.snapshot)."""
+    import talos_runs  # only a lane older than RUN_STALE_AFTER needs it
+    return [run for run in talos_runs.records() if run["status"] in talos_runs.LIVE and not run["result"]]
+
+
+def _driven(rec, ts, runs):
+    """Whether a live run published this record. A pid alone may be reused: the
+    run must own the pid and the issue, and have started before the record."""
+    return any(run["pid"] == rec["pid"] and run["issue"] == rec["issue"] and run["slug"] == rec["slug"]
+               and run["started"] // 10**9 <= int(ts.timestamp()) for run in runs)
+
+
 def active(now, only=None):
     """Read once per local draw/poll; never follow any path in a record."""
-    newest = {}
+    newest, runs = {}, None
     try:
         with _directory() as folder:
             if folder is None:
@@ -157,8 +170,12 @@ def active(now, only=None):
                 if not rec or (only and rec["slug"] != only):
                     continue
                 ts = parse_ts(rec["ts"])
-                if ts > now or now - ts > RUN_STALE_AFTER or not pid_alive(rec["pid"]):
+                if ts > now or not pid_alive(rec["pid"]):
                     continue
+                if now - ts > RUN_STALE_AFTER:
+                    runs = _live_runs() if runs is None else runs
+                    if not _driven(rec, ts, runs):
+                        continue
                 # A replacement may start while its predecessor is clearing.
                 key = rec["slug"], rec["worktree"]
                 other = newest.get(key)

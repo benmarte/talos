@@ -1207,6 +1207,10 @@ class Deck:
         if run["status"] == "Running" and not run["result"]:
             buttons = ('<button type="button" data-stop="graceful">Stop lane</button> '
                        '<button type="button" data-stop="now">Stop now</button>')
+        elif run["status"] == "Stop requested" and not run["result"] \
+                and not os.path.exists(os.path.join(os.path.dirname(run["log"]), "now")):
+            # A graceful stop can still be hurried; an immediate one is under way.
+            buttons = '<button type="button" data-stop="now">Stop now</button>'
         return ('<div class="mc-run" data-run="%s" data-seen="%d:%s" data-label="%s"><b>%s</b> · %s · '
                 '<span role="status">%s</span> %s %s %s'
                 '<details><summary>Private log</summary><small>%s</small><pre>%s</pre></details></div>'

@@ -126,6 +126,10 @@ def watch(pid, ready, issue, visible, provider):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(Path(__file__).parent))
     from talos_settings_save import load_map
+    handoff = None
+    with contextlib.suppress(Exception):   # never a condition for run control
+        import talos_handoff as handoff
+    status, since = os.environ.get('RUN_HANDOFF', ''), os.environ.get('RUN_SINCE', '')
     pid = int(pid)
     if os.getppid() != pid or os.getpgrp() != pid:
         raise OSError('driver needs an independent process group')
@@ -174,6 +178,9 @@ def watch(pid, ready, issue, visible, provider):
     Path('ended').touch()
     os.close(life)
     index(folder, ended=True)
+    # A driver that could not write its own end (kill -9) is ended here.
+    with contextlib.suppress(Exception):
+        handoff.close(status, pid, int(since), 'aborted' if Path('now').exists() else 'interrupted')
 
 
 def interrupt(wait):

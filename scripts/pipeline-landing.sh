@@ -308,8 +308,10 @@ _landing_post_merge() {
 
 # A merged PR is identified by the provider's merge commit, not whatever the
 # branch happens to point to now. A later fast-forward is harmless for healing.
+# With a reviewed head and no tested tree, the landed tree must be the one that
+# merging exactly that head produces: ancestry alone would accept later commits.
 _landing_verify() {
-  local pr="$1" tree="$2" base="$3" sha tip actual
+  local pr="$1" tree="$2" base="$3" head="${4:-}" sha tip actual
   [[ "$pr" =~ ^[1-9][0-9]*$ ]] && { [ "$tree" = - ] || [[ "$tree" =~ ^[a-f0-9]{40}$ ]]; } || return 1
   git check-ref-format "refs/heads/$base" >/dev/null || return 1
   sha="$(TALOS_PASS_CACHE= bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-merge-commit "$pr")" || return 1
@@ -317,7 +319,10 @@ _landing_verify() {
   tip="refs/remotes/origin/$base"
   GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin "+refs/heads/$base:$tip" || return 1
   git --no-replace-objects merge-base --is-ancestor "$sha" "$tip" || return 1
-  [ "$tree" != - ] || return 0
+  if [ "$tree" = - ]; then
+    [ -n "$head" ] || return 0
+    tree="$(git --no-replace-objects merge-tree --write-tree "$sha^1" "$head" 2>/dev/null)" || return 1
+  fi
   actual="$(git --no-replace-objects rev-parse --verify "$sha^{tree}")" && [ "$actual" = "$tree" ]
 }
 
@@ -346,14 +351,41 @@ _landing_finish() {
     && _landing_read && [ "$_LAND_KEY" = "$key" ] && rm -f "$_LAND_FILE"
 }
 
+# What the provider says became of the recorded merge: 0 it landed, 3 it did not
+# and no longer can, 1 anything else. The head is read before the state: once it
+# has moved, the write bound to the recorded head is refused, so a later `open`
+# also rules out a landing between the two reads. An open PR still at that head
+# proves nothing (the write may be in flight), nor does a state that contradicts
+# bookkeeping already started for a confirmed merge.
+_landing_outcome() {
+  local base live state
+  base="$(_talos_base_branch)"
+  live="$(TALOS_PASS_CACHE= _vcs pr-head "$_LAND_PR")" && [[ "$live" =~ ^[a-f0-9]{40}$ ]] || return 1
+  if [ "$live" = "$_LAND_HEAD" ] && _landing_verify "$_LAND_PR" "$_LAND_TREE" "$base"; then return 0; fi
+  state="$(TALOS_PASS_CACHE= _vcs pr-state "$_LAND_PR")" || return 1
+  if [ "$state" = merged ] && [ "$live" != "$_LAND_HEAD" ]; then
+    _landing_verify "$_LAND_PR" "$_LAND_TREE" "$base" "$_LAND_HEAD"
+    return $?
+  fi
+  [ "$_LAND_STEPS" = - ] || return 1
+  if [ "$state" = closed ] || { [ "$state" = open ] && [ "$live" != "$_LAND_HEAD" ]; }; then return 3; fi
+  return 1
+}
+
+# _landing_resume <record line> <other>: with <other> set, the run is not for
+# these issues. It may retire a dead record, never do their bookkeeping.
 _landing_resume() {
-  local live result args rc
+  local live result args rc=0
   _landing_read && [ "$_LAND_LINE" = "$1" ] || return 1
   live="$(_landing_scope)" && [ "$_LAND_SCOPE" = "$live" ] || return 1
-  live="$(TALOS_PASS_CACHE= _vcs pr-head "$_LAND_PR")" && [ "$live" = "$_LAND_HEAD" ] \
-    && _landing_verify "$_LAND_PR" "$_LAND_TREE" "$(_talos_base_branch)" || {
-      _talos_warn landing-unverified "pr=$_LAND_PR"; return 1
-    }
+  _landing_outcome || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    _landing_read && [ "$_LAND_LINE" = "$1" ] && rm -f "$_LAND_FILE" || return 1
+    echo "talos: landing retired pr=$_LAND_PR issue=$_LAND_LEAD why=not-merged" >&2
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || { _talos_warn landing-unverified "pr=$_LAND_PR"; return 1; }
+  [ -z "$2" ] || return 1
   args=(post-merge "$_LAND_PR" "$_LAND_LEAD" --heal)
   [ "$_LAND_CI" = - ] || args+=(--ci-runs "$_LAND_CI")
   result="$(TALOS_LANDING_LOCK="$_LOCK_ACQUIRED_TOKEN" TALOS_LANDING_KEY="$_LAND_KEY" \
@@ -365,17 +397,33 @@ _landing_resume() {
   _LAND_RECOVERED="$_LAND_PR"
 }
 
+# _landing_unrelated <issue>: a readable record that does not name this target.
+# The run can work on it; _landing_begin still refuses a second landing, so
+# nothing merges until the record is settled.
+_landing_unrelated() {
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] && _landing_read && [[ ",$_LAND_IDS," != *",$1,"* ]] || return 1
+  echo "talos: landing pending pr=$_LAND_PR issue=$_LAND_LEAD; issue $1 can go on but not merge" >&2
+}
+
 _landing_recover() {
-  local m held="" rc=0
+  local other=""
   [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ] || return 0
   _landing_read || return 1
-  [ -z "${1:-}" ] || [[ ",$_LAND_IDS," = *",$1,"* ]] || return 1
+  [ -z "${1:-}" ] || [[ ",$_LAND_IDS," = *",$1,"* ]] || other=1
+  _landing_settle "$other" || _landing_unrelated "${1:-}"
+}
+
+_landing_settle() {
+  local m held="" rc=0
   [ "$_LAND_PID" = "$$" ] || [ "$_LAND_PID" = "${TALOS_RUN_PID:-}" ] || ! _talos_lease_pid_live "$_LAND_PID" || return 1
   # pipeline-lock tracks one token per process. Isolate the ledger lock so
   # acquiring a lease cannot overwrite the queue lock's ownership token.
   for m in ${_LAND_IDS//,/ }; do
     ( _talos_lease acquire "$m" ) >/dev/null
     rc=$?
+    [ "$rc" -ne 0 ] || held="$held $m"
+    # A lease this run already had is good, and stays held: after a retired
+    # record the run goes on with the issue.
     if [ "$rc" -eq 1 ]; then
       _talos_lease check "$m" >/dev/null
       rc=$?
@@ -385,9 +433,8 @@ _landing_recover() {
       [ "$rc" -eq 1 ] || _talos_warn lease-unavailable "issue=$m"
       break
     fi
-    held="$held $m"
   done
-  if [ "$rc" -eq 0 ]; then _landing_resume "$_LAND_LINE"; rc=$?; fi
+  if [ "$rc" -eq 0 ]; then _landing_resume "$_LAND_LINE" "$1"; rc=$?; fi
   for m in $held; do
     ( _talos_lease release-own "$m" ) >/dev/null || _talos_warn lease-release-failed "issue=$m"
   done

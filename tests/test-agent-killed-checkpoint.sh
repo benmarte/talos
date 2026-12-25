@@ -116,6 +116,20 @@ for saves in "" 1; do
     "AC10 nested repository (run=${saves:-no}): one local commit, the remote head unchanged"
 done
 
+# #1692: not while a child of the killed agent is still writing here.
+co="$SANDBOX/nested-writer"
+new_checkout "$co" 61
+cd "$co" || exit 1
+git init -q vendor
+before="$(git rev-parse HEAD)"
+run_stage 61 developer "sleep 300 >/dev/null 2>&1 & echo \$! > '$SANDBOX/left.pid'; kill -TERM \$\$"
+kill -0 "$(cat "$SANDBOX/left.pid")" 2>/dev/null
+assert_eq "0" "$?" "fixture: the killed agent's child is alive"
+assert_eq "143 $before" "$RC $(git rev-parse HEAD)" "a live writer: the exit code is kept and no checkpoint is committed" "$(cat "$ERR")"
+assert_contains "$(cat "$ERR")" "talos:killed checkpoint-skipped role=developer why=stage-writing" "a live writer: the skip says why"
+assert_contains "$(dirty)" "src.txt" "a live writer: the change stays"
+kill -KILL "$(cat "$SANDBOX/left.pid")" 2>/dev/null
+
 # ── AC13: docs is not stamped while its change is not in the PR head ──────────
 co="$SANDBOX/stamp"
 new_checkout "$co" 70
@@ -279,6 +293,7 @@ fx() {  # <next line> [<extra config members>]
   printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
 }
 
+
 # ── AC10: however the developer's agent ends, the run saves its edit ─────────
 WORK="git checkout -q -b $BR && printf 'pushed\n' >> work.txt && git commit -qam pushed && git push -q origin $BR; printf 'edit\n' >> work.txt"
 for _case in \
@@ -292,6 +307,8 @@ for _case in \
   STUB_CLAUDE_HOOK="$WORK; $hook" STUB_CLAUDE_EXIT="$code" TALOS_STAGE_TIMEOUT_DIVISOR=20 rn --issue 9 --max-iterations 1
   assert_eq "1" "$RC" "AC10 $name: the run stops as before" "$OUT $(cat "$ERR")"
   assert_eq "edit" "$(git show "$REF/developer:work.txt" 2>/dev/null | tail -n 1)" "AC10 $name: the edit is under the ref"
+  assert_eq "9 saved to a local ref|edit" "$(handoff_wip)|$(git show "$REF/developer:work.txt" 2>/dev/null | tail -n 1)" "AC10 $name: the status record says saved, and the ref has it" "$(handoff_ended)"
+  assert_contains "$(handoff_ended | grep 'Last seen')" "developer" "AC10 $name: the status record names the stage"
   assert_eq "" "$(dirty)" "AC10 $name: the checkout is clean"
   assert_eq "pushed" "$(git -C "$ORIGIN" log -1 --format=%s "$BR")" "AC10 $name: the remote branch head is unchanged"
 done

@@ -358,6 +358,40 @@ assert_not_contains "$(cat "$PROV")" "model:bare:claude:opus" "AC21 success clea
 STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="You have hit your limit" bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
 assert_contains "$(bash "$GS/talos.sh" next)" "reason=provider-quota" "AC21 an account reset holds both models"
 
+# ── #1695: a role with no model named runs on a default Talos cannot know ─────
+# marks <key>=<seconds left>...: the only rows in providers.json.
+marks() {
+  mkdir -p "$PROJ/.talos"
+  python3 -I - "$PROV" "$@" <<'TALOS_marks1695Gk7Yd'
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc)
+rows = {}
+for item in sys.argv[2:]:
+    key, _, left = item.partition("=")
+    until = now + datetime.timedelta(seconds=int(left))
+    rows[key] = {"down_until": until.strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": "provider-quota"}
+with open(sys.argv[1], "w") as f:
+    json.dump(rows, f)
+TALOS_marks1695Gk7Yd
+}
+avail() { bash "$GS/pipeline-agent.sh" --availability "$1" 2>"$ERR"; }
+_other='"profiles":{"other":{"runner":"claude","mode":"native"}}'
+_roles='"capture_usage":false,"roles":{"adversarial":{"model":"opus"},"docs":{"model":"haiku"}}'
+fixture "$_roles,$_other"
+marks model:bare:claude:opus=1000 model:bare:claude:sonnet=5000
+out="$(avail developer)"
+assert_contains "$out" "action=wait reason=provider-quota" "#1695 the default model honors a model cooldown" "$(cat "$ERR")"
+assert_contains "$out" "account=model:bare:claude:sonnet" "#1695 with several limits it waits for the last one"
+assert_contains "$(avail adversarial)" "account=model:bare:claude:opus" "#1695 a named model waits for its own limit only"
+assert_eq "ready bare:claude" "$(avail docs)" "#1695 another named model is not held" "$(cat "$ERR")"
+assert_eq "" "$(python3 -I "$GS/pipeline-admission.py" default "$PROV" bare:claude)" \
+  "#1695 a model cooldown does not hold a run before a role is known"
+marks model:profile:other:claude:opus=1000 model:bare:claude:opus=-10
+assert_eq "ready bare:claude" "$(avail developer)" "#1695 another connection's limit and an expired one do not hold it" "$(cat "$ERR")"
+fixture "$_roles,$_other,\"fallback\":[\"other\"]"
+marks model:bare:claude:opus=1000
+assert_eq "ready profile:other:claude" "$(avail developer)" "#1695 a fallback connection without a limit is used" "$(cat "$ERR")"
+
 # ── #1681 AC29: the wording an older CLI and other windows use ───────────────
 for _msg in "5-hour limit reached · resets $RESET_TIME" "Weekly limit reached"; do
   fixture

@@ -337,8 +337,8 @@ printf 'pid=%s host=%s started=2026-01-01T00:00:00Z\n' "$(dead_pid)" "$HOST" > "
 rn --lane auto
 assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC11 a dead driver with a live agent holds its lane" "$(cat "$ERR")"
 for _i in 1 2; do
-  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=claimed pgid=$GRP free=kill -TERM -- -$GRP" \
-    "AC11 lane$_i: the live group is named, with the command that frees it"
+  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=claimed pgid=$GRP free=inspect it first (it may not belong to Talos): pgrep -l -g $GRP" \
+    "AC11 lane$_i: the live group is named, with how to look at it"
 done
 assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane 3) reason=claimed: its run record cannot be read free=rm " \
   "AC11 a run record that cannot be read is in use"
@@ -431,5 +431,89 @@ assert_contains "$_free" "submodule foreach" "AC12 the command acts inside the s
 bash -c "$_free" >/dev/null 2>&1
 assert_eq "0|" "$?|$(git -C "$LANES/lane1" status --porcelain --untracked-files=no)" "AC12 and it frees the lane"
 assert_contains "$(git -C "$LANES/lane1/vendor" stash show -p 2>/dev/null)" "+edited" "AC12 the submodule's edit is stashed, not discarded"
+
+# ── #1692: a stage's own group outlives its driver's ─────────────────────────
+# stage_record <checkout> <birth>: the record of the stage group GRP, in STG.
+stage_record() {
+  STG="$(record_of "$1")"; STG="${STG%.pid}.stage.$GRP.1"
+  mkdir -p "${STG%/*}"; printf '%s\n' "$2" > "$STG"
+}
+# The birth of an earlier process, in the form this host records.
+if [ -r /proc/sys/kernel/random/boot_id ]; then OLD="$(cat /proc/sys/kernel/random/boot_id)/1"; else OLD=Sat_Jan_1_00:00:00_2000; fi
+
+lanes_fixture 1
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+_dead="$(dead_pid)"
+record "$LANES/lane1" "$_dead $_dead"
+printf 'pid=%s host=%s pgid=%s\n' "$_dead" "$HOST" "$_dead" > "$LANES/lane1/.talos-lane-claim"
+orphan_group
+stage_record "$LANES/lane1" "$OLD"
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "a dead driver's live stage holds the lane" "$(cat "$ERR")"
+assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane 1) reason=claimed pgid=$GRP free=inspect it first (it may not belong to Talos): pgrep -l -g $GRP" "the stage's group is named"
+assert_not_contains "$(cat "$ERR")" "kill -" "and no kill is suggested for a group that is not shown to be the stage's"
+assert_eq "|fix/issue-9-x" "$(saved "$LANES/lane1")|$(git -C "$LANES/lane1" symbolic-ref -q --short HEAD)" "its dirty work is not rescued yet"
+kill -TERM -- "-$GRP" 2>/dev/null
+wait_for 5 group_gone
+rn --lane auto --issue 7
+assert_contains "$(journal)" "next cwd=$(lane 1) " "the lane is claimed once the group is gone" "$(cat "$ERR")"
+assert_eq "unfinished" "$(saved "$LANES/lane1")" "and the work is rescued then"
+assert_file_absent "$STG" "the ended stage's record is removed"
+
+# The recorded number is a live process: held, unless its birth proves another.
+lanes_fixture 1
+set -m
+sleep 60 >/dev/null 2>&1 & GRP=$!
+set +m
+for _case in "" "unreadable"; do
+  stage_record "$LANES/lane1" "$_case"
+  rn --lane auto
+  assert_eq "stop action=wait reason=no-free-lane" "$OUT" "a live group of unknown birth '$_case' holds the lane"
+done
+# A record that is a FIFO or a link is not read: no wait, and a link's target,
+# which would free the lane, proves nothing. In the background, so a read that
+# waits fails the test instead of hanging it.
+printf '%s\n' "$OLD" > "$SANDBOX/old-birth"
+for _case in fifo link; do
+  rm -f "$STG"
+  if [ "$_case" = fifo ]; then mkfifo "$STG"; else ln -s "$SANDBOX/old-birth" "$STG"; fi
+  bash "$RUN" run --lane auto > "$SANDBOX/out.s" 2> "$SANDBOX/err.s" & PS=$!
+  reap "$PS" 30
+  assert_eq "stop action=wait reason=no-free-lane" "$(cat "$SANDBOX/out.s")" "a stage record that is a $_case holds the lane" "$(cat "$SANDBOX/err.s")"
+done
+rm -f "$STG"
+stage_record "$LANES/lane1" "$OLD"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$(lane 1) " "a reused pid does not hold the lane" "$(cat "$ERR")"
+kill -0 "$GRP" 2>/dev/null
+assert_eq "0" "$?" "and the process that has the number now is not signalled"
+printf 'x\n' > "${STG%."$GRP".1}.junk"
+rn --lane auto
+assert_contains "$(cat "$ERR")" "reason=claimed: a stage record cannot be read free=rm " "a record that names no group is in use"
+
+# The run's end leaves a lane its stage is still writing in as it is.
+lanes_fixture 1
+git -C "$LANES/lane1" checkout -q -b fix/h
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+: > "$STUB_DIR/next.block"
+bash "$RUN" run --lane auto > "$SANDBOX/out.w" 2> "$SANDBOX/err.w" & PW=$!
+wait_for 15 next_count_is 1
+stage_record "$LANES/lane1" ""
+: > "$STUB_DIR/release"
+reap "$PW" 30
+assert_contains "$(cat "$SANDBOX/err.w")" "talos: lane kept why=in-use path=$(lane 1)" "the lane cleanup names a live stage"
+assert_eq "fix/h" "$(git -C "$LANES/lane1" symbolic-ref -q --short HEAD)" "and does not move its checkout"
+
+# The driver's own checkout, with no lane.
+reset_stubs; LEASE_RESET; base_cfg
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rm -f "$(record_of "$SANDBOX")"
+stage_record "$SANDBOX" ""
+rn --issue 7
+assert_eq "stop action=wait reason=checkout-in-use|0" "$OUT|$(journal | grep -c '^next ')" "no run starts in a checkout a stage still writes in" "$(cat "$ERR")"
+kill "$GRP" 2>/dev/null; wait "$GRP" 2>/dev/null
+rn --issue 7
+assert_contains "$(journal)" "next cwd=" "and one does once the stage is gone" "$(cat "$ERR")"
 
 finish

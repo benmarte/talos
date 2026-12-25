@@ -262,6 +262,137 @@ parked:forbidden-files|verdict=block reason=forbidden-files
 :|reason=stop-requested
 TALOS_states7Hq2Lw
 
+# ── The handoff file: what is left of the list, and how to go on ─────────────
+HAND="$SANDBOX/.git/talos/talos-status.md"
+handoff() { bash "$RUN" run --handoff 2>&1; }
+refill_case; rm -f "$HAND"
+rn --lane auto --refill 21,9,23 --max-iterations 1
+assert_contains "$(cat "$HAND")" "run --lane auto --refill 9,23 --max-iterations 1" "handoff: the settled issue is left out, the rest and the options stay"
+assert_contains "$(cat "$HAND")" "$LANE" "handoff: the lane that is gone is still named"
+assert_contains "$(cat "$HAND")" "Parked earlier: #21, reason blocked, a person" "handoff: a stop between issues keeps why the last one was parked"
+# Two parked issues, one on CI and one held, each left behind by an exec.
+refill_case; rm -f "$HAND"
+printf 'action=merge pr=11 issue=21\n' > "$STUB_DIR/answer.21"
+printf 'verdict=wait\nreason=ci-pending\n' > "$STUB_DIR/gate.11"
+printf 'action=wait reason=blocked issue=9 on=issue\n' > "$STUB_DIR/answer.9"
+printf 'action=wait reason=cap\n' > "$STUB_DIR/answer.23"
+rn --lane auto --refill 21,9,23,24
+assert_contains "$(cat "$HAND")" "Parked earlier: #21, reason ci-pending, a later run" "handoff: an issue parked on CI is kept across two moves"
+assert_contains "$(cat "$HAND")" "Parked earlier: #9, reason blocked, a person" "handoff: so is a held one"
+assert_contains "$(cat "$HAND")" "run --lane auto --refill 23,24 " "handoff: neither is in the command, and the order stays"
+# A cap on this issue is a person's to lift: only the untouched rest is offered.
+refill_case; rm -f "$HAND"
+printf 'stop reason=max-total-dispatches\n' > "$STUB_DIR/answer.21"
+rn --lane auto --refill 21,9,23
+assert_contains "$(cat "$HAND")" "On hold: a person has to settle #21" "handoff: max-total-dispatches is a hold"
+assert_contains "$(cat "$HAND")" "run --lane auto --refill 9,23 " "handoff: and the rest can go on"
+assert_eq "600" "$(python3 -I -c 'import os, sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o777))' "$HAND")" "handoff: the file is the owner's alone"
+refill_case; rm -f "$HAND"
+rn --lane auto --refill 21
+assert_contains "$(cat "$HAND")" "On hold: a person has to settle #21" "handoff: a blocked issue is on hold"
+assert_not_contains "$(cat "$HAND")" "--refill 21" "handoff: no command is offered for it"
+# A hold met before any dispatch: only this issue's own ref says its work is saved.
+refill_case; rm -f "$HAND"
+git -C "$SANDBOX" update-ref refs/talos/wip/210/developer "$BASE_SHA"
+rn --lane auto --refill 21
+assert_not_contains "$(cat "$HAND")" "saved to a local ref" "handoff: another issue's saved work is not this one's"
+git -C "$SANDBOX" update-ref -d refs/talos/wip/210/developer
+git -C "$SANDBOX" update-ref refs/talos/wip/21/developer "$BASE_SHA"
+refill_case; rm -f "$HAND"
+rn --lane auto --refill 21
+assert_contains "$(cat "$HAND")" "Unfinished work: saved to a local ref" "handoff: a held restart finds the saved work"
+assert_contains "$(cat "$HAND")" "On hold: a person has to settle #21" "handoff: and it stays on hold"
+refill_case; rm -f "$HAND"
+rn --lane auto --refill 21,9
+assert_contains "$(cat "$HAND")" "Parked earlier: #21, reason blocked, a person has to settle it first; unfinished work saved to a local ref" "handoff: a parked issue keeps its saved work"
+assert_not_contains "$(cat "$HAND")" "Unfinished work: saved" "handoff: the issue after it has none"
+git -C "$SANDBOX" update-ref -d refs/talos/wip/21/developer
+# Work left in the lane by the issue that ended the run: the rest does not go there.
+refill_case; rm -f "$HAND"
+printf 'printf "dirt\\n" > tracked.txt\n' > "$STUB_DIR/hook.next.21"
+rn --lane auto --refill 21,9
+assert_contains "$(cat "$HAND")" "NOT saved" "handoff: unsaved work is named"
+assert_contains "$(cat "$HAND")" "git -C $LANE status" "handoff: and the lane that holds it is the one to look at"
+assert_contains "$(cat "$HAND")" "run --lane auto --refill 9 " "handoff: the issues that are not on hold can go on"
+# A lane that is not there: the run never started, and nothing of the list is lost.
+refill_case; rm -f "$HAND"
+sed "s|\"lanes_dir\": \"[^\"]*\"|\"lanes_dir\": \"$SANDBOX/tracked.txt/lanes\"|" "$SANDBOX/talos.pipeline.json" > "$SANDBOX/cfg.new"
+mv "$SANDBOX/cfg.new" "$SANDBOX/talos.pipeline.json"
+rn --lane auto --refill 21,9
+assert_contains "$(cat "$HAND")" "reason no-free-lane" "handoff: an end before the lane is recorded"
+assert_contains "$(cat "$HAND")" "--refill 21,9 " "handoff: with the whole list"
+# kill -9 after a handover, so in an image reached by exec. The watcher ends the
+# record; nothing else runs here before the file is read.
+refill_case; rm -f "$HAND"
+printf 'kill -9 "$TALOS_RUN_PID"\n' > "$STUB_DIR/hook.next.9"
+rn --lane auto --refill 21,9,23
+wait_until 15 grep -q 'Stopped: interrupted' "$HAND"
+assert_eq "0" "$?" "handoff: the watcher records a foreground run's abrupt death" "$(cat "$HAND")"
+assert_contains "$(cat "$HAND")" "run --lane auto --refill 9,23 " "handoff: the issue it died on comes first, then the rest"
+# The driver and its watcher at once: the next read finds out.
+refill_case; rm -f "$HAND"
+printf 'kill -9 $(ps -axo pid=,ppid=,command= | awk -v p="$TALOS_RUN_PID" '"'"'$2 == p && /talos_runs.py watch/ { print $1 }'"'"') "$TALOS_RUN_PID"\n' > "$STUB_DIR/hook.next.9"
+rn --lane auto --refill 21,9
+assert_contains "$(cat "$HAND")" "Refill issues not started: none" "handoff: the handover was written before the death"
+assert_not_contains "$(cat "$HAND")" "Stopped:" "handoff: with no watcher the record is stale"
+assert_contains "$(handoff)" "Stopped: interrupted" "handoff: a read ends the stale record"
+assert_contains "$(cat "$HAND")" "run --lane auto --refill 9 " "handoff: and refreshes the file"
+# The file is no input and its failure no stop.
+refill_case; rm -f "$HAND"
+printf 'keep\n' > "$STUB_DIR/victim"
+ln -s "$STUB_DIR/victim" "$HAND"
+rn --lane auto --refill 21,9
+assert_eq "0|21 9 |keep" "$RC|$(asked)|$(cat "$STUB_DIR/victim")" "handoff: a link in its place is not written through, and the run goes on"
+assert_contains "$(cat "$ERR")" "talos.sh run: handoff-unwritten" "handoff: the failed write is said"
+rm -f "$HAND"
+# hand_unit <code>: the hooks of a run on issue 9 that is no refill, under set -u
+# with _RUN_SINCE and _RUN_REFILL unset; <code> runs before its exit hook.
+UNIT="$SANDBOX/hand-unit"
+hand_unit() {
+  rm -rf "${UNIT:?}"; mkdir -p "$UNIT"
+  ( set -u
+    SCRIPT_DIR="$GS"; . "$GS/pipeline-lanes.sh"
+    _talos_state_dir() { printf '%s' "$UNIT"; }
+    unset _RUN_SINCE _RUN_REFILL
+    _RUN_CONTROL="" _lane="" _issue=9 _run_root="$PWD" _max=1 _fresh=1
+    _talos_hand_begin
+    eval "$1" ) 2>&1
+}
+assert_eq "" "$(hand_unit ':')" "handoff unit: nothing is unbound on an ordinary run"
+assert_contains "$(cat "$UNIT/talos-status.md")" "Stopped: interrupted" "handoff unit: and its end is written"
+assert_eq "" "$(hand_unit '_RUN_SAVED=abc _RUN_SAVED_ISSUE=9 _TALOS_RUN_CONTINUES=1')" "handoff unit: an image that goes on by exec"
+assert_contains "$(cat "$UNIT/talos-status.md")" "saved to a local ref" "handoff unit: records the work its hooks saved"
+assert_not_contains "$(cat "$UNIT/talos-status.md")" "Stopped:" "handoff unit: and no end"
+for _code in '_TALOS_RUN_CONTINUES=1' ':'; do
+  assert_eq "" "$(hand_unit "_RUN_SAVED=abc _RUN_SAVED_ISSUE=7; $_code")" "handoff unit: another issue was rescued ($_code)"
+  assert_not_contains "$(cat "$UNIT/talos-status.md")" "saved to a local ref" "handoff unit: that is not this issue's work ($_code)"
+done
+# A save that failed stays NOT saved, whatever an older ref holds.
+git -C "$SANDBOX" update-ref refs/talos/wip/9/docs "$BASE_SHA"
+for _code in '_RUN_SAVE_FAILED=1' '_RUN_UNSUPPORTED=1' '_TALOS_STOP_LINE="reason=work-unsaved issue=9 path=/x"'; do
+  assert_eq "" "$(hand_unit "$_code")" "handoff unit: a failed save ($_code)"
+  assert_contains "$(cat "$UNIT/talos-status.md")" "Unfinished work: NOT saved; other work of this issue is saved to a local ref" "handoff unit: both are said ($_code)"
+done
+git -C "$SANDBOX" update-ref -d refs/talos/wip/9/docs
+# The docs stage's worktree is one to look at, never the lane, and no other stage's.
+assert_eq "" "$(hand_unit '_talos_control_stage docs 9 pr=4 "$UNIT"; _RUN_SAVE_FAILED=1')" "handoff unit: a docs stage that could not be saved"
+assert_contains "$(cat "$UNIT/talos-status.md")" "git -C $UNIT status" "handoff unit: its worktree is named"
+assert_not_contains "$(cat "$UNIT/talos-status.md")" "--lane $UNIT" "handoff unit: and not offered as the lane"
+assert_eq "" "$(hand_unit '_talos_control_stage docs 9 pr=4 "$(git rev-parse --show-toplevel)"')" "handoff unit: docs in the driver's checkout"
+assert_not_contains "$(cat "$UNIT/talos-status.md")" "Docs worktree" "handoff unit: that is no worktree of its own"
+assert_eq "" "$(hand_unit '_talos_control_stage docs 9 pr=4 "$UNIT"; _talos_control_stage qa 9 pr=4 ""')" "handoff unit: the stage after docs"
+assert_not_contains "$(cat "$UNIT/talos-status.md")" "Docs worktree" "handoff unit: does not keep the docs worktree"
+# ticks <fifth argument>: the handoff writes of one wait.
+ticks() {
+  ( . "$GS/pipeline-replay.sh"
+    _talos_hand() { printf '%s ' "$1"; }
+    _talos_run_stop_check() { :; }
+    TALOS_RETRY_SLEEP_SCALE=0 TALOS_LEASE_RENEW_S=1
+    _talos_run_ticks 3 "" "" "" "$1" )
+}
+assert_eq "wait-x " "$(ticks wait-x)" "handoff: a wait is written once, not on every tick"
+assert_eq "" "$(ticks ci)" "handoff: a CI chunk writes nothing"
+
 # ── Refill is explicit: a list, a lane, and no other mode ────────────────────
 refill_case
 for _args in "--refill 21" "--lane auto --refill 21,21" "--lane auto --refill 21,,9" "--lane auto --refill 0" \

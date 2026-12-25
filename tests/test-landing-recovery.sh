@@ -213,6 +213,131 @@ run_merge
 assert_contains "$OUT" 'warn reason=landing-members-unknown' 'old-format landing requests manual reconciliation'
 assert_eq "$legacy" "$(cat "$record")" 'old-format landing is preserved intact'
 assert_not_contains "$(journal)" 'vcs comment-issue' 'old-format landing never guesses the batch'
+rn --issue 20 --max-iterations 1
+assert_contains "$OUT" 'recovery=unverified' 'an unknown batch may hold any issue, so no target is unrelated'
+
+# A merge request without an answer (#1707). $1 is the reviewed head.
+pending() {
+  landing_fixture
+  printf '%s' "$1" > "$STUB_DIR/pr-head.12"
+  rm "$STUB_DIR/pr-merge-commit.12"
+  printf 1 > "$STUB_DIR/merge-pr.rc"
+  run_merge
+  rm "$STUB_DIR/merge-pr.rc"
+  saved="$(cat "$record")"
+}
+idle='{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}'
+moved="$(printf '%040d' 1)"
+# want | pr-state | its status | live head | status of the head read | recorded steps
+for row in "retired|closed|0|$receipt|0|-" "retired|open|0|$moved|0|-" \
+  "kept|open|0|$receipt|0|-" "kept|closed|1|$receipt|0|-" "kept|open|1|$moved|0|-" "kept||0|$moved|0|-" \
+  "kept|closed|0|$receipt|1|-" "kept|open|0|garbage|0|-" "kept|merged|0|$receipt|0|-" "kept|merged|0|$moved|0|-" \
+  "kept|closed|0|$receipt|0|-,9.closes"; do
+  IFS='|' read -r want state src live hrc steps <<< "$row"
+  pending "$receipt"
+  saved="${saved%-}$steps"
+  printf '%s\n' "$saved" > "$record"
+  printf '%s' "$state" > "$STUB_DIR/pr-state.12"
+  printf '%s' "$src" > "$STUB_DIR/pr-state.12.rc"
+  printf '%s' "$live" > "$STUB_DIR/pr-head.12"
+  printf '%s' "$hrc" > "$STUB_DIR/pr-head.12.rc"
+  printf '%s' "$idle" > "$STUB_DIR/collect.json"
+  printf '{"state":"closed","labels":[],"number":9}' > "$STUB_DIR/view-issue.9"
+  run_merge
+  if [ "$want" = retired ]; then
+    assert_file_absent "$record" "retired: $row"
+    assert_contains "$(cat "$ERR")" 'landing retired pr=12 issue=9' "the retirement is reported: $row"
+    assert_not_contains "$OUT" 'recovery=' "the run goes on: $row"
+  else
+    assert_eq "$saved" "$(cat "$record" 2>/dev/null)" "kept: $row"
+    assert_contains "$OUT" 'recovery=unverified' "the run stops: $row"
+  fi
+  assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" "no second merge: $row"
+  assert_not_contains "$(journal)" 'vcs close-issue' "no close: $row"
+done
+
+# The merge landed and the head moved afterwards. Only a commit with the tree
+# the reviewed head merges to is that landing.
+blob="$(printf 'reviewed\n' | git hash-object -w --stdin)"
+changed="$(printf '100644 blob %s\tversion\n' "$blob" | git mktree)"
+reviewed="$(git commit-tree -m reviewed -p "$receipt" "$changed")"
+squash="$(git commit-tree -m squash -p "$receipt" "$changed")"
+different="$(git commit-tree -m different -p "$squash" "$tree")"
+git push -q origin "$different:refs/heads/main" || exit 1
+pending "$reviewed"
+printf '%s' "$moved" > "$STUB_DIR/pr-head.12"
+printf merged > "$STUB_DIR/pr-state.12"
+printf '%s' "$different" > "$STUB_DIR/pr-merge-commit.12"
+run_merge
+assert_eq "$saved" "$(cat "$record" 2>/dev/null)" 'a merge of other content is neither healed nor dropped'
+assert_not_contains "$(journal)" 'vcs close-issue' 'a merge of other content closes nothing'
+printf '%s' "$squash" > "$STUB_DIR/pr-merge-commit.12"
+run_merge
+assert_contains "$OUT" 'recovered=pr=12 issue=9' 'a completed merge survives a moved head' "$(cat "$ERR")"
+assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'a moved head never repeats a completed merge'
+git push -q -f origin "$receipt:refs/heads/main" || exit 1
+
+# Another issue can be worked on beside an unresolved landing, but not merged.
+pending "$receipt"
+printf open > "$STUB_DIR/pr-state.12"
+base_cfg
+printf '%s' "$idle" | sed 's/"queued":\[\]/"queued":[20]/' > "$STUB_DIR/collect.json"
+printf '{"comments":[]}' > "$STUB_DIR/read-comments.20"
+printf '{"number":20,"title":"t","labels":[{"name":"pipeline:ready"}],"body":"body","state":"open"}' > "$STUB_DIR/view-issue.20"
+printf 'CONFIRMED: ok\n' > "$STUB_DIR/message"
+rn --issue 20 --max-iterations 1
+assert_contains "$(journal)" 'agent validator' 'an unrelated target is dispatched' "$OUT $(cat "$ERR")"
+assert_contains "$(cat "$ERR")" 'landing pending pr=12 issue=9' 'the unresolved landing is named'
+assert_eq "$saved" "$(cat "$record")" 'the unrelated run leaves the record alone'
+rn --max-iterations 1
+assert_contains "$OUT" 'recovery=unverified' 'an untargeted run still stops'
+queue_lock="$SANDBOX/.git/talos-queue-main.lock.d"
+mkdir "$queue_lock" && printf '%s:held\n' "$$" > "$queue_lock/pid"
+rn --issue 20 --max-iterations 1
+assert_eq 2 "$(journal | grep -c '^agent validator')" 'an unrelated target does not wait for a live landing'
+run_merge
+assert_contains "$OUT" 'recovery=busy' 'the landing issue itself waits for the lock'
+assert_eq "$$:held" "$(cat "$queue_lock/pid")" 'the live lock is not taken'
+rm -rf "${queue_lock:?}"
+
+pending "$receipt"
+printf open > "$STUB_DIR/pr-state.12"
+for stub in view-pr.12 pr-head.12 pr-is-draft.12 pr-is-draft.12.rc pr-closes-issue.12; do
+  cp "$STUB_DIR/$stub" "$STUB_DIR/${stub/12/22}"
+done
+cp "$STUB_DIR/read-comments.9" "$STUB_DIR/read-comments.20"
+sed 's/"number": 9/"number": 20/' "$STUB_DIR/view-issue.9" > "$STUB_DIR/view-issue.20"
+sed 's/"n":12,"issue":9/"n":22,"issue":20/' "$STUB_DIR/collect.json" > "$STUB_DIR/collect.new"
+mv "$STUB_DIR/collect.new" "$STUB_DIR/collect.json"
+rn --issue 20 --max-iterations 1
+assert_contains "$OUT" 'recovery=busy' 'an unrelated merge stops at the single writer' "$(cat "$ERR")"
+assert_not_contains "$(journal)" 'vcs merge-pr 22' 'nothing merges beside an unresolved landing'
+assert_eq "$saved" "$(cat "$record")" 'the unresolved landing is not overwritten'
+# Once the provider says it never landed, the same target can merge.
+printf closed > "$STUB_DIR/pr-state.12"
+printf 1 > "$STUB_DIR/merge-pr.rc"
+rn --issue 20 --max-iterations 1
+assert_contains "$(journal)" 'vcs merge-pr 22' 'an unrelated target retires a dead landing and merges'
+assert_contains "$(cat "$record")" ' 22 20 ' 'the new merge has its own record'
+
+# Leases: one this run already had outlives the recovery, one it took does not.
+leases() (
+  _LAND_FILE="$SANDBOX/lease-record"
+  printf '%s 12 9 %s - - 9,10 1 -\n' "$receipt" "$receipt" > "$_LAND_FILE"
+  . "$GS/pipeline-landing.sh"
+  _talos_lease_pid_live() { return 1; }
+  _landing_resume() { return 0; }
+  _talos_lease() {
+    case "$1:$2" in
+      acquire:9) return 1 ;;
+      check:9) _LS_BEST=own ;;
+      release-own:*) echo "$2" >> "$SANDBOX/released" ;;
+    esac
+  }
+  _landing_recover 9
+)
+leases
+assert_eq '0 10' "$? $(cat "$SANDBOX/released")" 'only the lease taken for the recovery is released'
 
 landing_fixture
 printf 1 > "$STUB_DIR/merge-pr.rc"

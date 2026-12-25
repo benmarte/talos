@@ -381,7 +381,7 @@ EVD="$SANDBOX/evid-walk"; STORE="$SANDBOX/store-walk.json"
 mkdir -p "$EVD" || exit 1
 printf '[]' > "$STORE"
 export STUB_EVIDENCE_DIR="$EVD" STUB_COMMENT_STORE="$STORE" STUB_CURRENT_USER=owner
-export STUB_PR_HEAD_SHA=0123456789abcdef0123456789abcdef01234567
+export STUB_PR_HEAD_SHA="$(git rev-parse "$BR")"
 e2e_files "$LOGIN_V" "$LOGIN_P" "$CHECK_V" "$CHECK_P"
 qa_run
 assert_eq "0" "$RC" "AC10 round 1 is green"
@@ -391,12 +391,13 @@ print(len([c for c in json.load(open(sys.argv[1])) if "talos:qa-evidence" in c["
 store_text() { python3 -I -c 'import json, sys
 print("\n".join(c["body"] for c in json.load(open(sys.argv[1]))))' "$STORE"; }
 assert_eq "1" "$(store_count)" "AC10 round 1 leaves one evidence comment"
-export STUB_PR_HEAD_SHA=fedcba9876543210fedcba9876543210fedcba98
+git checkout -q "$BR" && git commit -q --amend -m "feat(#7): greet, round 2" || exit 1
+export STUB_PR_HEAD_SHA="$(git rev-parse "$BR")"
 qa_run
 assert_eq "0" "$RC" "AC10 round 2 is green"
 assert_eq "1" "$(store_count)" "AC10 round 2 edits the same comment: still one in the store"
 body="$(store_text)"
-assert_contains "$body" "QA evidence for fedcba98" "AC10 the comment now names the new head"
+assert_contains "$body" "QA evidence for ${STUB_PR_HEAD_SHA:0:8}" "AC10 the comment now names the new head"
 assert_contains "$body" "login-signs-in-chromium-video.webm" "AC10 the comment holds the issue's video"
 assert_contains "$body" "login-signs-in-chromium-test-finished-1.png" "AC10 the comment holds the issue's screenshot"
 assert_not_contains "$body" "checkout" "AC10 the comment names no file of another spec"

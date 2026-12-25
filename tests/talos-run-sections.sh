@@ -179,6 +179,14 @@ LEASE="$SANDBOX/.git/talos-lease.ledger"
 LEASE_RESET() { rm -f "$LEASE" "${LEASE:?}.lock.d"; }
 rn() { OUT="$(bash "$RUN" run "$@" 2>"$ERR")"; RC=$?; }
 
+# handoff_ended: the newest ended run's section in the run driver's status record.
+handoff_ended() { awk '/^## / { on = ($0 ~ /^## Ended/); next } on && /^### / && n++ { exit } on && n' "$SANDBOX/.git/talos/talos-status.md" 2>/dev/null; }
+# handoff_wip: its issue, and what it says became of the unfinished work.
+handoff_wip() {
+  local _s; _s="$(handoff_ended)"
+  echo "$(sed -n 's/^### [^#]*#\([0-9][0-9]*\).*/\1/p' <<<"$_s") $(grep 'Unfinished work' <<<"$_s" | grep -oE 'NOT saved|saved to a local ref|unknown' | head -n 1)"
+}
+
 # issue 9 is view-issue's canned answer.
 reset_stubs
 printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' \

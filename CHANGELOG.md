@@ -3,6 +3,13 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(qa): check the tested PR head before each evidence upload and comment. Refuse GitLab board moves that could remove a design hold (#1720, #1660).
+- fix(docs): carry a refused re-stamp into the next full docs review and clarify the verified no-change path for inline operators (#1735, #1744).
+- feat(run): `run --handoff` shows live and stopped lanes, unfinished work and where to continue. The clone keeps `talos-status.md` across worktree cleanup and reconciles interrupted drivers after restart.
+- fix(run): protect checkouts while a separately supervised runner is still alive, distinguish sibling fetches from pushes, and reconcile interrupted merges without repeating them (#1687, #1691, #1692, #1707).
+- fix(ci): keep a validated local QA pass during a bounded CI wait, retry transient reads and let other issues advance past repeated pending checks (#1693, #1728).
+- fix(admission): respect model cooldowns with implicit defaults and restore provider slots only after successful work (#1695, #1738).
+- fix(dashboard): retain confirmed long-running lanes, allow **Stop now** after a graceful request and recognize Linux chooser cancellation with GTK warnings (#1713, #1725, #1746).
 - fix(run): keep unstarted issues visible across failed lane handovers and continue past recovered merges without abandoning unpushed work.
 - fix(events): separate adapter prompt rendering from launches and match standalone agent attempts to their issue when `TALOS_ISSUE` is set.
 - fix(measurement): require separate post-merge reviews and complete evidence in both windows before reporting that a trial met its savings targets.

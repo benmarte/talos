@@ -2268,8 +2268,8 @@ _usage_marker() {
 }
 
 # ── Stage timeout (#540) ──────────────────────────────────────────────────────
-# _tmo <cmd> [args...] runs one runner attempt. With the limit disabled it
-# is just `"$@"` (a function call: no extra process, nothing changed). With one,
+# _tmo <cmd> [args...] runs one runner attempt. With the limit disabled, outside
+# `talos.sh run`, it is just `"$@"` (no extra process, nothing changed). Else
 # the command runs under a small perl supervisor, because macOS ships no
 # timeout/gtimeout/setsid and bash 3.2's job control cannot reach into a
 # function. The supervisor forks the command into its OWN process group
@@ -2284,9 +2284,35 @@ _usage_marker() {
 # foreground one is stopped on a tty read). perl is on every macOS and Linux CI
 # box; without it the key is ignored with one warning rather than failing the stage.
 read -r -d '' _TMO_PL <<'PLEOF' || true
-use strict; use warnings; use POSIX ();
+use strict; use warnings; use Fcntl; use POSIX ();
 my ($secs, $role, @cmd) = @ARGV;
 my ($status, $reaped, $fired, $sig) = (0, 0, 0, 0);
+# #1692: this group outlives a KILL of the driver's, so before the command starts
+# the checkout gets a record of it, <mark>.<pgid>.<time>.<agent pid>, holding birth().
+# in_use() in pipeline-lanes.sh reads it; keep the two birth formats alike.
+my $mark = delete $ENV{_STAGE_MARK};
+$mark = '' unless defined $mark;
+my ($parent, $start) = ($$, join('.', time, grep { defined } delete $ENV{_STAGE_OWNER}));
+sub birth {   # of this process: never the same for a later one with its pid
+  my ($stat, $boot) = map {
+    my $line; if (open(my $fh, '<', $_)) { $line = <$fh>; } defined $line ? $line : '';
+  } "/proc/$$/stat", '/proc/sys/kernel/random/boot_id';
+  my ($tick) = $stat =~ /^.*\)(?: \S+){19} (\d+)/;
+  my ($id) = $boot =~ /^([0-9a-f-]{36})$/;
+  return "$id/$tick" if $id && $tick;
+  local @ENV{qw(LC_ALL TZ)} = qw(C UTC0);
+  return join '_', split ' ', (`ps -p $$ -o lstart=` || '');
+}
+sub record_group {
+  my ($file, $birth) = (join('.', $mark, $$, $start), birth());
+  # Exclusive: nothing already at that name, a link or a FIFO, is opened.
+  sysopen(my $fh, $file, O_WRONLY | O_CREAT | O_EXCL) or return 0;
+  my $wrote = print {$fh} "$birth\n";
+  # A supervisor gone by now may have been replaced before the record was there.
+  return 1 if close($fh) && $wrote && getppid() == $parent;
+  unlink $file;
+  return 0;
+}
 # Waits recorded so far belong to earlier attempts: counted before the fork, so a
 # command that records its own first is still credited.
 my $credited = slot_waited();
@@ -2295,6 +2321,10 @@ if (!defined $pid) { print STDERR "pipeline-agent: stage timeout: fork failed: $
 if (!$pid) {
   setpgrp(0, 0);
   open(STDIN, '<', '/dev/null') if -t STDIN;
+  if ($mark ne '' && !record_group()) {
+    print STDERR "pipeline-agent: reason=stage-unrecorded role=$role\n";
+    POSIX::_exit(1);
+  }
   # The bare block keeps perl's "Statement unlikely to be reached" compile
   # warning off every bounded stage's stderr (#540).
   { exec { $cmd[0] } @cmd; }
@@ -2341,6 +2371,11 @@ while (!$reaped) {
   elsif ($r < 0 && !$!{EINTR}) { last; }
 }
 alarm 0;
+# The record goes with the last of the group; one still alive after 2 s keeps it.
+for (1 .. ($mark eq '' ? 0 : 20)) {
+  if (!kill(0, -$pid) && $!{ESRCH}) { unlink join('.', $mark, $pid, $start); last; }
+  select(undef, undef, undef, 0.1);
+}
 if ($fired) {
   # A killed runner may have left a partial stderr line. Keep the timeout
   # marker anchored so a preceding provider error cannot trigger failover.
@@ -2351,14 +2386,27 @@ my %sigrc = (TERM => 143, INT => 130, HUP => 129);
 exit($sigrc{$sig}) if $sig;
 exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
 PLEOF
+# _stage_mark: the path the records above start with, next to this checkout's run
+# record (talos.sh _talos_run_pidfile). Nothing outside a checkout; 1 under a run.
+_stage_mark() {
+  local _top _runs _key
+  _top="$(git rev-parse --show-toplevel 2>/dev/null)" || { [ -z "$_RUN_SAVES" ]; return; }
+  _runs="$(_talos_state_dir)/runs" && mkdir -p "$_runs" 2>/dev/null || return 1
+  _key="$(printf '%s' "$_top" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')" || return 1
+  printf '%s/%s.stage' "$_runs" "$_key"
+}
 _tmo() {
+  local _mark
   if [ -n "$_PROVIDER_SLOTS" ] && [ -n "$_RUN_SAVES" ]; then
     set -- python3 -I "$SCRIPT_DIR/pipeline-admission.py" provider "$_PROVIDER_SLOTS" "$_FO_HEALTH" "$_PROVIDER_MODE" "$@"
   fi
-  if [ -z "$_STAGE_TMO" ]; then
+  # Without perl, stay in the recorded driver group; never fork an untracked group.
+  if [ -z "$_STAGE_TMO" ] && { [ -z "$_RUN_SAVES" ] || ! command -v perl >/dev/null 2>&1; }; then
     "$@"
   else
-    perl -e "$_TMO_PL" "$_STAGE_TMO" "$ROLE" "$@"
+    _mark="$(_stage_mark)" \
+      || { echo "pipeline-agent: reason=stage-unrecorded role=$ROLE" >&2; return 1; }
+    _STAGE_MARK="$_mark" _STAGE_OWNER="$$" perl -e "$_TMO_PL" "${_STAGE_TMO:-0}" "$ROLE" "$@"
   fi
 }
 
@@ -2841,13 +2889,13 @@ _run_attempt_guard() {
 # Write guard: a failover never reruns a stage that already wrote. The runner
 # gets TALOS_WRITE_LOG; pipeline-vcs.sh appends each successful non-idempotent
 # verb to it. A non-empty journal, a journal that is missing or unreadable (the
-# runner deleted it, or it could not be emptied: fail closed), or a changed
-# `git for-each-ref refs/remotes` (a push moves a remote-tracking ref), after a
+# runner deleted it, or it could not be emptied: fail closed), or a moved
+# remote-tracking ref (a push moves one), after a
 # provider exit means NO rerun: the provider is marked down,
 # talos:failover-refused is emitted, exit 69. KNOWN
 # GAP: a runner that calls raw `gh` instead of pipeline-vcs.sh is not seen (the
-# role profiles forbid it). Any other writer to refs/remotes (a parallel
-# `git fetch`) reads as a push: the failover is refused, never forced.
+# role profiles forbid it). A sibling worktree's `git fetch` moves those refs too:
+# pipeline-push-proof.py lets only a proven one pass (#1691), the rest is a push.
 fi
 _FO_FINAL="" _FO_PRIMARY="$RUNNER" _FO_CMD="" _FO_MODEL_NOW="$_PRIMARY_MODEL"
 _FO_PROFILE="${_ROLE_REF:-$(cfg_src profile)}"
@@ -3020,6 +3068,10 @@ _fo_checkpoint() {
   # commit conflict markers). The next runner finds it in the checkout, and
   # `talos.sh run` saves it again if the stage fails.
   ! _fo_restored || return 0
+  if [ -n "$(_stage_held)" ]; then
+    echo "talos:$_tag checkpoint-skipped role=$ROLE why=stage-writing (the files stay in the worktree)" >&2
+    return 0
+  fi
   local _crc=0 _local=""
   [ "$_tag" != killed ] || _local=--local
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
@@ -3054,22 +3106,34 @@ _killed_save() {
     *) echo "talos:killed save-skipped role=$ROLE rc=$_src (the files stay in the worktree)" >&2 ;;
   esac
 }
-# _fo_wrote <runner> <journal emptied: true|false> <refs/remotes before>: the
-# write guard above. A refusal overrides the provider classification too:
-# leaving provider:quota here would tell the driver to rerun the stage later.
+_fo_refs() { python3 -I "$SCRIPT_DIR/pipeline-push-proof.py" snapshot; }
+# _stage_held [<agent pid>] (#1692): why a stage may still be writing here, or
+# nothing. With a pid, that agent's attempts only: not a stage it runs inside.
+_stage_held() (
+  _top="$(git rev-parse --show-toplevel 2>/dev/null)" && . "$SCRIPT_DIR/pipeline-lanes.sh" \
+    && _talos_stage_writer "$_top" "$@" || echo "claimed: its stage records cannot be read"
+)
+# _fo_wrote <runner> <journal and snapshot good: true|false> <_fo_refs before>: the
+# write guard above, and no rerun beside a live earlier attempt. A refusal overrides
+# the provider classification too: provider:quota would have the driver rerun it.
 _fo_wrote() {
-  local _verbs _reason
+  local _verbs _reason _held
   # Fail closed: a journal that could not be emptied, was deleted, or cannot be
   # read means "unknown", never "no writes" -- no rerun.
   if [ "$2" != true ] || [ ! -f "$TALOS_WRITE_LOG" ] || ! _verbs="$(sort -u "$TALOS_WRITE_LOG" 2>/dev/null)"; then
     _reason=write-log-unreadable
   else
     _verbs="$(paste -sd, - <<<"$_verbs")"
-    if [ "$3" != "$(git for-each-ref refs/remotes 2>/dev/null)" ]; then
+    if ! python3 -I "$SCRIPT_DIR/pipeline-push-proof.py" check <<<"$3" 2>/dev/null; then
       _verbs="${_verbs:+$_verbs,}push"
     fi
-    [ -n "$_verbs" ] || return 1
     _reason="wrote:$_verbs"
+    if [ -z "$_verbs" ]; then
+      _held="$(_stage_held "$$")"
+      [ -n "$_held" ] || return 1
+      _reason=stage-writing
+      echo "pipeline-agent: an earlier attempt may still be writing here ($_held); check it before a rerun" >&2
+    fi
   fi
   RC=69 CLASS=refused CLASS_DETAIL=""
   echo "talos:failover-refused role=$ROLE runner=$1 reason=$_reason" >&2
@@ -3105,7 +3169,7 @@ _run_stage() {
     if [ -n "$_RUN_SAVES" ] && [ "${#CHAIN[@]}" -eq 0 ]; then
       local -x TALOS_WRITE_LOG="$_PROMPT_DIR/writes"
       : > "$TALOS_WRITE_LOG" || _wl_ok=false
-      _snap="$(git for-each-ref refs/remotes 2>/dev/null)" || _wl_ok=false
+      _snap="$(_fo_refs)" || _wl_ok=false
       _run_runner "$1" || return 78
       [ "$RC" != 124 ] || _fo_wrote "$1" "$_wl_ok" "$_snap" || :
     else
@@ -3133,7 +3197,7 @@ _run_stage() {
   fi
   # `local` ends the stage's own journal with the stage, so no hook inherits it.
   [ -z "$_CR_WL" ] || local -x TALOS_WRITE_LOG="$_CR_WL"
-  _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
+  _snap="$(_fo_refs)" || _wl_ok=false
   _CR_CLASSIFIED=1
   [ -z "$_CR_KEY" ] || _CR_POOL=api
   _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR" || return 78
@@ -3212,7 +3276,7 @@ _run_chain() {
     _fo_apply_entry
     _wl_ok=true
     : >"$TALOS_WRITE_LOG" 2>/dev/null || _wl_ok=false
-    _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
+    _snap="$(_fo_refs)" || _wl_ok=false
     _FO_FINAL="$_E_RUNNER" _FO_HEALTH="$_E_HEALTH"
     _attempt_flush
     _attempt_settings "$_E_RUNNER"

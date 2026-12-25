@@ -417,8 +417,12 @@ def provider_slots(settings, key):
     return sizes.get(kind[8:], sizes.get(runner, 0))
 
 
-def provider_slot(settings, key, mode, action):
-    """Probe or take the same account lock. Never queue behind it with a stale prompt."""
+def provider_slot(settings, key, mode, action, started=0, worked=0):
+    """Probe or take the same account lock. Never queue behind it with a stale prompt.
+
+    The adaptive limit rises on `active` seconds of admissions that ended well
+    (action "worked"). One that began before `since` (the last quota, rise or
+    counted end) adds nothing, so overlapping work is never counted twice."""
     slots = provider_slots(settings, key)
     if not slots:
         return -1
@@ -428,29 +432,31 @@ def provider_slot(settings, key, mode, action):
     try:
         limit = slots
         path = os.path.join(root, "adaptive.json")
-        since = 0
+        since = active = 0
         if mode == "adaptive":
             try:
                 with open(path, encoding="utf-8") as stream:
                     state = json.load(stream)
                 limit = min(slots, max(1, int(state["limit"])))
                 since = float(state["since"])
+                active = float(state.get("active", 0))
             except (FileNotFoundError, ValueError, TypeError, KeyError):
                 pass
-        fd = None if action == "quota" else take(root, limit)
+        fd = take(root, limit) if action in ("probe", "provider") else None
         if mode == "adaptive" and action != "probe":
             now = time.time()
             if action == "quota":
-                limit, since = max(1, limit - 1), 0
-            elif fd is not None and limit < slots:
-                if not since:
-                    since = now
-                elif now - since >= 2 * SUSTAIN_S:
-                    limit, since = limit + 1, now
+                limit, active = max(1, limit - 1), 0
+            elif limit >= slots:
+                return fd
+            elif action == "worked" and started >= since:
+                active += max(0, min(worked, now - started))
+            elif fd is not None and active >= 2 * SUSTAIN_S:
+                limit, active = limit + 1, 0
             else:
                 return fd
             with open(path + ".tmp", "w", encoding="utf-8") as stream:
-                json.dump({"limit": limit, "since": since}, stream)
+                json.dump({"limit": limit, "since": now, "active": active}, stream)
             os.replace(path + ".tmp", path)
         return fd
     finally:
@@ -490,6 +496,10 @@ def availability(path, settings, mode, candidates, startup=False):
         names = [runner] if key.startswith("bare:") else [runner, key]
         if family:
             names.append("model:%s:%s" % (key, family[1]))
+        elif not startup:
+            # The default could be any limited model of this connection: wait for
+            # them all. At startup no role is known, and one may name another.
+            names += [name for name in rows if name.startswith("model:%s:" % key)]
         blocked = []
         for name in names:
             if name not in rows:
@@ -505,7 +515,7 @@ def availability(path, settings, mode, candidates, startup=False):
                 if quota:
                     print(left, name)
                 return
-            note = " model=" + family[1] if name.startswith("model:") else ""
+            note = " model=" + name.rpartition(":")[2] if name.startswith("model:") else ""
             # A non-quota fallback may recover before the primary's reset.
             # Its ordinary failure alone must never create a quota wait.
             target = waits if quota else cooldowns
@@ -554,7 +564,15 @@ def main(argv):
             return GAVE_UP
         if fd < 0:
             os.execvp(argv[4], argv[4:])
-        return execute(argv[4:], None, fd)
+        # The monotonic clock leaves out the time a suspended host slept.
+        started, clock = time.time(), time.monotonic()
+        code = execute(argv[4:], None, fd)
+        if code == 0 and argv[3] == "adaptive":
+            try:
+                provider_slot(argv[1], argv[2], argv[3], "worked", started, time.monotonic() - clock)
+            except OSError:
+                pass  # not counted: the finished work keeps its status
+        return code
     if len(argv) == 2 and argv[0] == "status":
         status(argv[1])
         return 0

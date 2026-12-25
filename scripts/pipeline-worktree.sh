@@ -642,6 +642,14 @@ _wt_tag_issue() {
   done < "$envfile"
 }
 
+# _wt_stage_writer <checkout> (#1692): why a stage may still be writing there, or
+# nothing. A check that cannot be made is a writer.
+_wt_stage_writer() (
+  # shellcheck disable=SC1091
+  [ -f "$SCRIPT_DIR/pipeline-lanes.sh" ] && . "$SCRIPT_DIR/pipeline-lanes.sh" && _talos_stage_writer "$1" \
+    || echo "claimed: pipeline-lanes.sh is missing; reinstall Talos"
+)
+
 # Resolve the issue number worktree $1 belongs to, or print nothing when it
 # can't be identified. Checked in order: (1) the worktree directory's own
 # basename contains "issue-<N>" (what `create` and QA's convention both
@@ -723,7 +731,8 @@ _wt_remove_body() {
       continue
     fi
     if [ -d "$wt_path" ]; then
-      reason="$(_preserve_reason "$wt_path" "$wt_branch")"
+      reason="$(_wt_stage_writer "$wt_path")"
+      [ -n "$reason" ] || reason="$(_preserve_reason "$wt_path" "$wt_branch")"
       if [ -n "$reason" ]; then
         echo "pipeline-worktree: preserving worktree for issue #$wt_id ($wt_path, $wt_branch) — reason: $reason"
         continue
@@ -792,7 +801,7 @@ _wt_sweep_body() {
   # issue whose PR already closed) is garbage, not work in progress.
   # `remove <N>` (above) is unaffected and still honors _preserve_reason for
   # the one issue it targets.
-  local removed=0 kept=0 freed_kb=0 wt_id wt_kb is_open
+  local removed=0 kept=0 freed_kb=0 wt_id wt_kb is_open wt_writer
   while IFS= read -r wt_path; do
     [ -z "$wt_path" ] && continue
     _wt_is_main_worktree "$wt_path" && continue
@@ -817,6 +826,12 @@ _wt_sweep_body() {
     fi
     if [ "$is_open" = true ]; then
       echo "pipeline-worktree: keeping worktree for issue #$wt_id ($wt_path) — open"
+      kept=$((kept + 1))
+      continue
+    fi
+    wt_writer="$(_wt_stage_writer "$wt_path")"
+    if [ -n "$wt_writer" ]; then
+      echo "pipeline-worktree: keeping worktree $wt_path — $wt_writer"
       kept=$((kept + 1))
       continue
     fi
@@ -1074,7 +1089,7 @@ _wt_create_body() {
 # _wt_pr_worktree_body <issue> <pr> -- the work of `pr-worktree` (#640).
 _wt_pr_worktree_no() { echo "pipeline-worktree: pr-worktree: $*" >&2; exit 1; }
 _wt_pr_worktree_body() {
-  local n="$1" pr="$2" ref main wt slug line cur=""
+  local n="$1" pr="$2" ref main wt slug line cur="" writer
   ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$pr" 2>/dev/null)" || ref=""
   ref="$(printf '%s' "$ref" | head -n 1)"
   [ -n "$ref" ] || _wt_pr_worktree_no "could not read the head branch of PR #$pr"
@@ -1085,7 +1100,11 @@ _wt_pr_worktree_body() {
   while IFS= read -r line; do
     case "$line" in
       "worktree "*) cur="${line#worktree }" ;;
-      "branch refs/heads/$ref") [ -d "$cur" ] && { printf '%s\n' "$cur"; exit 0; } ;;
+      "branch refs/heads/$ref")
+        [ -d "$cur" ] || continue
+        writer="$(_wt_stage_writer "$cur")"
+        [ -z "$writer" ] || _wt_pr_worktree_no "$cur holds $ref and is in use ($writer)"
+        printf '%s\n' "$cur"; exit 0 ;;
     esac
   done <<EOF_WT
 $(git worktree list --porcelain 2>/dev/null)
@@ -1170,6 +1189,7 @@ EOF_WT
     [ -z "$key" ] || read -r pid _rest 2>/dev/null < "$sd/runs/$key.pid" || :
     case "$pid" in ''|*[!0-9]*) : ;; *) ! kill -0 "$pid" 2>/dev/null || _wt_free_pr_branch_held leased "$holder" ;; esac
   fi
+  [ -z "$(_wt_stage_writer "$holder")" ] || _wt_free_pr_branch_held leased "$holder"
   # Nested: another worktree record under the holder. `git status` cannot see
   # it (Talos's own worktree-root exclude hides it), and removing the
   # holder would delete it with whatever uncommitted work it holds.
@@ -1727,6 +1747,8 @@ _wt_save_body() {
   local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m held=--remotes=origin stages=""
   local -a parents
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && cd "$top" && hdir="$(_wt_handoff_dir)" || _wt_save_no "not inside a git worktree"
+  m="$(_wt_stage_writer "$top")"
+  [ -z "$m" ] || _wt_save_no "a stage is still writing here ($m)"
   # A lane home's markers and claim are not work (#1687): saving them would take
   # them out of the home.
   _talos_ignore_in_tree "$top"

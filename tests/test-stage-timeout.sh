@@ -200,6 +200,123 @@ printf 'API Error: 429 rate limited\npipeline-agent: reason=stage-timeout role=d
 assert_eq "task" "$(bash "$AGENT" --classify claude 124 "$SANDBOX/cls.txt")" "classify: rc 124 with the reason line is task, not provider"
 assert_eq "provider" "$(bash "$AGENT" --classify claude 1 "$SANDBOX/cls.txt")" "classify: the same text without rc 124 still classifies as before"
 
+# ── 7. #1692: a stage that outlives its killed driver holds its checkout ─────
+# The driver's whole group is killed, so no supervisor is left to stop the
+# stage's group. It runs in a linked worktree: the main checkout stays free.
+WTS="$HOME/.talos/scripts"
+writer() { (cd "$1" && SCRIPT_DIR="$WTS" && . "$WTS/pipeline-paths.sh" && . "$WTS/pipeline-lanes.sh" && _talos_stage_writer "$1"); }
+writer_is() { [ "$(writer "$W")" = "$1" ]; }
+git commit -q --allow-empty -m base
+git worktree add -q -b scratch-1692 "$SANDBOX/w1692"
+W="$(cd "$SANDBOX/w1692" && pwd -P)"
+printf 'ps -o pgid= -p "$$" | tr -d " " > "%s"\nsleep %s &\nsleep %s\n' "$SANDBOX/pgid.tmp" "$SENT" "$SENT" > "$SANDBOX/writer.sh"
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh '$SANDBOX/writer.sh'\", \"stage_timeout_s\": 600}}"
+set -m
+(cd "$W" && exec bash "$AGENT" developer "the task text") > /dev/null 2>"$ERR" </dev/null & DRV=$!
+set +m
+wait_until 20 test -s "$SANDBOX/pgid.tmp"
+WG="$(cat "$SANDBOX/pgid.tmp")"
+kill -KILL -- "-$DRV"; wait "$DRV" 2>/dev/null
+kill -0 -- "-$WG" 2>/dev/null
+assert_eq "0" "$?" "fixture: the stage's group survives a KILL of the driver's group" "$(cat "$ERR")"
+assert_eq "claimed pgid=$WG" "$(writer "$W")" "a surviving stage holds its checkout"
+assert_eq "" "$(writer "$SANDBOX")" "and no other checkout"
+out="$(cd "$W" && bash "$WTS/pipeline-worktree.sh" save 9 developer 2>&1)"
+assert_eq "1" "$?" "its unfinished work is not moved from under it"
+assert_contains "$out" "a stage is still writing here (claimed pgid=$WG)" "the refusal names the group"
+out="$(TALOS_SWEEP_ALL_LANES=1 bash "$WTS/pipeline-worktree.sh" sweep 2>&1)"
+assert_contains "$out" "claimed pgid=$WG" "sweep names the group that holds the worktree"
+assert_file_exists "$W/.git" "sweep keeps that worktree"
+kill -KILL "$WG"
+leader_gone() { ! kill -0 "$WG" 2>/dev/null; }
+wait_until 5 leader_gone
+assert_eq "claimed pgid=$WG" "$(writer "$W")" "a child that outlives the stage's leader still holds it"
+kill -KILL -- "-$WG"
+wait_until 5 writer_is ""
+assert_eq "" "$(writer "$W")" "the checkout is free once the last child is gone"
+TALOS_SWEEP_ALL_LANES=1 bash "$WTS/pipeline-worktree.sh" sweep >/dev/null 2>&1
+assert_file_absent "$W" "and sweep then removes the worktree"
+# A stage that ends, by itself or on its timeout, leaves nothing behind.
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"$HANG_CMD\", \"stage_timeout_s\": 60}}"
+TALOS_STAGE_TIMEOUT_DIVISOR=60 run_stage developer
+assert_eq "124||" "$RC|$(writer "$SANDBOX")|$(find .git/talos/runs -name '*.stage.*')" "a timed-out stage frees its checkout"
+# A stage that cannot be recorded does not start.
+mv .git/talos/runs .git/talos/runs.away; : > .git/talos/runs
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"touch '$SANDBOX/started'\", \"stage_timeout_s\": 600}}"
+run_stage developer
+rm -f .git/talos/runs; mv .git/talos/runs.away .git/talos/runs
+assert_eq "1" "$RC" "an unrecorded stage fails"
+assert_contains "$(cat "$ERR")" "reason=stage-unrecorded role=developer" "and says why"
+assert_file_absent "$SANDBOX/started" "its runner never ran"
+# Nor one whose record's name is taken: nothing is written through a link, and a
+# FIFO is not waited on. Plant.pm fixes the name and takes it in the forked child.
+mkdir -p "$SANDBOX/perl"
+cat > "$SANDBOX/perl/Plant.pm" <<'PLANT'
+package Plant;
+if (defined $ENV{_STAGE_MARK}) {
+  my ($mark, $owner) = @ENV{qw(_STAGE_MARK _STAGE_OWNER)};
+  no warnings;
+  *CORE::GLOBAL::time = sub () { 1 };
+  *CORE::GLOBAL::fork = sub () {
+    my $pid = CORE::fork();
+    if (defined $pid && !$pid) {
+      my $name = "$mark.$$.1.$owner";
+      if ($ENV{PLANT} eq 'fifo') { system('mkfifo', $name); } else { symlink($ENV{PLANT}, $name); }
+    }
+    return $pid;
+  };
+}
+1;
+PLANT
+printf 'keep\n' > "$SANDBOX/target"
+for _plant in "$SANDBOX/target" "$SANDBOX/dangling" fifo; do
+  PLANT="$_plant" PERL5LIB="$SANDBOX/perl" PERL5OPT=-MPlant run_stage developer
+  assert_eq "1" "$RC" "a taken record name (${_plant##*/}) fails the stage" "$(cat "$ERR")"
+  assert_contains "$(cat "$ERR")" "reason=stage-unrecorded role=developer" "a taken record name (${_plant##*/}): it says why"
+  assert_file_absent "$SANDBOX/started" "a taken record name (${_plant##*/}): the runner never ran"
+done
+assert_eq "keep" "$(cat "$SANDBOX/target")" "the link's target is not written"
+assert_file_absent "$SANDBOX/dangling" "nor is a missing one created"
+# Under a run, a checkout git cannot name has no record either.
+mkdir -p "$SANDBOX/norepo"
+cd "$SANDBOX/norepo" || exit 1
+# No issue: reach the supervisor without the issue observer rejecting the missing repo first.
+GIT_CEILING_DIRECTORIES="$SANDBOX" PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json" TALOS_ISSUE= TALOS_RUN_SAVES=1 run_stage developer
+cd "$SANDBOX" || exit 1
+assert_contains "$(cat "$ERR")" "reason=stage-unrecorded role=developer" "a run's stage outside a readable checkout is refused"
+assert_file_absent "$SANDBOX/started" "and its runner never ran"
+
+# ── 8. #1692: no failover beside a live earlier attempt ──────────────────────
+# The primary fails as a provider and leaves a child in its group. With no time
+# limit (0) too, under a run.
+printf '#!/bin/sh\nsleep %s >/dev/null 2>&1 &\necho "API Error: 429 rate limited" >&2\nexit 1\n' "$SENT" > "$STUBBIN/claude"
+for _case in "|600" "1|0"; do
+  IFS='|' read -r _saves _limit <<<"$_case"
+  rm -rf "$FB_MARK" .talos/providers.json
+  set_cfg "{\"agents\": {\"runner\": \"claude\", \"fallback\": [\"codex\"], \"stage_timeout_s\": $_limit}}"
+  PATH="$STUBBIN:$PATH" TALOS_RUN_SAVES="$_saves" run_stage developer
+  assert_eq "69" "$RC" "a surviving child (limit $_limit): the stage is refused" "$(cat "$ERR")"
+  assert_file_absent "$FB_MARK" "a surviving child (limit $_limit): the fallback does not start"
+  assert_contains "$(cat "$ERR")" "talos:failover-refused role=developer runner=claude reason=stage-writing" "a surviving child (limit $_limit): the refusal says why"
+  assert_not_contains "$(cat "$ERR")" "kill -" "a surviving child (limit $_limit): no kill is suggested"
+  cleanup_leak
+  gone >/dev/null
+done
+# Another agent's live stage here is no earlier attempt of this one: a stage
+# started from inside a stage still fails over. Only the checkpoint waits.
+printf '#!/bin/sh\necho "API Error: 429 rate limited" >&2\nexit 1\n' > "$STUBBIN/claude"
+rm -rf "$FB_MARK" .talos/providers.json
+set -m
+sleep "$SENT" >/dev/null 2>&1 & OTHER=$!
+set +m
+_key="$(printf '%s' "$(git rev-parse --show-toplevel)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+: > ".git/talos/runs/$_key.stage.$OTHER.1.1"
+PATH="$STUBBIN:$PATH" run_stage developer
+assert_file_exists "$FB_MARK" "another agent's stage does not stop this one's failover"
+assert_contains "$(cat "$ERR")" "talos:failover checkpoint-skipped role=developer why=stage-writing" "but nothing is committed beside it"
+kill -KILL "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null
+rm -f ".git/talos/runs/$_key.stage.$OTHER.1.1"
+
 # The real supervisor and worktree save/restore, with a local origin. The
 # developer writes a tracked edit before hanging; only the retry can finish.
 unset TALOS_ISSUE

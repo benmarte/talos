@@ -3,7 +3,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
-export TALOS_STAGE_RESULTS=1 TALOS_VERIFY_ENV_ID=local-test
+export TALOS_STAGE_RESULTS=1 TALOS_VERIFY_ENV_ID=local-test TALOS_RETRY_SLEEP_SCALE=0
 A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 origin="$SANDBOX/base.git"
@@ -13,8 +13,9 @@ git -c user.name=test -c user.email=test@example.invalid commit --allow-empty -q
 git push -q origin HEAD:refs/heads/main || exit 1
 fixture() {
   reset_stubs; LEASE_RESET
-  cfg_json '{"vcs":{"provider":"github"},"base_branch":"main","pr":{"draft":true},"merge":{"required_checks":["test"]},"ci":{"parallel_with_qa":true},"verify":{"qa_mode":"ci","ci_wait_s":900,"timeout_ms":600000}}'
+  cfg_json '{"vcs":{"provider":"github"},"base_branch":"main","pr":{"draft":true},"merge":{"required_checks":["test"]},"ci":{"parallel_with_qa":true},"verify":{"qa_mode":"ci","ci_wait_s":'"${3:-900}"',"timeout_ms":600000}}'
   draft_collect "$1"; draft_ready
+  printf 'open\n' > "$STUB_DIR/pr-state.12"
   printf '{"number":9,"body":"- [ ] AC1 the suite is green (prose: fixture)","labels":[{"name":"pipeline:ready"}],"state":"open"}' > "$STUB_DIR/view-issue.9"
   printf '%s' "$A" > "$STUB_DIR/pr-head.12"
   printf '{"labels":[],"state":"open"}' > "$STUB_DIR/view-pr.12"
@@ -47,12 +48,79 @@ fixture reviewer BLOCKED
 run_one
 assert_contains "$(journal)" 'stage_effect reviewer 9 12 blocked applied' 'accepted blocked judgment stops without approval'
 assert_not_contains "$(journal)" 'vcs post-approval' 'blocked never stamps'
-fixture qa PASS
-printf 2 > "$STUB_DIR/pr-checks-required.12.rc"
+# Pending CI: the result is held in this run for up to verify.ci_wait_s.
+held() {  # held <ci_wait_s> [<what happens at the second read of the checks>]
+  fixture qa PASS "$1"
+  printf 2 > "$STUB_DIR/pr-checks-required.12.rc"
+  printf 'pr-checks-required: pending or missing: test\n' > "$STUB_DIR/pr-checks-required.12.err"
+  printf 'if [ "$(grep -c "^vcs pr-checks-required 12$" "$d/journal")" -eq 2 ]; then\n%s\nfi\n' "${2:-:}" \
+    > "$STUB_DIR/hook.pr-checks-required"
+}
+GREEN='printf 0 > "$d/pr-checks-required.12.rc"; : > "$d/pr-checks-required.12.err"'
+held 45
 run_one
-assert_eq 'qa,pr-checks-required' "$(summary)" 'pending CI never triggers a second QA, block or approval'
-assert_contains "$OUT" 'wait reason=ci-pending' 'driver reports the pending check'
+assert_eq 'qa,pr-checks-required,pr-checks-required,pr-checks-required' "$(summary)" 'pending CI is read at 0, 30 and 45 s, with no second QA, block or approval' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'stop action=wait reason=ci-pending pr=12 issue=9' 'driver reports the check still pending at the limit'
 assert_not_contains "$(journal)" 'record-attempt' 'waiting is not a defect'
+assert_not_contains "$(cat "$LEASE" 2>/dev/null)" 'issue=9 ' 'the lease is free after the limit'
+
+held 900 "$GREEN"
+mkdir -p "$SANDBOX/ticks"
+printf '#!/bin/bash\n[ "$1" = 0.001 ] || exec /bin/sleep "$@"\ngrep -q "^issue=9 " "%s" && echo leased >> "%s"\ngrep -q qa-pending "%s"/.git/talos/ci-*/12 || echo unrecorded >> "%s"\necho tick >> "%s"\n' \
+  "$LEASE" "$STUB_DIR/ticks" "$SANDBOX" "$STUB_DIR/ticks" "$STUB_DIR/ticks" > "$SANDBOX/ticks/sleep"
+chmod +x "$SANDBOX/ticks/sleep"
+PATH="$SANDBOX/ticks:$PATH" TALOS_RETRY_SLEEP_SCALE=0.001 run_one
+assert_eq 'qa,pr-checks-required,pr-checks-required,post-approval' "$(summary)" 'a held QA result is approved once CI turns green' "$OUT $(cat "$ERR")"
+assert_eq tick "$(sort -u "$STUB_DIR/ticks" | paste -sd, -)" 'the wait sleeps without the lease, behind a wait record'
+
+held 900 'printf 1 > "$d/pr-checks-required.12.rc"; printf "pr-checks-required: failed: test\n" > "$d/pr-checks-required.12.err"'
+printf 'https://github.com/acme/widget/pull/12\n' > "$STUB_DIR/message.developer"
+run_one
+assert_not_contains "$(journal)" 'vcs post-approval' 'CI that turns red during the wait never approves'
+assert_contains "$(journal)" 'vcs post-verdict 12 qa --fail' 'and the red check is the verdict' "$OUT $(cat "$ERR")"
+
+# CI is green at the second read, but what the result stands on has changed.
+while IFS='|' read -r what change <&3; do
+  held 900 "$GREEN; $change"
+  run_one
+  assert_eq 'qa,pr-checks-required,pr-checks-required' "$(summary)" "a held result is dropped when $what" "$OUT $(cat "$ERR")"
+done 3<<ROWS
+the head moves|printf $B > "\$d/pr-head.12"
+the PR is closed|echo closed > "\$d/pr-state.12"
+the PR is blocked|printf 'open\npipeline:blocked\n' > "\$d/pr-state.12"
+its state cannot be read|printf 1 > "\$d/pr-state.12.rc"
+the spec changes|printf '{"number":9,"body":"a newer spec","labels":[],"state":"open"}' > "\$d/view-issue.9"
+the policy changes|printf '{}' > "\$PIPELINE_CONFIG"
+the stamp is replaced|echo replaced > .git/talos/stage-start/qa-pr12
+a stop is requested|printf 9000000000000000000 > .git/talos/run.stop
+ROWS
+assert_contains "$OUT" 'stop reason=stop-requested' 'a stop request ends the wait'
+rm -f "${SANDBOX:?}/.git/talos/run.stop"
+
+# Another lane took the only slot during the wait: it keeps it.
+held 45
+start_live_holder other
+printf '[ -f "$d/taken" ] || { echo "issue=10 held=12000 expires=99999 pid=%s" >> "%s"; : > "$d/taken"; }\n' "$other" "$LEASE" \
+  > "$STUB_DIR/hook.pr-checks-required"
+run_one
+assert_eq 'qa,pr-checks-required' "$(summary)" 'no read and no approval while the cap is full' "$OUT $(cat "$ERR")"
+assert_contains "$(cat "$LEASE")" 'issue=10 ' "the other lane's lease is left alone"
+stop_live_holder "$other"
+
+UNREAD='printf "pr-checks-required: unread: could not read the checks of PR #12\n" > "$d/pr-checks-required.12.err"'
+held 900 "$UNREAD"
+run_one
+assert_eq 'qa,pr-checks-required,pr-checks-required' "$(summary)" 'an unread check approves nothing'
+assert_contains "$OUT" 'stop reason=state-unavailable' 'and without --wait-retry ends the run'
+held 900 "$UNREAD"
+printf 'if [ "$(grep -c "^vcs pr-checks-required 12$" "$d/journal")" -eq 3 ]; then %s; fi\n' "$GREEN" >> "$STUB_DIR/hook.pr-checks-required"
+TALOS_NOW=12000 TALOS_LEASE_TTL_S=1800 rn --issue 9 --max-iterations 1 --wait-retry
+assert_eq 'qa,pr-checks-required,pr-checks-required,pr-checks-required,post-approval' "$(summary)" 'under --wait-retry a transient unread check does not cost the result' "$OUT $(cat "$ERR")"
+assert_eq 1 "$(grep -c '^wait-retry sleep=30 reason=checks-unread attempt=1 pr=12 issue=9$' "$ERR")" 'the retry is named once'
+held 45 "$UNREAD"
+TALOS_NOW=12000 TALOS_LEASE_TTL_S=1800 rn --issue 9 --max-iterations 1 --wait-retry
+assert_eq 'qa,pr-checks-required,pr-checks-required,pr-checks-required' "$(summary)" 'unread retries of a held result stay inside verify.ci_wait_s' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'stop reason=state-unavailable' 'an unread check at the limit is not a pending one'
 fixture qa PASS
 printf 1 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'pr-checks-required: failed: test\n' > "$STUB_DIR/pr-checks-required.12.err"

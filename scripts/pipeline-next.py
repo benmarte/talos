@@ -507,6 +507,7 @@ def conflicting(n):
 
 
 CHECKS_LINE = 'pr-checks-required: '
+CI_REPEAT_HINT = ' hint=ci-repeat'  # the wait of a `ci_repeated` head: no sleep of this run ends it
 
 
 def unmet_checks(rc, err):
@@ -558,6 +559,19 @@ def ci_read(pr, issue, head):
     return None
 
 
+def ci_repeated(rec):
+    """QA ended ci-pending twice on the head of this wait, in this untargeted run:
+    its PR gets no third QA there. TALOS_CI_REPEAT holds one `<pr>:<head>` for each
+    such QA. A new head, or a wait another run ended, has no such record."""
+    ended = os.environ.get('TALOS_CI_REPEAT', '').split()
+    return rec['gate'] == 'qa-pending' and ended.count('%d:%s' % (rec['pr'], rec['head'])) > 1
+
+
+def ci_visited(rec):
+    """Not looked at again in this walk: already parked in it, or repeated."""
+    return str(rec['pr']) in os.environ.get('TALOS_CI_VISITED', '').split(',') or ci_repeated(rec)
+
+
 def ci_sleep_cap(prs, issue):
     """The seconds a retry run may sleep before a recorded CI wait needs a look,
     or None with none. Only a PR the router would route counts, and of `issue`
@@ -566,7 +580,7 @@ def ci_sleep_cap(prs, issue):
     now, caps = ci_now(), []
     for p in prs:
         rec = ci_read(p['n'], p['issue'], p.get('head'))
-        if (rec and not p.get('owner') and not p.get('ci_exempt')
+        if (rec and not ci_repeated(rec) and not p.get('owner') and not p.get('ci_exempt')
                 and p.get('stage') in ('qa', 'merge', 'ci', 'human-merge', 'ready')
                 and (not issue or p['issue'] == int(issue))):
             caps.append(rec['due'] - now if rec['due'] > now else 60)
@@ -596,7 +610,6 @@ def ci_clear(pr):
 
 def ci_route(data, summary=False, snapshot=None):
     now = ci_now()
-    visited = set(os.environ.get('TALOS_CI_VISITED', '').split(','))
     for p in data.get('prs', []):
         if p.get('owner') or p.get('stage') not in ('qa', 'merge', 'ci', 'human-merge', 'ready'):
             continue
@@ -610,9 +623,10 @@ def ci_route(data, summary=False, snapshot=None):
             with open('%s.ci-%d' % (snapshot, p['n']), 'w') as f:
                 json.dump(rec, f)
         p['ci_due'], p['ci_gate'] = rec['due'], rec['gate']
-        if summary or rec['due'] > now or str(p['n']) in visited:
+        if summary or rec['due'] > now or ci_visited(rec):
             p['stage'] = 'ci'
             p['ci_seconds'] = max(0, now - rec['start'])
+            p['ci_repeat'] = ci_repeated(rec)
 
 
 def ci_probe(n, issue, head, gate, unmet):
@@ -628,7 +642,7 @@ def ci_probe(n, issue, head, gate, unmet):
         if qa and (not rec or rec['gate'] == 'merge'):
             return 'qa'
         if rec and (rec['gate'] != 'merge') == qa:
-            if rec['due'] > ci_now() or str(n) in os.environ.get('TALOS_CI_VISITED', '').split(','):
+            if rec['due'] > ci_now() or ci_visited(rec):
                 return 'qa' if qa else 'ci'
             # A targeted QA probe belongs to the driver, which counts
             # consecutive missing checks across retry images.
@@ -854,7 +868,8 @@ def stage_action(p, data, policy):
         return action('wait', reason='draft', pr=pr, issue=issue)
     if st == 'ci':
         if p.get('ci_gate') in ('qa', 'qa-pending'):
-            return action('wait', reason='ci-pending', pr=pr, issue=issue)
+            line = action('wait', reason='ci-pending', pr=pr, issue=issue)
+            return line + (CI_REPEAT_HINT if p.get('ci_repeat') else '')
         return ci_wait(p)
     if st == 'human-merge':
         return action('wait', reason='human-merge', pr=pr, issue=issue)
@@ -1446,9 +1461,10 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     is the lowest passed-over PR's. Nothing is passed over once the leased
     issues fill `max_parallel`: whatever came next would be one issue more than
     the cap, so a dispatch, merge or draft wait of the lowest PR is then
-    `wait reason=cap` too, unless its issue is one of the leased (#1158). The
-    PRs are already ordered by the collect; the state is trusted, no PR text
-    is."""
+    `wait reason=cap` too, unless its issue is one of the leased (#1158). A
+    `ci_repeat` PR is over for this run: always passed over, and named only when
+    it is all there is. The PRs are already ordered by the collect; the state is
+    trusted, no PR text is."""
     duplicate_stop(data)
     answered = answered_owner_prs(data)
     deferred = set(opts.get('deferred', '').split(','))
@@ -1461,14 +1477,14 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
         return p['stage'] in PARKED_STAGES and not p.get('handoff_due') and p['n'] not in answered
 
     def passed(p):
-        return room and (str(p['issue']) in busy or parked(p))
+        return p.get('ci_repeat') or (room and (str(p['issue']) in busy or parked(p)))
 
     free = next((p for p in prs if not passed(p)), None)
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
     # walk, the routing.
     if not prs:
         return None, 'issue-side', False
-    p = free or prs[0]
+    p = free or next((p for p in prs if not p.get('ci_repeat')), prs[0])
     act = answered_action(p) if p['n'] in answered else stage_action(p, data, policy)
     # A wait is kept, it starts nothing; the draft wait is not: the draft order
     # leases the issue and goes on to QA.
@@ -1898,8 +1914,11 @@ class Router:
         if line.startswith('action=wait'):
             if self.walking:
                 raise Passed(line)
-            # No issue can start: restore the first parked or leased PR.
-            line = self.fallback or line
+            # No issue can start: restore the first parked or leased PR. A
+            # repeated CI wait does not hide one that others can still end.
+            if not (self.fallback.endswith(CI_REPEAT_HINT) and line.startswith(
+                    ('action=wait reason=cap', 'action=wait reason=blocked', 'action=wait reason=owner'))):
+                line = self.fallback or line
             if not self.o.get('issue'):
                 line += self.also(line)
         print(line)

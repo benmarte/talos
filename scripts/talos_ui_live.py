@@ -137,6 +137,7 @@ LIVE_JS = r"""
     const focus = document.activeElement;
     return (!!focus && focus !== document.body && el.contains(focus))
       || withSelf(el, OPENED).length > 0
+      || withSelf(el, "[data-busy]").length > 0
       || (!!pressed && el.contains(pressed))
       || all(el, "input, textarea, select").some(changed)
       || selected(el);
@@ -281,19 +282,26 @@ LIVE_JS = r"""
       : "Stop lane? Finish the current stage and stop before dispatching more work.";
     if (!window.confirm(question + "\n" + card.dataset.label)) return;
     const status = card.querySelector('[role="status"]');
-    for (const item of all(card, "button")) item.disabled = true;
-    status.textContent = "Stop requested";
+    const live = all(card, "button").filter((item) => !item.disabled);
+    for (const item of live) item.disabled = true;
+    card.dataset.busy = "1";  // no update replaces the card before its answer shows
+    status.textContent = "Requesting stop…";
+    let failed = "";
     try {
       const response = await fetch("/stop-lane", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: card.dataset.run, seen: card.dataset.seen, mode }),
         signal: AbortSignal.timeout(10000)
       });
-      if (!response.ok) status.textContent = response.status === 409 ? "Stale or finished run"
+      if (!response.ok) failed = response.status === 409 ? "Stale or finished run"
         : response.status === 403 ? "Stop rejected" : "Stop failed";
     } catch (error) {
-      status.textContent = "Stop not confirmed — refresh to check";
+      failed = "Stop not confirmed — refresh to check";
     }
+    status.textContent = failed || "Stop requested";
+    // A failed request gives its controls back; a graceful stop can still be hurried.
+    for (const item of live) item.disabled = !failed && (mode === "now" || item.dataset.stop !== "now");
+    delete card.dataset.busy;
     later();
   });
   document.addEventListener("pointerdown", (event) => { pressed = event.target; }, true);

@@ -95,6 +95,60 @@ goes_on "a check that was pending earlier in the same wait"
 no_run "${NORUN}pr-checks-required: unread: could not read the checks of PR #12\\n$PENDING"
 assert_contains "$OUT" "stop reason=state-unavailable" "AC24 an unread GitHub check is not pending CI"
 assert_not_contains "$OUT" "required-check-missing" "AC24 an unread check cannot prove a missing run"
+assert_eq "30 60 120 240 480" "$(sed -n 's/^wait-retry sleep=\([0-9]*\) reason=checks-unread .*/\1/p' "$ERR" | paste -sd' ' -)" "an unread check is read again five times"
+assert_eq "6" "$(journal | grep -c '^vcs pr-checks-required 12$')" "and no more"
+assert_not_contains "$(journal)" "agent qa" "an unread check never dispatches QA"
+unread_once() {  # $@ = the next answers; the checks are green at their second read
+  fx "$@"
+  printf 'open\n' > "$STUB_DIR/pr-state.12"
+  printf 2 > "$STUB_DIR/pr-checks-required.rc"
+  printf 'pr-checks-required: unread: could not read the checks of PR #12\n' > "$STUB_DIR/pr-checks-required.err"
+  printf '[ "$(grep -c "^vcs pr-checks-required 12$" "$d/journal")" -lt 2 ] || rm -f "$d/pr-checks-required.rc" "$d/pr-checks-required.err"\n' \
+    > "$STUB_DIR/hook.pr-checks-required"
+  printf 'PASS: criteria met\n' > "$STUB_DIR/message.qa"
+}
+unread_once "$QA" "$VAL"
+run --wait-retry
+assert_eq "2" "$(journal | grep -c '^vcs pr-checks-required 12$')" "a transient unread check is read again" "$OUT $(cat "$ERR")"
+assert_contains "$(journal)" "agent qa" "and QA starts on the green answer"
+
+# After that sleep nothing comes from a pass cache: here the cached PR has no block.
+unread_once "$QA" "$VAL"
+echo 'echo "${TALOS_PASS_CACHE:-live}" >> "$d/cache-seen"' >> "$STUB_DIR/hook.pr-checks-required"
+echo '[ -n "${TALOS_PASS_CACHE:-}" ] || printf "open\npipeline:blocked\n" > "$d/pr-state.12"' > "$STUB_DIR/hook.pr-state"
+TALOS_PASS_CACHE="$STUB_DIR/pass" run --wait-retry
+assert_eq "live" "$(sort -u "$STUB_DIR/cache-seen")" "the checks are read past an inherited pass cache"
+assert_not_contains "$(journal)" "agent qa" "a block added during the sleep is seen past the pass cache" "$OUT $(cat "$ERR")"
+assert_contains "$(journal)" "agent validator" "and next is asked again"
+
+# Another run takes the lease while the recheck reads: QA is not started beside it.
+unread_once "$QA"
+start_live_holder other
+printf 'printf "issue=9 held=12000 expires=99999 pid=%s\\n" > "%s"\n' "$other" "$LEASE" > "$STUB_DIR/hook.pr-state"
+TALOS_NOW=12000 run --wait-retry
+assert_not_contains "$(journal)" "agent qa" "no QA on a lease lost during the recheck" "$OUT $(cat "$ERR")"
+assert_contains "$OUT" "stop reason=end-of-script" "the run asks next again instead"
+assert_contains "$(cat "$LEASE")" "pid=$other" "and the other run keeps its lease"
+stop_live_holder "$other"
+
+# The same bound on the ci wait that `next` answers when it could not read the checks.
+UNREAD='action=wait reason=ci pr=12 issue=9 state=unread'
+unread_sleeps() { sed -n 's/^wait-retry sleep=\([0-9]*\) reason=checks-unread .*/\1/p' "$ERR" | paste -sd' ' -; }
+nexts() { journal | grep -c '^next$'; }
+fx "$UNREAD" "$UNREAD" "$UNREAD" "$UNREAD" "$UNREAD" "$UNREAD" "$VAL"; run --wait-retry
+assert_eq "stop reason=state-unavailable" "$OUT" "next's unread ci wait ends the run after five retries"
+assert_eq "1" "$RC" "and that is no clean end"
+assert_eq "30 60 120 240 480" "$(unread_sleeps)" "with the backoff of any failed read"
+assert_eq "6" "$(nexts)" "and next is not asked a seventh time"
+fx "$UNREAD" "$UNREAD" "$VAL"; run --wait-retry
+assert_eq "30 60" "$(unread_sleeps)" "a transient unread wait backs off"
+assert_contains "$(journal)" "agent validator" "and the run goes on with the next readable answer"
+fx "$UNREAD" "$VAL"; run
+assert_eq "stop reason=state-unavailable" "$OUT" "without --wait-retry the first unread wait ends the run"
+assert_eq "1:" "$(nexts):$(unread_sleeps)" "with no second look and no sleep"
+fx "action=wait reason=ci pr=12 issue=9 checks=ci" "$VAL"; run --wait-retry
+assert_eq "" "$(unread_sleeps)" "a pending check is not an unread one"
+assert_contains "$(cat "$ERR")" "wait-retry sleep=60 reason=ci attempt=1 pr=12 issue=9 checks=ci" "it keeps its ordinary wait"
 no_run "$NORUN" "action=wait reason=cap"
 goes_on "a row with another wait in between"
 

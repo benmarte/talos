@@ -594,6 +594,43 @@ test("AC6 an unreachable server is said, the content is kept, and it recovers by
   check(said() && w.shows("one", "new"), "a refusing server is not said");
 });
 
+test("#1725 a stop request keeps its card until answered and never loses the controls it still needs", async () => {
+  const at = (v) => ({ lanes: `<div data-run="a" data-seen="9:qa" data-label="x"><span role="status">${v}</span>`
+    + `<button data-stop="graceful">Stop lane</button><button data-stop="now">Stop now</button></div>` });
+  const w = world(at("Running"));
+  let answer;
+  const fetch = (url) => url === "/stop-lane" ? new Promise((yes, no) => { answer = { yes, no }; }) : w.fetch(url);
+  Object.assign(w, load(w.html(), { fetch, clock: w.clock }));
+  w.window.confirm = () => true;
+  const button = (mode) => w.document.querySelector(`[data-stop="${mode}"]`);
+  const press = async (mode) => { fire(w.document, "click", button(mode)); await flush(); };
+  const is = (text, graceful, now, when) => check(w.document.querySelector('[role="status"]').textContent === text
+    && button("graceful").disabled === !graceful && button("now").disabled === !now, when + ": " + w.part("lanes").outerHTML);
+  const card = w.part("lanes");
+  await press("graceful");
+  w.change(at("Running, next stage"));
+  await w.clock.advance(4500);
+  check(w.part("lanes") === card, "an update replaced the card of a pending request");
+  is("Requesting stop…", false, false, "pending");
+  answer.yes({ ok: false, status: 503 });
+  await flush();
+  is("Stop failed", true, true, "refused");
+  await w.clock.advance(500);
+  is("Running, next stage", true, true, "caught up");
+  await press("graceful");
+  answer.yes({ ok: true, status: 202 });
+  await flush();
+  is("Stop requested", false, true, "graceful");
+  await press("now");
+  answer.no(new TypeError("fetch failed"));
+  await flush();
+  is("Stop not confirmed — refresh to check", false, true, "no answer");
+  await press("now");
+  answer.yes({ ok: true, status: 202 });
+  await flush();
+  is("Stop requested", false, false, "immediate");
+});
+
 // The real server: records change on disk, the open pages show it.
 test("AC1 a stage, a lane and a Needs you row show on the open Fleet page and dashboard within 5 seconds", async () => {
   const state = path.join(repo, ".git", "talos");

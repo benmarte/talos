@@ -190,6 +190,27 @@ with patch.object(sys, 'platform', 'linux'), patch.dict(os.environ, {}, clear=Tr
         pass
     else:
         raise AssertionError('unavailable desktop looked like a selection')
+# #1746: zenity exits 1 both when dismissed and when it could not open.
+module = b'Gtk-Message: 10:00:00.000: Failed to load module "canberra-gtk-module"\n'
+parent = b'(zenity:12): Gtk-WARNING **: 10:00:00.000: Theme parsing error: gtk.css:1:2\n'
+with patch.object(sys, 'platform', 'linux'), patch.dict(os.environ, {'DISPLAY': ':0'}), \
+        patch('os.access', return_value=True), patch('subprocess.run') as run:
+    for stderr in (b'', module, parent, module + b'\n' + parent):
+        run.return_value = subprocess.CompletedProcess([], 1, b'', stderr)
+        assert choose_folder() is None, stderr
+    run.return_value = subprocess.CompletedProcess([], 0, b'/A/repo\n', module)
+    assert choose_folder() == '/A/repo', 'a warning hid the selection'
+    for code, output, stderr in (
+            (1, b'', b'(zenity:12): Gtk-WARNING **: 10:00:00.000: cannot open display: :9\n'),
+            (1, b'', module + b'(zenity:12): Gtk-WARNING **: 10:00:00.000: Can\'t open portal file chooser: x\n'),
+            (1, b'', module + b'Unable to init server: Could not connect\n'),
+            (1, b'', b'\xff\n'), (1, b'/A/repo\n', b''), (255, b'', module), (-6, b'', b'')):
+        run.return_value = subprocess.CompletedProcess([], code, output, stderr)
+        try:
+            choose_folder()
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError((code, stderr))
 PY
 assert_eq 0 "$?" "chooser preserves the exact path, cancel, malformed output and desktop-unavailable semantics"
 
