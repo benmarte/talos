@@ -8,69 +8,37 @@
 #
 # Usage: pipeline-agent.sh <role> <task-prompt>
 #        pipeline-agent.sh <role> -          # read task prompt from stdin
-#        pipeline-agent.sh --resolve <role>  # print the resolved runner/
-#                                             # runner_cmd/model for <role>
-#                                             # and exit 0 -- no prompt is
-#                                             # run. One line on stdout:
-#                                             #   runner=<r> runner_cmd=<c> model=<m> effort=<e>
-#                                             # (model=auto(<id>) when the
-#                                             # model comes from
-#                                             # agents.model_from, #1216)
-#                                             # Shared with the orchestrator
-#                                             # (skills/pipeline/SKILL.md) so
-#                                             # both the adapter path and the
-#                                             # native-path per-role dispatch
-#                                             # decision use one resolution.
+#        pipeline-agent.sh --resolve <role>
+#          Print the resolution for <role> and exit 0; no prompt is run. One stdout line:
+#            runner=<r> runner_cmd=<c> model=<m> effort=<e>
+#          (model=auto(<id>) when it comes from agents.model_from, #1216). Shared with the
+#          orchestrator (skills/pipeline/SKILL.md), so the adapter path and the native-path
+#          per-role dispatch decision use one resolution.
 #        pipeline-agent.sh --resolve-all     # (#336) one line per role:
-#                                             #   role=<r> model=<m> restamp_model=<m> origin=<project|global|session default>
-#                                             # origin names the config layer
-#                                             # that decided the model. Warns on
-#                                             # stderr for a role file whose
-#                                             # frontmatter still has model:.
-#                                             # Columns are space-separated, so a
-#                                             # value is percent-encoded: a space
-#                                             # is %20 and a literal % is %25
-#                                             # (a value cannot add a column).
-#                                             # runner_cmd= is the last field,
-#                                             # after a TAB, and is not encoded.
-#                                             # (#539) In a profile-aware run
-#                                             # (profiles configured, TALOS_PROFILE
-#                                             # or TALOS_HARNESS set) a header
-#                                             # line comes first:
-#                                             #   profile=<name|none> profile_origin=<config|env|fallback|none> harness=<h>
-#                                             # and each profile passed over gets
-#                                             # one stderr warn naming why.
+#            role=<r> model=<m> restamp_model=<m> origin=<project|global|session default>
+#          origin names the config layer that decided the model. Warns on stderr for a role
+#          file whose frontmatter still has model:. Columns are space-separated, so a value is
+#          percent-encoded: a space is %20 and a literal % is %25 (a value cannot add a
+#          column). runner_cmd= is the last field, after a TAB, and is not encoded.
+#          (#539) In a profile-aware run (profiles configured, TALOS_PROFILE or TALOS_HARNESS
+#          set) a header line comes first:
+#            profile=<name|none> profile_origin=<config|env|fallback|none> harness=<h>
+#          and each profile passed over gets one stderr warn naming why.
 #        pipeline-agent.sh --resolve-profile <role>
-#                                             # (#367) print the one absolute
-#                                             # path of the role definition a
-#                                             # stage run would use, exit 0.
-#                                             # Exit 1 (stderr lists the
-#                                             # locations searched) when there
-#                                             # is none, 2 on a missing or
-#                                             # invalid <role>. pi inline mode
-#                                             # (skills/pipeline/SKILL.md) uses
-#                                             # it: same order as a stage run.
+#          (#367) Print the one absolute path of the role definition a stage run would use,
+#          exit 0. Exit 1 (stderr lists the locations searched) when there is none, 2 on a
+#          missing or invalid <role>. pi inline mode (skills/pipeline/SKILL.md) uses it.
 #        pipeline-agent.sh --base-profile <role> <branch>
-#                                             # (#1169) print the TEXT of the
-#                                             # profile a stage that judges a
-#                                             # PR runs on under `talos.sh run`:
-#                                             # the repo override as origin's
-#                                             # <branch> holds it (fetched
-#                                             # first), else the install's.
-#                                             # Nothing is read from the working
-#                                             # tree's overrides. Exit as above;
-#                                             # an unread base is 1.
+#          (#1169) Print the TEXT of the profile a stage that judges a PR runs on under
+#          `talos.sh run`: the repo override as origin's <branch> holds it (fetched first),
+#          else the install's. Nothing is read from the working tree's overrides. Exit as
+#          above; an unread base is 1.
 #        pipeline-agent.sh --resolve-roles <role>...
-#                                             # --resolve and --check-effort for
-#                                             # every role in one process, five
-#                                             # NUL-terminated fields per role
-#                                             # (talos.sh env reads them).
+#          --resolve and --check-effort for every role in one process, five NUL-terminated
+#          fields per role (talos.sh env reads them).
 #        pipeline-agent.sh --resolve-skills <role>
-#                                             # (#1356) one line per distinct
-#                                             # skill name: the winner across
-#                                             # role/agent, repo and global
-#                                             # scopes, from pipeline-skills.sh
-#                                             # list. Never merged.
+#          (#1356) One line per distinct skill name: the winner across role/agent, repo and
+#          global scopes, from pipeline-skills.sh list. Never merged.
 #
 # The executed prompt = role definition body (the profile found by the order
 # below, with its YAML frontmatter stripped — the frontmatter is Claude Code
@@ -181,60 +149,41 @@
 #                       failure is today's. Each stage event names the pool
 #                       (`pool`: api | plan). Off, another runner or no usable
 #                       key: no change. See "API credits first" below.
-#   agents.roles.<role>.runner      per-role override of agents.runner (#167).
-#                                    Resolved role-first: this key wins when
-#                                    set, else agents.runner, else "claude".
-#   agents.roles.<role>.runner_cmd  per-role override of agents.runner_cmd,
-#                                    same role-first precedence. Only read
-#                                    when the resolved runner is "custom".
-#                                    agents.runner_args stays global-only —
-#                                    no agents.roles.<role>.runner_args (S1
-#                                    scope, #167).
-#   agents.effort               low | medium | high | max (#271). Reasoning
-#                                effort per role, resolved role-first same
-#                                as agents.model: agents.roles.<role>.effort
-#                                wins, else agents.effort, else empty (the
-#                                runner's own default — omitted means
-#                                unchanged behaviour, exactly like model).
-#                                --resolve prints it. On the native claude
-#                                path there is no per-spawn Agent tool
-#                                parameter for effort and the orchestrator
-#                                never writes to a role file, so this key is
-#                                advisory only there — commit `effort:` in
-#                                the role's own frontmatter to apply it; a
-#                                mismatch just gets a logged notice (see
-#                                skills/pipeline/SKILL.md). On this adapter
-#                                path the built-in claude runner passes it as
-#                                `--effort <level>` (#1132); every runner gets
-#                                it as TALOS_EFFORT in the environment (see
-#                                below), so a runner_cmd can map it to its own
-#                                flag. codex, gemini, pi and antigravity take
-#                                no effort flag from the config.
-#   agents.restamp_effort,
-#   agents.roles.<role>.restamp_effort  Same chain as agents.restamp_model /
-#                                agents.roles.<role>.restamp_model (#258):
-#                                role restamp_effort -> global
-#                                restamp_effort -> agents.effort. Resolved
-#                                by pipeline-config.sh itself (unlike plain
-#                                agents.effort, which pipeline-agent.sh
-#                                resolves role-first below) — see
-#                                skills/pipeline/SKILL.md's Step 3e re-stamp
-#                                block for where it is used.
-#   agents.fallback     (#418) ordered list of runner names (same ids as
-#                       agents.runner), tried in turn when a runner dies with a
-#                       PROVIDER error (rate limit, quota, overload, auth,
-#                       network). A bare runner name: the runner uses its own
-#                       default model, agents.runner_args is not forwarded to
-#                       it, and a custom entry uses the role-first runner_cmd.
-#                       An entry may instead name a PROFILE (#539,
-#                       agents.profiles.<name>; a name that is both wins as the
-#                       profile): the attempt then runs that profile's resolved
-#                       runner, runner_cmd, runner_args, model, effort,
-#                       context_window and stage_timeout_s (role override first, then the
-#                       profile's own value, then base agents.*), and TALOS_MODEL
-#                       names the model. A profile whose mode this harness cannot
-#                       provide, or whose runner CLI is missing, is skipped with
-#                       one `talos:failover ... reason=<why>` line, never run.
+#   agents.roles.<role>.runner  per-role override of agents.runner (#167), role-first:
+#                       this key wins when set, else agents.runner, else "claude".
+#   agents.roles.<role>.runner_cmd  per-role override of agents.runner_cmd, role-first.
+#                       Only read when the resolved runner is "custom". agents.runner_args
+#                       stays global-only: no agents.roles.<role>.runner_args (#167).
+#   agents.effort       low | medium | high | max (#271). Reasoning effort, role-first like
+#                       agents.model: agents.roles.<role>.effort wins, else agents.effort,
+#                       else empty (the runner's own default). --resolve prints it.
+#                       Native claude path: advisory only, as the Agent tool has no
+#                       per-spawn effort and the orchestrator never writes to a role file.
+#                       Commit `effort:` in the role's frontmatter to apply it; a mismatch
+#                       just gets a logged notice (see skills/pipeline/SKILL.md).
+#                       Adapter path: the built-in claude runner passes `--effort <level>`
+#                       (#1132); every runner gets TALOS_EFFORT (see below), so a
+#                       runner_cmd can map it to its own flag. codex, gemini, pi and
+#                       antigravity take no effort flag from the config.
+#   agents.restamp_effort, agents.roles.<role>.restamp_effort  Same chain as
+#                       agents.restamp_model / agents.roles.<role>.restamp_model (#258):
+#                       role restamp_effort -> global restamp_effort -> agents.effort.
+#                       Resolved by pipeline-config.sh itself (plain agents.effort is
+#                       resolved below); used by the Step 3e re-stamp block of
+#                       skills/pipeline/SKILL.md.
+#   agents.fallback     (#418) ordered list of runner names (same ids as agents.runner),
+#                       tried in turn when a runner dies with a PROVIDER error (rate limit,
+#                       quota, overload, auth, network). A bare runner name uses its own
+#                       default model, agents.runner_args is not forwarded to it, and a
+#                       custom entry uses the role-first runner_cmd. An entry may instead
+#                       name a PROFILE (#539, agents.profiles.<name>; a name that is both
+#                       wins as the profile): the attempt then runs that profile's resolved
+#                       runner, runner_cmd, runner_args, model, effort, context_window and
+#                       stage_timeout_s (role override first, then the profile's own value,
+#                       then base agents.*), and TALOS_MODEL names the model. A profile
+#                       whose mode this harness cannot provide, or whose runner CLI is
+#                       missing, is skipped with one `talos:failover ... reason=<why>` line,
+#                       never run.
 #   agents.roles.<role>.fallback  per-role override, role-first like runner.
 #   agents.provider_down_s        seconds a provider stays marked down in
 #                       .talos/providers.json (60-86400, default 900).
@@ -274,17 +223,12 @@
 #                       exit. Each attempt gets the full bound. Needs perl (a
 #                       warning and no timeout if it is missing); see "Stage
 #                       timeout" below for how the kill works.
-#   hooks.pre_dispatch  command run before the prompt is built (#181); its
-#                       stdout, if non-empty, is prepended to the prompt
-#                       under a "## Context" heading. Default "" (disabled).
-#                       See pipeline-hooks.sh for the full contract.
-#   hooks.timeout_s     seconds hooks.pre_dispatch / hooks.post_stage may run
-#                       before being killed. Default 30.
-#   hooks.post_stage    command run once the stage runner exits (#182); gets
-#                       a JSON outcome event on stdin (event "stage_complete",
-#                       verdict PASS/FAIL from the runner's exit code).
-#                       Default "" (disabled). See pipeline-hooks.sh for the
-#                       full contract.
+#   Hooks (full contract in pipeline-hooks.sh; both commands default to "", disabled):
+#   hooks.pre_dispatch  command run before the prompt is built (#181); its stdout, if
+#                       non-empty, is prepended under a "## Context" heading.
+#   hooks.timeout_s     seconds either hook may run before being killed. Default 30.
+#   hooks.post_stage    command run once the stage runner exits (#182); gets a JSON event on
+#                       stdin ("stage_complete", verdict PASS/FAIL from the exit code).
 #
 # TALOS_STAGE_DURATION_S: if the caller sets this (seconds, integer), it is
 # forwarded as hooks.post_stage's duration_s field; otherwise duration_s is
@@ -313,10 +257,8 @@
 # Each field that is absent or invalid reads as null (never 0); a missing, empty
 # or unparseable file records no usage. Local models count: tokens are never
 # gated on a price.
-# TALOS_EFFORT is the role's resolved agents.effort (#271, see the config-keys
-# block above) — empty string when neither agents.roles.<role>.effort nor
-# agents.effort is set. A runner_cmd maps it to its own CLI's effort/reasoning
-# flag, e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
+# TALOS_EFFORT is the role's resolved agents.effort (#271, above), empty when unset;
+# e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
 # TALOS_CONTEXT_WINDOW is the role's resolved agents.context_window (#1225), in
 # tokens — UNSET (not empty) when neither agents.roles.<role>.context_window
 # nor agents.context_window is set (for a role with agents.roles.<role>.profile,
@@ -336,31 +278,24 @@
 #   claude       claude -p --setting-sources project [args] [--model <m>]
 #                  [--effort <level>] [--output-format json] [permission flags]
 #                  -- < <prompt-file>
-#                (#668, #1132: --model / --effort only when one resolves and
-#                 [args] does not already carry that flag.)
-#                (the --output-format json capture flag is agents.capture_usage, #420)
-#                (#580: a headless stage cannot answer an approval prompt, so it gets
-#                 --allowedTools (a scoped default per role + agents.claude_allowed_tools),
-#                 --add-dir <this scripts dir>, --disallowedTools Edit/Write on it, and
-#                 --permission-mode only when agents.claude_permission_mode is set. See
-#                 "Claude permissions" below. `--` ends the variadic flags before the prompt.)
-#                (--setting-sources project keeps user-global CLAUDE.md
-#                 instructions out of pipeline workers)
-#                (#603: a developer or qa stage runs it with
-#                 CLAUDE_CODE_PROMPT_CACHE_TTL=1h in its environment, unless the
-#                 caller already set that variable; no other role or runner gets it.
-#                 Claude Code reads it from v2.1.242 and ignores it before that.)
-#                (#750: the claude child of every role also gets
-#                 CMUX_CLAUDE_HOOKS_DISABLED=1, unless the caller already set it, so a
-#                 cmux PermissionRequest hook cannot stall a refused tool call ~115 s.)
-#                (#1225: when agents.context_window resolves (role-first, see
-#                 _resolve_context_window) the claude child gets
-#                 CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens>, unless the caller
-#                 already exported that variable. Unset key = nothing added.
-#                 A claude stage on a non-Anthropic endpoint (ANTHROPIC_BASE_URL
-#                 in the environment, or env.ANTHROPIC_BASE_URL in the last
-#                 --settings JSON of runner_args) with no window resolved prints
-#                 one `talos: notice:` line naming agents.context_window.)
+#     - #668, #1132: --model / --effort only when one resolves and [args] does not already
+#       carry that flag. --output-format json is agents.capture_usage (#420).
+#     - #580: a headless stage cannot answer an approval prompt, so it gets --allowedTools
+#       (a scoped default per role + agents.claude_allowed_tools), --add-dir <this scripts
+#       dir>, --disallowedTools Edit/Write on it, and --permission-mode only when
+#       agents.claude_permission_mode is set. See "Claude permissions" below. `--` ends the
+#       variadic flags before the prompt.
+#     - --setting-sources project keeps user-global CLAUDE.md out of pipeline workers.
+#     - #603: a developer or qa stage gets CLAUDE_CODE_PROMPT_CACHE_TTL=1h unless the caller
+#       set it; no other role or runner does. Claude Code ignores it before v2.1.242.
+#     - #750: every role's claude child gets CMUX_CLAUDE_HOOKS_DISABLED=1 unless the caller
+#       set it, so a cmux PermissionRequest hook cannot stall a refused tool call ~115 s.
+#     - #1225: when agents.context_window resolves (role-first, _resolve_context_window) the
+#       claude child gets CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens> unless the caller exported
+#       it. Unset key = nothing added. A claude stage on a non-Anthropic endpoint
+#       (ANTHROPIC_BASE_URL in the environment, or env.ANTHROPIC_BASE_URL in the last
+#       --settings JSON of runner_args) with no window resolved prints one `talos: notice:`
+#       line naming agents.context_window.
 #   pi           pi -p [args] < <prompt-file>
 #   codex        codex exec [args] - < <prompt-file>
 #   gemini       gemini [args] < <prompt-file>  # non-TTY headless mode
@@ -416,10 +351,8 @@ else
 fi
 
 # ── Per-role runner resolution (#167) ─────────────────────────────────────────
-# Role-first: agents.roles.<role>.runner / .runner_cmd win over the global
-# agents.runner / agents.runner_cmd when set. One function each, shared by
-# --resolve below and the real dispatch further down, so there is exactly
-# one place this precedence is decided.
+# One function per key, shared by --resolve and the real dispatch, so precedence
+# is decided in exactly one place.
 # _rp_val <role> <key> -- resolve one of the four connection keys (#1214):
 # runner, runner_cmd, model, effort. Precedence is the role's own entry first,
 # then -- only when agents.roles.<role>.profile names another profile -- that
@@ -470,28 +403,18 @@ _resolve_model() {
   _rp_val "$1" model
 }
 
-# _resolve_effort (#271): same role-first precedence as _resolve_model above
-# — agents.roles.<role>.effort wins, else the global agents.effort, else
-# empty (the runner's own default, unchanged behaviour). Unlike
-# agents.restamp_model/.restamp_effort, this chain has no config-derived
-# default to lean on, so it is resolved here rather than in
-# pipeline-config.sh, exactly like _resolve_model.
+# _resolve_effort (#271): role-first like _resolve_model. Resolved here, not in
+# pipeline-config.sh: unlike the restamp pair it has no config-derived default.
 _resolve_effort() {
   _rp_val "$1" effort
 }
 
-# _resolve_context_window (#1225): same role-first precedence as _resolve_effort
-# — agents.roles.<role>.context_window wins, else the global
-# agents.context_window, else empty (no cap; unchanged behaviour). The profile
-# layer is already folded into both keys by cfg, so an active profile's
-# context_window applies with no extra work. #1243: a role that borrows another
-# profile's connection (agents.roles.<role>.profile) takes the window like
-# _rp_val takes the connection keys — after its own key, that profile's
-# resolved roles.<role>.context_window, else its context_window (which already
-# folds in the base agents.context_window), and never the active profile's: an
-# empty result there means no cap. The config reader dropped a non-integer or
-# out-of-range value (with its own warning), so anything that gets here is a
-# token count.
+# _resolve_context_window (#1225): role-first like _resolve_effort; empty = no cap.
+# cfg already folds the active profile into both keys. #1243: a role that borrows
+# another profile's connection (agents.roles.<role>.profile) takes the window as
+# _rp_val takes the connection keys: its own key, then that profile's (which folds
+# in the base agents.context_window), never the active profile's. The config reader
+# already dropped non-integer or out-of-range values, with its own warning.
 _resolve_context_window() {
   local _role="$1" _w _ref
   _w="$(cfg "agents.roles.$_role.context_window")"

@@ -15,6 +15,8 @@
 #   AC8 GitLab and Azure DevOps link shapes
 #   AC9 `talos.sh run` writes the snapshot each pass and the map at each stage end
 #       and at its end; a map failure warns
+#   REGISTRY an unsafe or malformed registry is refused, unchanged, and
+#       `talos.sh map` says why with none of its content
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -426,18 +428,75 @@ bash "$TALOS" map >/dev/null 2>&1
 assert_file_exists "$TH/maps/grp-sub-widget.html" "GUARD a three-segment vcs.repo renders with no remote"
 git remote add origin git@gitlab.example.com:grp/sub/widget.git
 
-# AC9: names that differ only by where the dash and the slash sit.
-printf '{"vcs": {"provider": "github", "repo": "a-b/c"}}\n' > "$PIPELINE_CONFIG"
-git remote set-url origin git@github.com:a-b/c.git
-bash "$TALOS" map >/dev/null 2>&1
-printf '{"vcs": {"provider": "github", "repo": "a/b-c"}}\n' > "$PIPELINE_CONFIG"
-git remote set-url origin git@github.com:a/b-c.git
-bash "$TALOS" map >/dev/null 2>&1
+# AC9: names that differ only by where the dash and the slash sit. Each is a
+# checkout of its own: one checkout holds one slug.
+collide() {  # <dir> <owner/name>: a checkout of that repository, mapped
+  mkdir -p "$1"
+  ( cd "$1" && git init -q && git remote add origin "git@github.com:$2.git" \
+    && printf '{"vcs": {"provider": "github", "repo": "%s"}}\n' "$2" > "$1/cfg.json" \
+    && PIPELINE_CONFIG="$1/cfg.json" bash "$TALOS" map 2>&1 )
+}
+OUT="$(collide "$SANDBOX/collide1" a-b/c)"; RC=$?
+assert_eq "0" "$RC" "AC9 the checkout of a-b/c maps" "$OUT"
+OUT="$(collide "$SANDBOX/collide2" a/b-c)"; RC=$?
+assert_eq "0" "$RC" "AC9 the checkout of a/b-c maps" "$OUT"
+ROOT1="$(cd "$SANDBOX/collide1" && pwd -P)"
+ROOT2="$(cd "$SANDBOX/collide2" && pwd -P)"
+assert_eq "$ROOT1 $ROOT2" "$(reg_get a-b/c root) $(reg_get a/b-c root)" "AC9 the two entries have distinct checkout roots"
 F1="$(reg_get a-b/c file)"
 F2="$(reg_get a/b-c file)"
 assert_eq "1" "$([ -n "$F1" ] && [ -n "$F2" ] && [ "$F1" != "$F2" ] && echo 1 || echo 0)" "AC9 a-b/c and a/b-c get different pages" "$F1 $F2"
 assert_file_exists "$TH/maps/$F1" "AC9 the registry gives a-b/c its own page"
 assert_file_exists "$TH/maps/$F2" "AC9 the registry gives a/b-c its own page"
+HASH="$(python3 -I -c 'import hashlib; print(hashlib.sha1(b"a/b-c").hexdigest()[:8])')"
+assert_eq "a-b-c.html a-b-c-$HASH.html" "$F1 $F2" "AC9 the first keeps the plain name and the second adds its slug's hash"
 git remote set-url origin git@github.com:acme/widget.git
+
+# REGISTRY: `talos.sh map` says why it refused the registry, and leaves it alone.
+printf '{"vcs": {"provider": "github", "repo": "acme/widget"}}\n' > "$PIPELINE_CONFIG"
+RH="$SANDBOX/reghome"
+RREG="$RH/maps/index.json"
+mkdir -p "$RH/maps"
+refused() {  # <what> <text the message has> [<map argument>...]: the refusal, with the registry untouched
+  local _what="$1" _text="$2" _before _err
+  shift 2
+  _before="$(cksum < "$RREG")"
+  OUT="$(TALOS_HOME="$RH" bash "$TALOS" map "$@" 2>"$SANDBOX/err")"; RC=$?
+  _err="$(cat "$SANDBOX/err")"
+  assert_eq "1:stop reason=map-failed" "$RC:$OUT" "REGISTRY $_what: map stops"
+  assert_eq "1" "$(grep -c '^talos-map: registry refused: ' "$SANDBOX/err")" "REGISTRY $_what: one line says why"
+  assert_contains "$_err" "$_text" "REGISTRY $_what: the line is actionable"
+  assert_not_contains "$_err" "Traceback" "REGISTRY $_what: no traceback"
+  assert_not_contains "$_err" "RAWDATA" "REGISTRY $_what: no registry content is printed"
+  assert_eq "$_before" "$(cksum < "$RREG")" "REGISTRY $_what: the file is unchanged"
+}
+printf '{"x/RAWDATA": {"file": "one.html"}, "x/RAWDATA": {"file": "two.html"}}' > "$RREG"
+chmod 600 "$RREG"
+refused "a duplicate slug" "unique keys"
+refused "--forget on a duplicate slug" "unique keys" --forget x/RAWDATA
+printf '{"x/RAWDATA": {"root": "/one", "root": "/two"}}' > "$RREG"
+refused "a duplicate key inside an entry" "unique keys"
+printf '{"x/RAWDATA": ' > "$RREG"
+refused "malformed JSON" "repair it or move it away"
+printf '{}' > "$RREG"
+chmod 620 "$RREG"
+refused "a group-writable file" "chmod go-w"
+rm -f "$RREG"
+printf '{}' > "$RH/target.json"
+chmod 600 "$RH/target.json"
+ln -s "$RH/target.json" "$RREG"
+refused "a symlink" "symbolic link"
+assert_eq "1" "$([ -L "$RREG" ] && echo 1 || echo 0)" "REGISTRY a symlink: the link is still there"
+rm -f "$RREG"
+# A key that is no slug, bound to this checkout: its text never reaches the terminal.
+python3 -I -c '
+import json, sys
+json.dump({"RAWDATA\u001b[31m\n": {"root": sys.argv[2]}}, open(sys.argv[1], "w"))' "$RREG" "$(git rev-parse --show-toplevel)"
+chmod 600 "$RREG"
+refused "an unsafe key for this checkout" "not a repository slug"
+rm -f "$RREG"
+OUT="$(TALOS_HOME="$RH" bash "$TALOS" map 2>"$SANDBOX/err")"; RC=$?
+assert_eq "0:map=$RH/maps/acme-widget.html" "$RC:$OUT" "REGISTRY with the file moved away map registers again" "$(cat "$SANDBOX/err")"
+assert_not_contains "$(cat "$SANDBOX/err")" "talos-map: " "REGISTRY a render that worked prints no registry line"
 
 finish

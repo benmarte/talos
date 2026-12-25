@@ -22,6 +22,12 @@ pipeline-meta.sh keeps. No network, no provider call, no LLM. Writes
 served fleet view reads), and prints `map=<path>`. The registry's
 read-modify-write runs under an exclusive flock on <home>/maps/index.json.lock.
 
+A pinned run finds its project settings through the registry (_checkout_slug in
+pipeline-config.sh), so it is written 0600 whatever the umask, and three things
+are refused (exit 1, a line on stderr, the registry left as it is): one that
+run would not trust or that is a symlink, one that does not parse or repeats a
+key, and a second slug for a checkout that already has one.
+
 Every value from a record is HTML-escaped; the page has no script and no
 external asset, and reloads itself with a meta refresh (#877). Stdlib only.
 """
@@ -35,8 +41,11 @@ import html
 import json
 import os
 import re
+import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -82,16 +91,6 @@ REG_NEEDS = 3               # the registry keeps this many Needs you rows
 
 def esc(v):
     return html.escape("" if v is None else str(v), quote=True)
-
-
-def read_state(path):
-    try:
-        with open(path) as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else None
-    except (OSError, ValueError):
-        return None
-
 
 
 class Links:
@@ -803,6 +802,98 @@ def page_name(reg, slug):
     return fname
 
 
+class RegistryRefused(Exception):
+    """The registry was left as it is; the message says why and what to do.
+    `talos.sh map` shows it, so it never carries unchecked registry content."""
+
+
+def unique_keys(entries):
+    """An object with one key twice is refused at any depth, as a pinned run
+    does (_unique): a rewrite would keep one of them and hide the other."""
+    data = dict(entries)
+    if len(data) != len(entries):
+        raise ValueError("duplicate key")
+    return data
+
+
+def read_registry(path):
+    """The registry a write starts from; {} when there is none. The file must
+    pass the check a pinned run makes (_read_trusted in pipeline-run-policy.py):
+    the write replaces it with a private file, which would otherwise pass off
+    entries another account could have written as the user's own. A symlink is
+    refused even when the user owns it: the write would replace the link."""
+    shown = shlex.quote(path) if path.isprintable() else "<TALOS_HOME>/maps/index.json"
+    try:
+        link = os.lstat(path)
+        if stat.S_ISLNK(link.st_mode):
+            raise RegistryRefused("the registry %s is a symbolic link; check the file it points to, put a regular file "
+                                  "you own in its place, then retry" % shown)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise RegistryRefused("cannot open the registry %s (%s); fix or move it, then retry" % (shown, type(error).__name__))
+    try:
+        info = os.fstat(fd)
+        if not os.path.samestat(link, info):
+            raise RegistryRefused("the registry %s changed while it was opened; retry" % shown)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise RegistryRefused("the registry %s is not a regular file you own; inspect it and move it away, then retry" % shown)
+        if info.st_mode & 0o022:
+            raise RegistryRefused("the registry %s is group- or world-writable; check its entries, then run: chmod go-w %s"
+                                  % (shown, shown))
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            raw = f.read()
+    finally:
+        os.close(fd)
+    try:
+        reg = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        reg = None
+    if not isinstance(reg, dict):
+        raise RegistryRefused("the registry %s is not a JSON object with unique keys; repair it or move it away, then retry"
+                              % shown)
+    return reg
+
+
+def write_registry(path, reg):
+    """Replace the registry in one step with a file only the user can read or
+    write: mkstemp creates it 0600 under any umask, by a name nobody else has."""
+    fd, tmp = tempfile.mkstemp(prefix="index.json.", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(reg, indent=1, sort_keys=True))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def other_slugs(reg, slug, root):
+    """The other slugs registered for the checkout at root, compared as
+    _checkout_slug does. Only a real checkout can bind a run to its entry."""
+    if not root or not os.path.lexists(os.path.join(root, ".git")):
+        return []
+    main = os.path.realpath(root)
+    roots = {k: v.get("root") for k, v in reg.items() if k != slug and isinstance(v, dict)}
+    return sorted(k for k, r in roots.items() if isinstance(r, str) and r and os.path.realpath(r) == main)
+
+
+def conflict(slug, others):
+    # A key is the file's own text: one that is no slug is never printed, and
+    # --forget would not take it.
+    if not all(re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+", k) for k in others):
+        return RegistryRefused(
+            "this checkout is already registered under a key that is not a repository slug, so %s was not registered. "
+            "With no run going, inspect maps/index.json under TALOS_HOME and remove that entry, then map again." % slug)
+    return RegistryRefused(
+        "this checkout is already registered as %s, so %s was not registered. If the repository was renamed: with no "
+        "run going, check that the old entry's root is this checkout, run %s, then map again. Settings under "
+        "projects.<old slug> in the user file are not moved; rename that key yourself."
+        % (", ".join(others), slug, " and ".join("`talos.sh map --forget %s`" % k for k in others)))
+
+
 def publish(page, body, facts):
     """Write the page and update the registry under <home>/maps. The registry is
     the list of every repository rendered under this home, and the served fleet
@@ -816,7 +907,15 @@ def publish(page, body, facts):
     os.makedirs(maps, exist_ok=True)
     reg_path = os.path.join(maps, "index.json")
     with registry_lock(os.path.join(maps, "index.json.lock")) as locked:
-        reg = read_state(reg_path) or {}
+        reg = read_registry(reg_path)
+        # One checkout, one slug: a pinned run stops on two, and which of them
+        # holds the user's settings is not for a changed origin to decide. A
+        # slug no entry has still gets its page, which binds nothing.
+        others = other_slugs(reg, slug, a.root)
+        if others:
+            if slug not in reg:
+                write(os.path.join(maps, page_name(reg, slug)), doc("Talos map: " + slug, scrub(body), refresh=True))
+            raise conflict(slug, others)
         # A participating run in a second clone must not retarget this home's
         # dashboard/settings or replace its saved fallback with the other clone.
         # An explicit map command can still register a checkout as before.
@@ -831,7 +930,7 @@ def publish(page, body, facts):
             reg[slug] = dict(facts, file=fname, updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                              line="%d merged · %d in flight · %d stuck · %d not started"
                                   % (counts["Done"], counts["In progress"], counts["Stuck"], counts["Not started"]))
-            write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
+            write_registry(reg_path, reg)
         drop_legacy_index(maps)
     if locked:
         save_fleet(a, maps, now, page.snapshots)
@@ -928,12 +1027,12 @@ def forget(a):
         if not locked:
             sys.stderr.write("talos-map: registry busy, nothing forgotten (no lock within %d s)\n" % LOCK_WAIT_S)
             return 1
-        reg = read_state(reg_path) or {}
+        reg = read_registry(reg_path)
         if slug not in reg:
             sys.stderr.write("talos-map: unknown project\n")
             return 2
         del reg[slug]
-        write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
+        write_registry(reg_path, reg)
         drop_legacy_index(maps)
     save_fleet(a, maps, clock(), snapshots={})
     print("forgot=" + slug)
@@ -1041,6 +1140,9 @@ def served_page(slug, root, home, env, ask, stamp, shared=(), controls=()):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
+    except RegistryRefused as e:
+        sys.stderr.write("talos-map: registry refused: %s\n" % e)  # the prefix _talos_map_shown lets through
+        sys.exit(1)
     except Exception as e:  # never a traceback on the driver's output
         sys.stderr.write("talos-map: %s\n" % type(e).__name__)
         sys.exit(1)

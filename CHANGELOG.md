@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- docs(upgrade): add [migration notes from v0.28.0](docs/reference.md#upgrading-from-v0280-unreleased) covering backup, install and rollback, review of a group-writable (`0664`) `maps/index.json`, old slugs after a repository rename, `checkout-in-use` recovery and the review flags. Read them before updating: `run` now refuses an untrusted project registry or two entries for the same checkout.
 - feat(review): opt-in, repo-only `roles.independent_risk` (default `false`) requires security and adversarial each only when a changed path matches that role's own `roles.required_when` globs. An enabled reviewer always runs, and unreadable or unknown data still requires every enabled role. Update every Talos install that works on the repo before setting it.
 - fix(qa): check the tested PR head before each evidence upload and comment. Refuse GitLab board moves that could remove a design hold (#1720, #1660).
 - fix(docs): carry a refused re-stamp into the next full docs review and clarify the verified no-change path for inline operators (#1735, #1744).

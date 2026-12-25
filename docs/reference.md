@@ -502,6 +502,72 @@ Keep issues awaiting owner design approval out of the old queue too. v0.28.0 doe
 
 Stop the candidate, resolve pending landings, and preserve the event history, unfinished work and any `refs/talos/wip/` and `refs/talos/kept/` recovery refs before retiring the trial repository. Run the previous installer with the original flags, restore the previous marketplace source if changed, verify the loaded plugin and restart sessions and the dashboard. Reinstalling software does not undo a provider write. Do not reset the base branch.
 
+### Upgrading from v0.28.0 (unreleased)
+
+These notes cover the unreleased changes on this branch.
+
+**1. Stop and back up.** Stop every run in every clone that uses this `TALOS_HOME` and confirm each has ended. Stop the dashboard with `talos.sh ui --stop`. Finish or save uncommitted work, and [resolve pending landings](#recovering-an-interrupted-merge) with the version that started them. Then copy the Talos home to a private directory outside every Git work tree. The copy can contain credentials.
+
+```bash
+(
+  umask 077
+  src="${TALOS_HOME:-$HOME/.talos}"
+  dst="$HOME/talos-backup-$(date +%Y%m%d-%H%M%S)"
+  mkdir "$dst" && cp -Rp "$src/." "$dst/home" && printf 'backup=%s\n' "$dst"
+)
+```
+
+This does not back up repositories, their `<git common dir>/talos` state or `refs/talos/*`, or files under your Claude configuration. Copy any role profiles you edited there separately.
+
+**2. Check the project registry.** The registry, `maps/index.json`, is now private: every write leaves it `0600`, whatever the umask. `talos.sh run`, `map` and `map --forget` refuse one that is group- or world-writable, not a regular file, not yours, malformed, or that repeats a JSON key. `map` and `map --forget` also refuse a symbolic link. A refusal leaves the file as it is. An older install under umask `002` can have left it `0664`. A run then prints `reason=run-policy-unreadable` and `stop reason=config-unreadable`; `map` prints `talos-map: registry refused: <why and what to do>` on stderr and `stop reason=map-failed`. The registry selects which `projects.<slug>` settings apply, so do not just change its mode:
+
+1. Look at the file and its entries first, before you install. An older version still replaces the file without checking it, which hides the problem, so do not run its `talos.sh map`, `ui` or `done` in the meantime.
+
+   ```bash
+   reg="${TALOS_HOME:-$HOME/.talos}/maps/index.json"
+   ls -ld "$(dirname "$reg")" "$reg"
+   python3 -I -m json.tool "$reg"
+   ```
+
+2. Check that you own the file and its directory. Confirm that each `root` is your checkout, its `origin` matches the slug, and any `config` path is one you chose.
+3. Only if every entry is right, run `chmod go-w "$(dirname "$reg")" "$reg"`. If anything is unexpected or unreadable, leave the mode alone and move the file aside for review. After installing (step 4), run `talos.sh map` once in each checkout you trust; for a renamed repository, do step 3 first.
+
+Your user-level `talos.pipeline.json` needs the same review: it can run commands through `hooks.*` and `notifications.cmd`. Do not bypass either check.
+
+**3. Clear old slugs after a repository rename.** Two entries with the same `root` now stop a run with `reason=project-binding-unverified`. So does a user file with `projects` settings when no entry matches the checkout. `talos.sh map` no longer adds a second slug for a checkout that already has one: it stops and names the old slug. So forget the old entry before you map the new slug:
+
+1. Stop every run that uses this `TALOS_HOME`.
+2. In the registry, verify that the old entry's `root` is this checkout. If it names another checkout, leave it alone.
+3. Update `origin` (and `vcs.repo` if you set it), and rename any `projects.<old-slug>` key in your user file to the new slug.
+4. After installing (step 4 below), remove only the old entry, then register the new slug from the checkout:
+
+   ```bash
+   bash ~/.talos/scripts/talos.sh map --forget <old-owner>/<old-name>
+   bash ~/.talos/scripts/talos.sh map
+   ```
+
+`--forget` does not delete the map page, events or repository, and it does not move settings. Do not use it to merge entries for different checkouts.
+
+**4. Install.** From the Talos checkout at the revision you chose, run `bash install.sh --global` with your usual flags. It never writes `talos.pipeline.json` or `.env`, but it overwrites shipped files under `~/.talos` and role profiles that carry the Talos marker. [Check the plugin source](#developing-talos), restart sessions and the dashboard, and try one issue before starting more lanes. Update every machine that works on the same repository.
+
+**5. Know what changed for runs.**
+
+- Each run keeps the settings it started with. Stop it and start again to apply an edit ([Layers](#layers)).
+- Developer stages time out after six hours and other stages after two by default (`agents.stage_timeout_s`).
+- A limit of N now allows N rounds, one more than before. Review your `limits.*` values; there is no need to raise them for this upgrade.
+- Reviews stay serial by default. `TALOS_STAGE_RESULTS=1` alone opts into [driver-owned results](#driver-owned-review-results), still one review at a time. Overlapping reviews are experimental and also need `TALOS_PARALLEL_REVIEWS=1`; runs that are not eligible stay serial. Leave both unset while you migrate ([Parallel review inference](#parallel-review-inference)).
+
+**If a run reports `checkout-in-use`.** Nothing was moved. Read the `reason=` and `free=` parts of the stderr line:
+
+- `claimed pid=<p>`: a live run has the checkout. Let it finish, or use `talos.sh run --stop` to ask every run of the clone to stop after its stage. `talos.sh run --stop --now`, from that checkout, ends only that checkout's run.
+- `claimed pgid=<g>`: a process group is still alive, and it may not belong to Talos. Run the `pgrep -l -g <g>` command it prints and check what each process is and where it is working. Wait for it, or end it only once you are sure it is a leftover stage from this checkout. Never use `pkill`.
+- A record that cannot be read: remove only the file named after `free=rm`, and only after confirming that no run or agent is using the checkout.
+- `unclaimed`: fix access to `<git common dir>/talos/runs`; there is no holder to stop.
+
+Do not delete the worktree, lane records or leases to get past the check. `run --wait-retry` waits instead.
+
+**Rolling back.** First follow the holds in [Trying the refactor before release](#trying-the-refactor-before-release): v0.28.0 can accept approvals this version invalidated, and it does not enforce owner design approval. Stop all runs and the dashboard, resolve pending landings, and keep the event history and `refs/talos/wip/` and `refs/talos/kept/`. Reinstall v0.28.0 from its own checkout with your original flags, restore the previous plugin source if it changed, and restart sessions and the dashboard. Restore individual configuration files from the backup only if you need their old contents. The backup keeps old file modes, so do not put an unreviewed `0664` registry back. A rollback does not undo merges, comments or labels.
+
 ### Upgrading from v0.27.0
 
 v0.28.0 puts the dashboard on your phone behind a login (#1583, #1584), adds an optional designer stage (#1658, #1659, #1661), gives agents a GitHub App identity (#1613), and makes the merge queue faster and clearer (#1466, #1467, #1468). Re-run `bash install.sh --global` on every machine that runs Talos, restart the Claude Code sessions, and restart `talos.sh ui` if it is running.
@@ -2060,6 +2126,8 @@ The current stage is the issue's latest `stage_start` that has no later event of
 | `state_read` | ISO time of the state read the page shows as `queue as of`, or `null` when the page has no state read |
 
 The registry's read-modify-write takes an exclusive `flock` on `maps/index.json.lock` and writes through a temp file and a rename, so two renders (or a render and a later `map --forget`) never lose each other's entry. A lock not taken within 10 seconds skips the registry update (`index.json`) with one `talos-map: registry busy` line on stderr; the page is still written and the exit status does not change.
+
+The file is written `0600`. A write first checks the one it replaces and refuses it, unchanged, when it is a symbolic link, not a regular file you own, group- or world-writable, malformed, or repeats a key; it also refuses a second slug for a checkout that already has one. `talos.sh map` and `map --forget` then print one `talos-map: registry refused: …` line on stderr with the fix, and `stop reason=map-failed`, exit 1. No other renderer error text is shown.
 
 **`talos.sh map --forget <slug>`** removes `<slug>`'s entry from `maps/index.json` under the `index.json.lock` lock, then prints `forgot=<slug>`. It deletes no map page, no events and nothing in a repository, and needs only `TALOS_HOME` (no git repository, no config, no provider call), so it runs from any directory. A slug that is no registry key is `stop reason=usage`, exit 2, and changes nothing; a lock not taken within 10 seconds is `map-failed`, exit 1.
 
@@ -3638,7 +3706,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `identity-refused fix=issues.assignee` | The `current-user` lookup was refused (a bot token) under `issues.assignee: self` with no `identity.name`, so there is no login to claim under (#1592); nothing was read or dispatched. Set `issues.assignee` to the login whose issues the bot works on, or `identity.name`, then run again. See [Talos as a bot](#talos-as-a-bot). |
 | `config-invalid detail=<reason>:<stage>` | The declared stage flow (`pipeline.stages` / `pipeline.stage_when`) is invalid: `<reason>` is `unknown-stage`, `not-a-stage`, `cycle` or `bad-condition`, and `<stage>` names the stage at fault. Nothing was dispatched. `python3 scripts/pipeline-next.py flow` prints the same reason line and `talos.sh env` prints the flow it resolves; fix the declaration and run again. `detail=bad-condition:designer` can also mean that `design.approval` is not `none`, `pm` or `owner`, or is `owner` with the `file` provider ([Owner approval](#owner-approval)). |
 | `config-unreadable` | The pipeline config file could not be read or parsed. Fix the file (`talos.sh env` prints what it reads) and run again. |
-| `map-failed` | Updating the project map failed. It is a `warn` line: the first failure turns the map off for the rest of the run and the run goes on. Run the map verb by hand to see why. |
+| `map-failed` | Updating the project map failed. It is a `warn` line: the first failure turns the map off for the rest of the run and the run goes on. Run `talos.sh map` by hand: it stops with this reason and, when the registry is the cause, says why on stderr. |
 | `verdict=wait reason=queued` | `merge.queue: talos`: every gate passed and the PR is in the merge queue (its `talos:queue` marker). `talos.sh run` then runs one `talos.sh queue run` (it drains the queue when this lane holds the runner lock) and prints `stop queue verdict=...`; after a last `verdict=merged` with no `stop ` line in the drain, a run without `--issue` continues; a drain that ended on a `stop reason=` line, or any other answer, ends it. `talos.sh queue list` shows the order, `talos.sh queue status` each PR's position and state. See [Merge queue](#merge-queue). |
 | `verdict=block reason=queue-left-twice` | `merge.queue: talos`: the PR left the merge queue twice at the same head and base (a merge conflict or a failed apply, its marker's `left=2`), so `gate merge` did not queue it a third time; the PR is `pipeline:blocked` and its comment names the head, the base and the last leave reason. Push a fix or sync the PR with the base (a new head starts the count again), then remove `pipeline:blocked`. See [Merge queue](#merge-queue). |
 | `queue verdict=ejected` | `merge.queue: talos`: the merge-queue pass found a red candidate, a cut that failed `merge.queue_precheck`, or a PR whose candidate of its own kept timing out, and ejected every PR in it (`ejected=<pr> issue=<n>` lines); nothing merged. Each ejected PR's `talos:queue` comment names the check that failed and links to it, names the precheck and quotes its output, or says the checks never finished. A pass whose first member was held by a label at its merge ends the same way, with nothing merged and nothing ejected (a `left=<pr> reason=blocked|needs-owner` or `skipped=<pr> reason=labels-unreadable` line): remove the label or fix the read. After an eject, run again: the merge gate answers `redispatch reason=queue-ejected` and the developer fix round runs; its push puts the PR back in the queue. |
