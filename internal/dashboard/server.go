@@ -34,6 +34,7 @@ type dashboard struct {
 	bootstrap       string
 	session         string
 	logPath         string
+	fleet           fleetFeed
 }
 
 func token() string {
@@ -146,7 +147,7 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/":
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
-	case "/api/events":
+	case "/api/events", "/api/fleet":
 		d.stream(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -175,10 +176,23 @@ func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	updates, err := events.Watch(ctx, d.logPath, after)
-	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
+	var updates <-chan events.Update
+	var fleet <-chan []byte
+	if r.URL.Path == "/api/fleet" {
+		snapshots, unsubscribe := d.fleet.subscribe()
+		if snapshots == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		defer unsubscribe()
+		fleet = snapshots
+	} else {
+		watch, err := events.Watch(ctx, d.logPath, after)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		updates = watch
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	rc := http.NewResponseController(w)
@@ -187,6 +201,7 @@ func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	var err error
 	for {
 		select {
 		case <-ctx.Done():
@@ -196,6 +211,11 @@ func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_, err = io.WriteString(w, ": keepalive\n\n")
+		case snapshot := <-fleet:
+			if rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
+				return
+			}
+			_, err = w.Write(snapshot)
 		case update, ok := <-updates:
 			if !ok || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
 				return
