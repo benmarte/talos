@@ -605,30 +605,69 @@ func postNotice(ctx context.Context, address, auth string, body any) ([]byte, er
 	return result, nil
 }
 
-func (e *Engine) noticeSecret(key, name string) string {
-	lookup := func(name string) string {
+// Checkout values can supply only the requested notification key. Never
+// source or export a repository's .env or pass it on to a command.
+func (e *Engine) noticeSecrets(ctx context.Context) func(string, string) string {
+	var repo string
+	resolved := false
+	local := func(name string) string {
+		if v := envValue(e.Env, name); v != "" {
+			return v
+		}
+		if !resolved {
+			resolved = true
+			if raw, err := NewRepository(e.Dir, e.Env).git(ctx, "rev-parse", "--show-toplevel"); err == nil {
+				repo = strings.TrimSuffix(string(raw), "\n")
+			}
+		}
+		if !filepath.IsAbs(repo) {
+			return ""
+		}
+		file, err := os.OpenFile(filepath.Join(repo, ".env"), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return ""
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 || info.Mode().Perm()&0022 != 0 {
+			return ""
+		}
+		st := info.Sys().(*syscall.Stat_t)
+		if st.Uid != uint32(os.Getuid()) || st.Nlink != 1 {
+			return ""
+		}
+		return dotenvValue(file, info.Size(), name)
+	}
+	return func(key, name string) string {
 		if !noticeSecretName.MatchString(name) || noticeDenied.MatchString(name) {
 			return ""
 		}
-		if v := envValue(e.Env, name); v != "" && !strings.ContainsFunc(v, unicode.IsControl) {
-			return v
+		value := local(name)
+		ref, _ := e.Config.Text(key)
+		viaRef := value == "" && ref != ""
+		if viaRef {
+			alias, ok := strings.CutPrefix(ref, "env:")
+			if !ok || !noticeSecretName.MatchString(alias) || noticeDenied.MatchString(alias) || alias == "MODEL_FROM_TOKEN" || alias == "CLAUDE_API_CREDITS_KEY" {
+				return ""
+			}
+			name = alias
+			value = local(name)
 		}
-		if v := userSecret(e.Config.Sources().SecretsPath, name); v != "" {
-			return v
+		if value == "" {
+			value = userSecret(e.Config.Sources().SecretsPath, name)
 		}
-		if home := envValue(e.Env, "HOME"); home != "" {
-			return userSecret(filepath.Join(home, ".hermes", ".env"), name)
+		if value == "" {
+			legacy := envValue(e.Env, "TALOS_HERMES_ENV")
+			if home := envValue(e.Env, "HOME"); legacy == "" && home != "" && !slices.Contains(e.Env, "TALOS_HERMES_ENV=") {
+				legacy = filepath.Join(home, ".hermes", ".env")
+			}
+			value = userSecret(legacy, name)
 		}
-		return ""
-	}
-	if value := lookup(name); value != "" {
+		if strings.ContainsFunc(value, unicode.IsControl) || viaRef && strings.HasSuffix(key, ".webhook") && !strings.HasPrefix(value, "https://") {
+			return ""
+		}
 		return value
 	}
-	ref, _ := e.Config.Text(key)
-	if variable, ok := strings.CutPrefix(ref, "env:"); ok {
-		return lookup(variable)
-	}
-	return ""
 }
 
 // Store only platform-issued IDs. Refuse linked, foreign or shared-writable
@@ -806,12 +845,13 @@ func (e *Engine) notice(ctx context.Context, v bookkeeping.Notice) error {
 		n.Message = n.render(e.noticeTemplate(v.Name, platform))
 	}
 	var failure error
+	secret := e.noticeSecrets(ctx)
 	for _, platform := range []string{"slack", "discord", "teams"} {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		upper := strings.ToUpper(platform)
-		if hook := e.noticeSecret("notifications."+platform+".webhook", upper+"_WEBHOOK_URL"); hook != "" {
+		if hook := secret("notifications."+platform+".webhook", upper+"_WEBHOOK_URL"); hook != "" {
 			prepare(platform)
 			if _, err := postNotice(ctx, hook, "", n.payload(platform, "", "")); err != nil {
 				failure = errDelivery
@@ -820,7 +860,7 @@ func (e *Engine) notice(ctx context.Context, v bookkeeping.Notice) error {
 		}
 		channel, _ := e.Config.Text("notifications." + platform + "_channel")
 		if platform != "teams" && channel != "" {
-			if token := e.noticeSecret("notifications."+platform+".bot_token", upper+"_BOT_TOKEN"); token != "" {
+			if token := secret("notifications."+platform+".bot_token", upper+"_BOT_TOKEN"); token != "" {
 				prepare(platform)
 				if err := e.sendBot(ctx, &n, platform, token, channel); err != nil {
 					failure = errDelivery
@@ -829,11 +869,11 @@ func (e *Engine) notice(ctx context.Context, v bookkeeping.Notice) error {
 		}
 	}
 	if channel, _ := e.Config.Text("notifications.buzz_channel"); channel != "" {
-		relay := e.noticeSecret("", "BUZZ_RELAY_URL")
+		relay := secret("", "BUZZ_RELAY_URL")
 		if relay == "" {
 			relay, _ = e.Config.Text("notifications.buzz_relay")
 		}
-		if key := e.noticeSecret("notifications.buzz.bot_key", "BUZZ_BOT_PRIVATE_KEY"); relay != "" && key != "" {
+		if key := secret("notifications.buzz.bot_key", "BUZZ_BOT_PRIVATE_KEY"); relay != "" && key != "" {
 			prepare("buzz")
 			if err := e.buzz(ctx, &n, key, relay, channel); err != nil {
 				failure = errDelivery

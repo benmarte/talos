@@ -49,6 +49,7 @@ func newGateHost(t *testing.T, policy string) *gateHost {
 		"view-pr": `{"baseRefName":"main","labels":[]}`, "view-issue": `{"labels":[]}`,
 		"pr-head": gatePin, "pr-is-draft": "ready", "pr-ci-runs": "3", "current-user": "bot",
 		"list-prs": `[]`, "read-comments": `{"comments":[]}`, "upsert-pr-comment": "upserted pr=9 comment=created",
+		"enqueue-pr": "Queued PR #9",
 	}, fail: map[string]error{"pr-is-draft": &review.ExitError{Code: 1}}}
 	gate, err := review.NewGate(review.Options{Client: h, Config: cfg.Get})
 	if err != nil {

@@ -134,6 +134,9 @@ button { cursor: pointer; }
   border: 1px solid var(--control); background: var(--panel-2); font-weight: 500;
 }
 .btn:hover { border-color: var(--cyan); background: var(--raised); }
+.settings-link { display: inline-flex; align-items: center; justify-content: center; color: inherit; text-decoration: none; }
+[data-remote] .settings-link { display: none; }
+.settings-link svg { width: 18px; height: 18px; margin-right: 8px; }
 
 /* ── notices ────────────────────────────────────────────────────────────── */
 main { padding-top: 24px; padding-bottom: 56px; }
@@ -168,6 +171,11 @@ main:focus { outline: none; }
 .panel-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .panel-head h2 { font: 600 20px/1.3 var(--display); }
 .panel-head p { color: var(--mute); font-size: 14px; }
+#drivers { padding: 18px 22px; margin-block: 20px; }
+#drivers ul { list-style: none; padding: 0; margin: 0; }
+#drivers li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+#drivers li span { flex: 1 1 270px; overflow-wrap: anywhere; }
+#drivers [data-now] { color: var(--fail); }
 
 .fleet { margin-top: 18px; padding: 16px clamp(14px, 2vw, 24px); }
 .fleet-list {
@@ -378,6 +386,9 @@ button.node:hover { background: var(--panel-2); }
   :root { --head-h: 124px; }
   .top .wrap { flex-wrap: wrap; }
   .top-right { display: contents; }
+  .settings-link { padding: 8px; min-width: 44px; }
+  .settings-link svg { margin: 0; }
+  .settings-link span { display: none; }
   .conn { margin-left: auto; }
   .repo-pick { order: 3; flex: 1 1 100%; }
   .repo-pick select { width: 100%; }
@@ -421,6 +432,13 @@ button.node:hover { background: var(--panel-2); }
   .act { position: static; max-height: none; }
   .act-scroll { overflow: visible; }
 }
+  #projects { padding: 14px 18px; }
+  #projects summary { cursor: pointer; font-weight: 600; }
+  #projects .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+  #projects select, #projects input { min-width: 0; max-width: 100%; flex: 1 1 19rem; }
+  #projects a { text-decoration: none; }
+  #project-message { margin: 0; overflow-wrap: anywhere; }
+  #project-message:not(:empty) { margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -444,6 +462,11 @@ button.node:hover { background: var(--panel-2); }
     </div>
     <div class="top-right">
       <span class="last-event" id="last-event"></span>
+      <a class="btn settings-link" href="/settings" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/>
+        </svg><span>Settings</span>
+      </a>
       <label class="field repo-pick"><span>Repository</span>
         <select id="f-repo" data-fk="f-repo" autocomplete="off"></select>
       </label>
@@ -461,6 +484,10 @@ button.node:hover { background: var(--panel-2); }
   </div>
   <div class="notice" id="trimmed" hidden><p id="trimmed-text"></p></div>
 
+  <div class="notice" id="stream-scope" hidden>
+    <p id="stream-name"></p>
+    <button type="button" class="btn" id="stream-reset">Return to default log</button>
+  </div>
   <section class="tiles" aria-label="Pipeline summary">
     <div class="tile t-run" id="tile-run"><h2>Running now</h2><p class="big">–</p><p class="sub"></p></div>
     <div class="tile t-block" id="tile-block"><h2>Blocked</h2><p class="big">–</p><p class="sub"></p></div>
@@ -476,6 +503,28 @@ button.node:hover { background: var(--panel-2); }
     </div>
     <ul class="fleet-list" id="fleet-list" aria-label="Fleet lanes" tabindex="0"></ul>
   </section>
+
+  <section class="panel" id="drivers" aria-labelledby="drivers-label" hidden>
+    <div class="panel-head"><h2 id="drivers-label">Active runs</h2><p role="status"></p></div>
+    <ul></ul>
+  </section>
+
+  <details class="panel" id="projects" hidden>
+    <summary>Projects <span id="project-count"></span></summary>
+    <div class="choices" id="project-open">
+      <select id="project" aria-label="Registered project"></select>
+      <button type="button" class="btn" id="project-live">View live</button>
+      <a class="btn" id="project-map" target="_blank" rel="noopener noreferrer">Open map</a>
+      <a class="btn" id="project-settings">Project settings</a>
+      <button class="btn" type="button" id="project-forget" hidden>Forget</button>
+    </div>
+    <div class="choices" id="project-edit" hidden>
+      <input type="text" id="project-path" aria-label="Absolute checkout path" placeholder="Absolute path to a Git checkout" autocomplete="off" spellcheck="false">
+      <button class="btn" id="project-choose" type="button">Choose folder</button>
+      <button class="btn" id="project-add" type="button">Add project</button>
+    </div>
+    <p class="note" id="project-message" role="status"></p>
+  </details>
 
   <section class="panel flow" aria-labelledby="flow-title" data-anchor="flow">
     <div class="panel-head">
@@ -544,6 +593,8 @@ button.node:hover { background: var(--panel-2); }
   <footer class="foot">
     <p>Tokens are fresh input, output and cache writes, as each run reported them. Cache reads are not part of this stream. A run that reported nothing is counted as not recorded, never as zero.</p>
     <p id="foot-bad" hidden></p>
+    <button class="btn" id="shutdown" type="button" hidden>Turn off dashboard</button>
+    <span id="shutdown-status" role="status"></span>
   </footer>
 </main>
 <div class="sr" id="say" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -2220,6 +2271,22 @@ function connectFleet() {
 /* ── the stream ─────────────────────────────────────────────────────────── */
 var source = null;
 var retryTimer = 0;
+var streamPath = '/api/events';
+function switchLog(slug) {
+  if (document.documentElement.hasAttribute('data-remote')) return;
+  streamPath = '/api/events' + (slug ? '/' + slug.split('/').map(encodeURIComponent).join('/') : '');
+  $('stream-scope').hidden = !slug;
+  $('stream-name').textContent = slug ? 'Showing activity for ' + slug + '. Fleet and active runs still show all projects.' : '';
+  clearDerived();
+  clearFilters();
+  S.run = S.runLabel = S.kind = $('f-kind').value = '';
+  S.tries = 0;
+  filtersChanged();
+  connect();
+  $('main').focus();
+}
+$('stream-reset').onclick = function () { switchLog(''); };
+window.addEventListener('talos-project', function (event) { switchLog(event.detail); });
 
 function retryDelay(tries) { return Math.min(30000, 1000 * Math.pow(2, Math.min(tries, 5))); }
 
@@ -2231,7 +2298,7 @@ function connect() {
   S.conn = S.everOpen || S.tries ? 'reconnecting' : 'connecting';
   // A new EventSource sends no Last-Event-ID, so the server replays from the start.
   S.freshStream = S.everOpen;
-  var es = new EventSource('/api/events');
+  var es = new EventSource(streamPath);
   source = es;
   es.addEventListener('open', function () {
     if (es !== source) { return; }
@@ -2333,7 +2400,188 @@ $('f-kind').value = '';
 paint();
 connect();
 connectFleet();
-setInterval(tick, 1000);
+var tickTimer = setInterval(tick, 1000);
+window.addEventListener('talos-shutdown', function () {
+  if (source) source.close();
+  if (fleet.source) fleet.source.close();
+  clearTimeout(fleet.timer);
+  clearTimeout(retryTimer);
+  source = fleet.source = null;
+  clearInterval(tickTimer);
+});
+}());
+
+// This is the watcher-backed run list, independent of the stage snapshots.
+// A stop always refers to the exact issue and stage the operator approved.
+(async function () {
+  const remote = document.documentElement.hasAttribute('data-remote');
+  const panel = document.getElementById('drivers'), list = panel.querySelector('ul');
+  const notice = panel.querySelector('p');
+  let session, busy = false, last, stopped = false;
+  async function read(url) {
+    const response = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw new Error('unavailable');
+    return response.json();
+  }
+  function card(run) {
+    const row = document.createElement('li'), label = document.createElement('span');
+    label.textContent = run.repo + (run.issue > 0 ? ' #' + run.issue : '') + ' · ' + run.stage + ' · ' + run.status;
+    row.append(label);
+    if (!session.writable) return row;
+    for (const now of [false, true]) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'btn';
+      button.textContent = now ? 'Stop now' : 'Stop lane';
+      if (now) button.dataset.now = '';
+      else button.disabled = run.status === 'Stop requested';
+      button.onclick = async function () {
+        const question = now ? 'Interrupt immediately? Unfinished edits may need recovery.' : 'Stop after the current stage?';
+        if (busy || !window.confirm(question + '\n' + label.textContent)) return;
+        busy = true;
+        notice.textContent = 'Requesting stop…';
+        try {
+          const response = await fetch('/stop-lane', {method:'POST', signal:AbortSignal.timeout(10000),
+            headers:{'Content-Type':'application/json', 'X-CSRF-Token':session.csrf},
+            body:JSON.stringify({id:run.id, seen:run.seen, mode:now ? 'now' : 'graceful'})});
+          notice.textContent = response.ok ? 'Stop requested' : response.status === 409 ? 'Run changed or finished' : 'Stop rejected';
+          if (response.ok) button.disabled = true;
+        } catch (_) { notice.textContent = 'Stop not confirmed. Check run status.'; }
+        finally { busy = false; last = null; }
+      };
+      row.append(button);
+    }
+    return row;
+  }
+  const el = id => document.getElementById(id);
+  const projects = el('projects'), picker = el('project'), path = el('project-path');
+  const message = el('project-message');
+  let registered = [], changing = false;
+  function selection() {
+    const row = registered[picker.selectedIndex];
+    if (!row) return;
+    const slug = row.slug.split('/').map(encodeURIComponent).join('/');
+    el('project-map').hidden = !row.map;
+    el('project-map').href = '/maps/' + slug;
+    el('project-settings').hidden = remote || row.missing;
+    el('project-live').hidden = remote || row.missing;
+    el('project-settings').href = '/settings#/project/' + slug;
+    el('project-forget').hidden = !session.writable;
+    message.textContent = row.missing ? 'Checkout folder missing.' : '';
+  }
+  picker.onchange = selection;
+  el('project-live').onclick = () => {
+    if (picker.value) window.dispatchEvent(new CustomEvent('talos-project', {detail:picker.value}));
+  };
+  async function loadProjects(preferred) {
+    try {
+      registered = remote ? (await read('/api/maps')).filter(row => row.map && !row.missing) : await read('/api/projects');
+      projects.hidden = !registered.length && !session.writable;
+      el('project-count').textContent = '(' + registered.length + ')';
+      el('project-edit').hidden = !session.writable;
+      el('project-open').hidden = !registered.length;
+      picker.replaceChildren(...registered.map(row => new Option(row.slug, row.slug)));
+      if (registered.some(row => row.slug === preferred)) picker.value = preferred;
+      message.textContent = registered.length ? '' : 'Add a checkout to open its map and settings here.';
+      selection();
+    } catch (_) {
+      projects.hidden = false;
+      el('project-open').hidden = el('project-edit').hidden = true;
+      message.textContent = 'The project list could not be read. Check the local map registry.';
+    }
+  }
+  if (remote) {
+    session = {writable:false};
+    await loadProjects('');
+    return;
+  }
+  async function changeProject(action, data) {
+    if (changing || !session.writable) return;
+    changing = true;
+    const buttons = projects.querySelectorAll('button');
+    buttons.forEach(button => button.disabled = true);
+    try {
+      const response = await fetch('/api/projects/' + action, {
+        method:'POST', body:JSON.stringify(data), headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf}
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (action === 'choose') {
+        if (result.path) path.value = result.path;
+        path.focus();
+        return;
+      }
+      if (action === 'add') path.value = '';
+      await loadProjects(result.slug);
+    } catch (_) {
+      message.textContent = action === 'choose' ? 'Folder picker unavailable. Enter the checkout path instead.'
+        : action === 'add' ? 'Could not add this checkout. Check the folder, configuration and existing project name.'
+        : 'Could not forget the project. Check for an active run or changes to the project list.';
+    } finally {
+      buttons.forEach(button => button.disabled = false);
+      changing = false;
+    }
+  }
+  el('project-choose').onclick = () => changeProject('choose', {});
+  el('project-add').onclick = () => {
+    if (!path.value) { path.focus(); return; }
+    changeProject('add', {path:path.value});
+  };
+  el('project-forget').onclick = () => {
+    if (picker.value && window.confirm('Forget ' + picker.value + '? This removes the map entry, not the checkout.')) {
+      changeProject('forget', {slug:picker.value});
+    }
+  };
+  const power = document.getElementById('shutdown');
+  power.onclick = async function () {
+    if (!session || !window.confirm('Turn off the dashboard? Running lanes will continue.')) return;
+    power.disabled = true;
+    const status = document.getElementById('shutdown-status');
+    try {
+      const response = await fetch('/shutdown', {method:'POST', signal:AbortSignal.timeout(10000),
+        headers:{'X-CSRF-Token':session.csrf}});
+      if (!response.ok) throw new Error();
+      document.title = 'Talos · Dashboard stopped';
+      const closing = document.createElement('h1');
+      closing.textContent = 'Dashboard stopped';
+      const resume = document.createElement('p');
+      resume.textContent = 'Start it again with talos ui. Running lanes were not stopped.';
+      stopped = true;
+      window.dispatchEvent(new Event('talos-shutdown'));
+      document.querySelector('header').hidden = true;
+      document.getElementById('main').hidden = true;
+      const message = document.createElement('section');
+      message.className = 'wrap panel';
+      message.append(closing, resume);
+      document.body.append(message);
+    } catch (_) {
+      power.disabled = false;
+      status.textContent = 'Shutdown not confirmed. Check with talos ui --stop.';
+    }
+  };
+  async function refresh() {
+    try {
+      if (stopped || busy || document.hidden) return;
+      if (!session) {
+        session = await read('/api/session');
+        power.hidden = !session.managed;
+        loadProjects(session.project);
+      }
+      const rows = await read('/api/runs'), current = JSON.stringify(rows);
+      if (busy || current === last || list.matches(':active')) return;
+      const focus = document.activeElement, index = Array.from(list.querySelectorAll('button')).indexOf(focus);
+      const prior = index < 0 ? null : focus.parentNode.firstChild.textContent;
+      list.replaceChildren(...rows.map(card));
+      panel.hidden = !rows.length;
+      const next = list.querySelectorAll('button')[index];
+      if (next && prior === next.parentNode.firstChild.textContent) next.focus({preventScroll:true});
+      last = current;
+      if (!rows.length) notice.textContent = '';
+    } catch (_) {
+      notice.textContent = 'Run status unavailable';
+      list.replaceChildren(); last = null;
+    } finally { if (!stopped) setTimeout(refresh, 3500); }
+  }
+  refresh();
 }());
 </script>
 </body>

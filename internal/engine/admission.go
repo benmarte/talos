@@ -316,7 +316,11 @@ func userSecret(path, key string) string {
 	if err != nil || !os.SameFile(info, named) {
 		return ""
 	}
-	scan := bufio.NewScanner(io.LimitReader(f, info.Size()))
+	return dotenvValue(f, info.Size(), key)
+}
+
+func dotenvValue(f *os.File, size int64, key string) string {
+	scan := bufio.NewScanner(io.LimitReader(f, size))
 	for scan.Scan() {
 		name, value, ok := strings.Cut(strings.TrimPrefix(scan.Text(), "export "), "=")
 		if !ok || name != key {

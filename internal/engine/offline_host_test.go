@@ -23,21 +23,23 @@ type offlineObject = map[string]any
 // Reads may be concurrent. Missing resources, out-of-order writes and duplicate
 // effects fail the test even when the caller treats the endpoint as optional.
 type offlineGitHub struct {
-	mu           sync.Mutex
-	failure      error
-	home, origin string
-	env          []string
-	base, head   string
-	merge, diff  string
-	issueNotes   []offlineObject
-	prNotes      []offlineObject
-	claimed      bool
-	approved     bool
-	checked      bool
-	headRead     bool
-	issueRead    bool
-	deleted      bool
-	closed       bool
+	mu                sync.Mutex
+	failure           error
+	home, origin      string
+	env               []string
+	base, head        string
+	merge, diff       string
+	issueNotes        []offlineObject
+	prNotes           []offlineObject
+	claimed           bool
+	approved          bool
+	parallel, secured bool
+	changeSpec        bool
+	checked           bool
+	headRead          bool
+	issueRead         bool
+	deleted           bool
+	closed            bool
 }
 
 func (h *offlineGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -100,8 +102,12 @@ func (h *offlineGitHub) issue() offlineObject {
 	if h.closed {
 		state = "closed"
 	}
+	spec := "Add the greeting.\n\n**Acceptance criteria:**\n- [ ] AC1 greeting.txt contains the single line hello (prose: wording of the greeting)\n"
+	if h.changeSpec && h.agentFile("stages") == "validator\ndeveloper\nreviewer\nsecurity" {
+		spec = strings.Replace(spec, "hello", "welcome", 1)
+	}
 	return offlineObject{"number": 7, "state": state, "title": "Add a greeting", "user": offlineObject{"login": "author"},
-		"body":   "Add the greeting.\n\n**Acceptance criteria:**\n- [ ] AC1 greeting.txt contains the single line hello (prose: wording of the greeting)\n",
+		"body":   spec,
 		"labels": []offlineObject{{"name": label}}, "assignees": assignees,
 		"html_url": "https://github.com/example/project/issues/7"}
 }
@@ -111,6 +117,9 @@ func (h *offlineGitHub) pull() offlineObject {
 	labels := []offlineObject{}
 	if h.approved {
 		labels = append(labels, offlineObject{"name": "review:approved"})
+	}
+	if h.secured {
+		labels = append(labels, offlineObject{"name": "security:approved"})
 	}
 	pr := offlineObject{"number": 19, "title": "Add greeting", "body": "Closes #7", "user": offlineObject{"login": "operator"},
 		"state": "open", "mergeable": true, "draft": false, "labels": labels, "changed_files": 1,
@@ -198,13 +207,22 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 			h.issueNotes = append(h.issueNotes, note)
 		case path == "issues/19/comments" && h.head != "" && len(h.prNotes) == 0 && strings.Contains(body.Body, "<!-- talos:spec -->"):
 			h.prNotes = append(h.prNotes, note)
+		case path == "issues/19/comments" && h.parallel && h.approved && len(h.prNotes) == 2 && strings.Contains(body.Body, "<!-- talos:approval sha="+h.head+" role=security -->") && strings.Contains(body.Body, "Coverage "+h.head+" |"):
+			h.prNotes = append(h.prNotes, note)
 		case path == "issues/19/comments" && len(h.prNotes) == 1 && strings.Contains(body.Body, "<!-- talos:approval sha="+h.head+" role=reviewer -->") && strings.Contains(body.Body, "Coverage "+h.head+" |"):
+			if h.parallel && h.agentFile("stages") != "validator\ndeveloper\nreviewer\nsecurity" {
+				return 0, nil
+			}
 			h.prNotes = append(h.prNotes, note)
 		default:
 			return 0, nil
 		}
 		return 201, note
 	case "POST issues/19/labels":
+		if h.parallel && h.approved && !h.secured && len(h.prNotes) == 3 && slices.Equal(body.Labels, []string{"security:approved"}) {
+			h.secured = true
+			return 200, h.pull()["labels"]
+		}
 		if !h.approved && len(h.prNotes) == 2 && slices.Equal(body.Labels, []string{"review:approved"}) {
 			h.approved = true
 			return 200, h.pull()["labels"]
@@ -219,8 +237,12 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 		return 200, offlineObject{"sha": h.head, "total_count": 0, "statuses": []offlineObject{}}
 	case "PUT pulls/19/merge":
 		// Require a fresh PR and issue snapshot after CI on the approved head.
-		if h.merge != "" || !h.issueRead || body.Method != "merge" || body.SHA != h.head || h.head == "" ||
-			h.agentFile("stages") != "validator\ndeveloper\nreviewer" || h.git(ctx, "rev-parse", "refs/heads/"+offlineBranch) != body.SHA {
+		wantStages := "validator\ndeveloper\nreviewer"
+		if h.parallel {
+			wantStages += "\nsecurity"
+		}
+		if h.merge != "" || !h.issueRead || body.Method != "merge" || body.SHA != h.head || h.head == "" || h.parallel && !h.secured ||
+			h.agentFile("stages") != wantStages || h.git(ctx, "rev-parse", "refs/heads/"+offlineBranch) != body.SHA {
 			return 0, nil
 		}
 		h.merge = h.git(ctx, "commit-tree", h.head+"^{tree}", "-p", h.base, "-p", h.head, "-m", "Merge pull request #19")

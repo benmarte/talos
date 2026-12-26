@@ -25,6 +25,7 @@ import (
 	"github.com/benmarte/talos/internal/filevcs"
 	"github.com/benmarte/talos/internal/ghvcs"
 	"github.com/benmarte/talos/internal/glvcs"
+	"github.com/benmarte/talos/internal/hostauth"
 	"github.com/benmarte/talos/internal/landing"
 	"github.com/benmarte/talos/internal/lanes"
 )
@@ -127,6 +128,7 @@ func selection(c *config.Config) plan {
 // Client holds a checkout and its configuration, not a logged-in session.
 // Credentials are resolved only for the adapter that will handle a call.
 type Client struct {
+	cfg                                  *config.Config
 	plan                                 plan
 	opts                                 options
 	env                                  []string
@@ -151,7 +153,7 @@ func Open(ctx context.Context, dir string, env []string, cfg *config.Config) (*C
 	if cfg == nil {
 		return nil, unreadable
 	}
-	c := &Client{plan: selection(cfg), connect: connect}
+	c := &Client{plan: selection(cfg), connect: connect, cfg: cfg}
 	if c.plan.Reason == "config-unreadable" {
 		return nil, unreadable
 	}
@@ -384,15 +386,7 @@ func hasControl(s string) bool {
 }
 
 func (c *Client) commandToken(ctx context.Context, command, reason string) (string, error) {
-	// Keep the command off argv and its diagnostics out of errors. A second
-	// output line can hold an expiry, never part of the credential.
-	cmd := exec.CommandContext(ctx, "/bin/bash", "--noprofile", "--norc", "-p", "-s")
-	cmd.Dir, cmd.Env = c.opts.Dir, c.env
-	cmd.Stdin, cmd.Stderr = strings.NewReader(command), io.Discard
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	first, _, _ := bytes.Cut(out, []byte{'\n'})
-	token := strings.TrimSpace(string(first))
+	token, err := hostauth.CommandToken(ctx, c.opts.Dir, c.env, c.cfg, command)
 	if err != nil || token == "" || hasControl(token) {
 		return "", failure{1, "reason=" + reason}
 	}

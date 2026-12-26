@@ -91,10 +91,26 @@ func (f *foreground) docs(ctx context.Context, req *prompt.Request, head string)
 }
 
 func (f *foreground) docsGate(ctx context.Context, req *prompt.Request, head string) bookkeeping.Step {
-	e := f.e
+	decision := f.e.docsDecision(ctx, req, head)
+	if decision.stop != "" {
+		return loopError(decision.stop)
+	}
+	if decision.summary != "" {
+		return f.stampDocs(ctx, req, head, decision.summary)
+	}
+	return bookkeeping.Step{}
+}
+
+type docsDecision struct {
+	reason, summary, stop string
+}
+
+// Both orchestrators use the same refusal history and stale-stamp evidence.
+// A summary is authorization to try a skip stamp at the supplied head only.
+func (e *Engine) docsDecision(ctx context.Context, req *prompt.Request, head string) docsDecision {
 	scripts, err := e.scriptsDir()
 	if err != nil {
-		return loopError("state-unavailable")
+		return docsDecision{stop: "state-unavailable"}
 	}
 	renderer, err := prompt.New(prompt.Options{
 		Files: talos.Assets(), Client: promptClient{e.Gate}, Config: e.Config.Get,
@@ -102,31 +118,37 @@ func (f *foreground) docsGate(ctx context.Context, req *prompt.Request, head str
 		ChangeMaxBytes: promptCap(e.Env, "TALOS_PROMPT_CHANGE_MAX_BYTES"),
 	})
 	if err != nil {
-		return loopError("state-unavailable")
+		return docsDecision{stop: "state-unavailable"}
 	}
 	if renderer.DocsRefusal(ctx, req.PR) != "" {
-		return bookkeeping.Step{} // full review, including the refusal in its prompt
+		return docsDecision{reason: "docs-refusal"}
 	}
 	files, err := e.Gate.Do(ctx, "pr-files", []string{strconv.Itoa(req.PR)}, nil)
 	if err != nil {
-		return bookkeeping.Step{}
+		return docsDecision{reason: "fetch-failed"}
 	}
 	patterns, ok := e.Config.Text("docs.paths")
 	if !ok {
-		return loopError("config-invalid")
+		return docsDecision{stop: "config-invalid"}
 	}
 	paths, known := docsPaths(string(files), patterns)
 	if !known {
-		return bookkeeping.Step{}
+		return docsDecision{reason: "fetch-failed"}
 	}
 	if len(paths) == 0 {
-		return f.stampDocs(ctx, req, head, "**No docs change needed.** Nothing in this PR affects the documentation.\n")
+		if head == "" {
+			return docsDecision{reason: "fetch-failed"}
+		}
+		return docsDecision{reason: "no-docs-paths", summary: "**No docs change needed.** Nothing in this PR affects the documentation.\n"}
 	}
 	// A delta only exists relative to a stale stamp on this PR. A missing
 	// label, comment, commit, or diff is never a reason to skip the stage.
-	full := func() bookkeeping.Step {
+	full := func() docsDecision {
 		req.DocsPaths = []byte(strings.Join(paths, "\n") + "\n")
-		return bookkeeping.Step{}
+		return docsDecision{reason: "docs-paths"}
+	}
+	if head == "" {
+		return full()
 	}
 	check, err := e.Gate.CheckApproval(ctx, req.PR, review.CheckOptions{StaleList: true})
 	if err != nil || check.Head != head {
@@ -140,14 +162,14 @@ func (f *foreground) docsGate(ctx context.Context, req *prompt.Request, head str
 	}
 	inputs, state, err := renderer.DocsDelta(ctx, check.Stale[i].SHA, head, paths)
 	if err != nil {
-		return loopError("state-unavailable")
+		return docsDecision{stop: "state-unavailable"}
 	}
 	switch state {
 	case "ok":
 		req.Shape, req.RestampInputs = prompt.Restamp, inputs
-		return bookkeeping.Step{}
+		return docsDecision{reason: "docs-delta"}
 	case "none":
-		return f.stampDocs(ctx, req, head, "**No docs change needed.** Nothing changed since the last docs check affects the documentation.\n")
+		return docsDecision{reason: "no-docs-delta", summary: "**No docs change needed.** Nothing changed since the last docs check affects the documentation.\n"}
 	default:
 		return full()
 	}

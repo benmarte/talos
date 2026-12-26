@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -499,8 +500,8 @@ type Authorization struct {
 func (a Authorization) Grant() Grant { return a.grant.clone() }
 
 func (g Grant) clone() Grant {
-	g.PRLabels = append([]string{}, g.PRLabels...)
-	g.IssueLabels = append([]string{}, g.IssueLabels...)
+	g.PRLabels = slices.Clone(g.PRLabels)
+	g.IssueLabels = slices.Clone(g.IssueLabels)
 	return g
 }
 
@@ -573,9 +574,10 @@ func SnapshotFrom(ctx context.Context) (Snapshot, bool) {
 // BaseLock is the one landing at a time per base branch. It is held from before
 // the record is read or written until the landing is settled.
 type BaseLock struct {
-	base  string
-	paths statePaths
-	lock  *fileLock
+	base       string
+	paths      statePaths
+	lock       *fileLock
+	queueScope string // pinned before the queue builds any candidate
 }
 
 // Release gives the lock back. A lock taken over by someone else is left alone.
@@ -586,6 +588,57 @@ func (l *BaseLock) Release() {
 }
 
 func (l *BaseLock) held() bool { return l != nil && l.lock.held() }
+
+// HeldFor checks both the branch (distinct branches can share a file-safe
+// name) and the exact claim, not just the PID in the lock directory.
+func (l *BaseLock) HeldFor(base string) bool { return l != nil && l.base == base && l.lock.held() }
+
+// TryQueueBase takes the queue's exact lock without waiting. Unlike TryBase,
+// it admits a pending record: the first action under this lock is RecoverHeld.
+func (s *Service) TryQueueBase(ctx context.Context, base, gitDir, path string) (*BaseLock, error) {
+	b, err := s.base(ctx)
+	if err != nil || b != base {
+		return nil, errors.New("landing: queue base does not match the checkout")
+	}
+	common, err := s.opt.Git.CommonDir(ctx)
+	if err != nil || !filepath.IsAbs(common) {
+		return nil, errors.New("landing: cannot resolve the queue checkout")
+	}
+	// The queue resolves symlinks in the common directory, including those
+	// in linked worktree paths. Keep the journal on that same directory.
+	dir, err := filepath.EvalSymlinks(common)
+	if err != nil || dir != gitDir || path != filepath.Join(dir, "talos-queue-"+fileSafe(base)+lockDirSuffix) {
+		return nil, errors.New("landing: queue lock does not match the checkout")
+	}
+	p, err := newStatePaths(dir, base)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := acquireLock(ctx, p.baseLock, 0)
+	if errors.Is(err, errLockTimeout) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	scope, err := s.scope(ctx, base)
+	if err != nil || !lock.held() || ctx.Err() != nil {
+		lock.release()
+		return nil, errors.New("landing: queue lock or repository identity unavailable")
+	}
+	return &BaseLock{base: base, paths: p, lock: lock, queueScope: scope}, nil
+}
+
+// A queue can hold the lock across a long CI wait. A redirected checkout
+// must not use the old clone's journal or its independently held lock.
+func (s *Service) queueCheckout(ctx context.Context, lock *BaseLock) bool {
+	common, err := s.opt.Git.CommonDir(ctx)
+	if err != nil || !filepath.IsAbs(common) {
+		return false
+	}
+	dir, err := filepath.EvalSymlinks(common)
+	return err == nil && dir == filepath.Dir(lock.paths.baseLock)
+}
 
 // LockState is the answer of AcquireBase.
 type LockState int
@@ -775,6 +828,8 @@ type Result struct {
 	Reason string
 	// Merged says that the provider confirmed the merge.
 	Merged bool
+	// Commit is the exact merge commit when confirmed by a tree proof.
+	Commit string
 	// Pending says that the landing record is still there.
 	Pending bool
 	// ExitCode is merge-pr's status, -1 when it had none. It is only set when
@@ -838,6 +893,9 @@ func (s *Service) Merge(ctx context.Context, lock *BaseLock, auth Authorization)
 	if base != lock.base || base != g.Base {
 		return refused("base-changed"), fmt.Errorf("%w: it is for base %q, not %q", ErrUnauthorized, g.Base, base)
 	}
+	if lock.queueScope != "" && (g.Tree == "" || s.queueMode() != queueTalos || s.cfg.str("merge.auto") != "true") {
+		return refused("unauthorized"), ErrUnauthorized
+	}
 	p := lock.paths
 	if !absent(p.record) {
 		return Result{Outcome: OutcomeBusy, Reason: "landing-pending", Pending: true}, nil
@@ -845,6 +903,9 @@ func (s *Service) Merge(ctx context.Context, lock *BaseLock, auth Authorization)
 	scope, err := s.scope(ctx, base)
 	if err != nil {
 		return refused("scope-unresolved"), err
+	}
+	if lock.queueScope != "" && (scope != lock.queueScope || !s.queueCheckout(ctx, lock)) {
+		return Result{Outcome: OutcomeBusy, Reason: "landing-scope-changed"}, nil
 	}
 	if res, ok, err := s.regate(ctx, g); !ok {
 		return res, err
@@ -935,7 +996,8 @@ func (s *Service) regate(ctx context.Context, g Grant) (Result, bool, error) {
 func (s *Service) queuedApprovals(ctx context.Context, g Grant) (string, time.Duration) {
 	waived := has(g.PRLabels, labelSkipQA) || has(g.IssueLabels, labelSkipQA)
 	if !waived {
-		missing, err := s.opt.Approvals.Missing(ctx, g.PR, g.Head, g.clone().PRLabels, g.clone().IssueLabels)
+		snapshot := g.clone()
+		missing, err := s.opt.Approvals.Missing(ctx, g.PR, g.Head, snapshot.PRLabels, snapshot.IssueLabels)
 		if err != nil {
 			return "approvals-unverified", 0
 		}
@@ -982,6 +1044,12 @@ func (s *Service) send(ctx context.Context, lock *BaseLock, rec *Record, g Grant
 		res.Warnings = []Warning{{Reason: "stale-snapshot", Issue: rec.Lead, PR: rec.PR, Detail: err.Error()}}
 		return drop(res)
 	}
+	if lock.queueScope != "" {
+		scope, err := s.scope(ctx, lock.base)
+		if err != nil || scope != lock.queueScope || !s.queueCheckout(ctx, lock) {
+			return drop(refused("landing-scope-changed"))
+		}
+	}
 	// The locks and the record must still be ours, and nobody asked to stop.
 	if !lock.held() || !recordUnchanged(p.record, rec) || !s.opt.ProviderLocks && !vcs.held() || ctx.Err() != nil {
 		return drop(refused("landing-interrupted"))
@@ -1003,13 +1071,16 @@ func (s *Service) send(ctx context.Context, lock *BaseLock, rec *Record, g Grant
 		res.Outcome, res.Reason, res.RetryAfter = OutcomeRateLimited, "rate-limited", retryAfter(r.text())
 		return drop(res)
 	case 0:
-		if !s.confirmed(ctx, rec, lock.base) {
+		var confirmed bool
+		if res.Commit, confirmed = s.confirmed(ctx, rec, lock.base); !confirmed {
 			res.Outcome, res.Reason, res.Pending = OutcomeUnverified, "completion-unverified", true
 			return res, nil
 		}
 	default:
 		// Lost or unclear. Only the pull request's own state can settle it.
-		switch s.outcome(ctx, rec, lock.base) {
+		var state landingState
+		state, res.Commit = s.outcome(ctx, rec, lock.base)
+		switch state {
 		case landingLanded:
 		case landingDead:
 			res.Outcome, res.Reason = OutcomeNotMerged, "not-merged"
@@ -1084,8 +1155,20 @@ func (s *Service) guard(ctx context.Context, g Grant) error {
 		return errors.New("a merge is already scheduled")
 	}
 	if g.BaseSHA != "" {
-		if tip, given := jsonString(view["baseRefOid"]); given && tip != "" && tip != g.BaseSHA {
-			return errors.New("the base commit changed")
+		if raw, given := view["baseRefOid"]; given {
+			if tip, ok := jsonString(raw); !ok || tip != g.BaseSHA {
+				return errors.New("the base commit changed")
+			}
+		}
+		if raw, given := view["headRefOid"]; given {
+			if head, ok := jsonString(raw); !ok || head != g.Head {
+				return errors.New("the pull request head changed")
+			}
+		}
+		if _, given := view["labels"]; given {
+			if labels, ok := labelNames(view, true); !ok || !sameSet(labels, g.PRLabels) {
+				return errors.New("the pull request labels changed")
+			}
 		}
 		if tip, err := s.opt.Git.RemoteTip(ctx, g.Base); err != nil || tip != g.BaseSHA {
 			return errors.New("the base commit changed or cannot be read")
@@ -1136,20 +1219,21 @@ func prBase(view map[string]json.RawMessage) string {
 // confirmed checks an acknowledged merge. A queued one must have landed the
 // tested tree. A direct one must read as merged, since an adapter can accept a
 // merge that the provider only scheduled.
-func (s *Service) confirmed(ctx context.Context, rec *Record, base string) bool {
+func (s *Service) confirmed(ctx context.Context, rec *Record, base string) (string, bool) {
 	if rec.Tree != "" {
-		return s.verify(ctx, rec.PR, rec.Tree, base, "") == nil
+		commit, err := s.verifiedCommit(ctx, rec.PR, rec.Tree, base, "")
+		return commit, err == nil
 	}
 	for try := 1; ; try++ {
 		r := s.do(ctx, nil, "pr-state", strconv.Itoa(rec.PR))
 		if r.code == 0 && r.out == "merged" {
-			return true
+			return "", true
 		}
 		if try == 3 {
-			return false
+			return "", false
 		}
 		if s.pause(ctx, Pause{Reason: "merge-confirm", Attempt: try, Duration: time.Second, Issue: rec.Lead}) != nil {
-			return false
+			return "", false
 		}
 	}
 }
@@ -1170,33 +1254,35 @@ const (
 // reads. An open pull request still at that head proves nothing, since the
 // write may be in flight, nor does a state that contradicts bookkeeping already
 // started for a confirmed merge.
-func (s *Service) outcome(ctx context.Context, rec *Record, base string) landingState {
+func (s *Service) outcome(ctx context.Context, rec *Record, base string) (landingState, string) {
 	pr := strconv.Itoa(rec.PR)
 	r := s.do(ctx, nil, "pr-head", pr)
 	if r.code != 0 || !shaRE.MatchString(r.out) {
-		return landingUnknown
+		return landingUnknown, ""
 	}
 	moved := r.out != rec.Head
-	if !moved && s.verify(ctx, rec.PR, rec.Tree, base, "") == nil {
-		return landingLanded
+	if !moved {
+		if commit, err := s.verifiedCommit(ctx, rec.PR, rec.Tree, base, ""); err == nil {
+			return landingLanded, commit
+		}
 	}
 	r = s.do(ctx, nil, "pr-state", pr)
 	if r.code != 0 {
-		return landingUnknown
+		return landingUnknown, ""
 	}
 	if r.out == "merged" && moved {
-		if s.verify(ctx, rec.PR, rec.Tree, base, rec.Head) == nil {
-			return landingLanded
+		if commit, err := s.verifiedCommit(ctx, rec.PR, rec.Tree, base, rec.Head); err == nil {
+			return landingLanded, commit
 		}
-		return landingUnknown
+		return landingUnknown, ""
 	}
 	if rec.Steps != noValue {
-		return landingUnknown
+		return landingUnknown, ""
 	}
 	if r.out == "closed" || r.out == "open" && moved {
-		return landingDead
+		return landingDead, ""
 	}
-	return landingUnknown
+	return landingUnknown, ""
 }
 
 // VerifyTree checks that a merged pull request's commit is on the base branch
@@ -1218,40 +1304,45 @@ func (s *Service) VerifyTree(ctx context.Context, pr int, tree string) error {
 // tree must be the one that merging exactly that head produces: ancestry alone
 // would accept later commits.
 func (s *Service) verify(ctx context.Context, pr int, tree, base, head string) error {
+	_, err := s.verifiedCommit(ctx, pr, tree, base, head)
+	return err
+}
+
+func (s *Service) verifiedCommit(ctx context.Context, pr int, tree, base, head string) (string, error) {
 	if pr <= 0 || tree != "" && !shaRE.MatchString(tree) || !validBranch(base) {
-		return errors.New("landing: nothing to verify against")
+		return "", errors.New("landing: nothing to verify against")
 	}
 	r := s.do(ctx, nil, "pr-merge-commit", strconv.Itoa(pr))
 	if r.code != 0 || !shaRE.MatchString(r.out) {
-		return errors.New("landing: the merge commit cannot be read")
+		return "", errors.New("landing: the merge commit cannot be read")
 	}
 	commit := r.out
 	if err := s.opt.Git.FetchBase(ctx, base); err != nil {
-		return err
+		return "", err
 	}
 	on, err := s.opt.Git.OnBase(ctx, commit, base)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !on {
-		return errors.New("landing: the merge commit is not on the base branch")
+		return "", errors.New("landing: the merge commit is not on the base branch")
 	}
 	if tree == "" {
 		if head == "" {
-			return nil
+			return commit, nil
 		}
 		if tree, err = s.opt.Git.MergeTree(ctx, commit, head); err != nil {
-			return err
+			return "", err
 		}
 	}
 	actual, err := s.opt.Git.Tree(ctx, commit)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if actual != tree || !shaRE.MatchString(actual) {
-		return errors.New("landing: another tree landed")
+		return "", errors.New("landing: another tree landed")
 	}
-	return nil
+	return commit, nil
 }
 
 // settleMerged runs the bookkeeping of a confirmed merge, and drops the record
@@ -1346,8 +1437,20 @@ func (s *Service) RecoverHeld(ctx context.Context, lock *BaseLock, target int) R
 	if !lock.held() {
 		return Recovery{State: RecoveryBusy}
 	}
+	if lock.queueScope != "" {
+		base, err := s.base(ctx)
+		if err != nil || base != lock.base || !s.queueCheckout(ctx, lock) {
+			return Recovery{Reason: "landing-scope-changed"}
+		}
+	}
 	path := lock.paths.record
 	if absent(path) {
+		if lock.queueScope != "" {
+			scope, err := s.scope(ctx, lock.base)
+			if err != nil || scope != lock.queueScope {
+				return Recovery{Reason: "landing-scope-changed"}
+			}
+		}
 		return Recovery{State: RecoveryNone}
 	}
 	rec, err := readRecord(path)
@@ -1415,11 +1518,12 @@ func (s *Service) resume(ctx context.Context, lock *BaseLock, rec *Record, other
 		return
 	}
 	scope, err := s.scope(ctx, lock.base)
-	if err != nil || scope != rec.Scope {
+	if err != nil || scope != rec.Scope || lock.queueScope != "" && scope != lock.queueScope {
 		res.Reason = "landing-scope-changed"
 		return
 	}
-	switch s.outcome(ctx, rec, lock.base) {
+	state, _ := s.outcome(ctx, rec, lock.base)
+	switch state {
 	case landingDead:
 		if removeRecord(path, lock.lock, rec) != nil {
 			res.Reason = "landing-write-failed"

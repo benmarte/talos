@@ -18,6 +18,8 @@ type Workspace struct {
 	client *provider.Client
 	board  *board.Board
 	env    []string
+	// Regenerate returns a checked tree, never a commit or a pushed ref.
+	Regenerate func(ctx context.Context, pr int, head, tree string, paths []string) (string, error)
 }
 
 var _ landing.Workspace = (*Workspace)(nil)

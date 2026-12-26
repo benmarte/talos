@@ -108,6 +108,23 @@ func Load(ctx context.Context, dir string, env []string) (*Config, error) {
 	return load(ctx, dir, env, false)
 }
 
+// LoadGlobal resolves user settings and environment defaults without borrowing
+// a repository layer or projects.<slug> from the dashboard's working directory.
+func LoadGlobal(ctx context.Context, dir string, env []string) (c *Config, err error) {
+	defer catch(&err)
+	l, err := newLoader(ctx, dir, env)
+	if err != nil {
+		return nil, err
+	}
+	if l.requireSeal() {
+		l.reject("sealed-run")
+	}
+	delete(l.env, "PIPELINE_CONFIG")
+	l.globalOnly, l.dirResolved = true, true
+	l.gate()
+	return l.build(false), nil
+}
+
 // LoadFileLayers loads only the file layers for Has, including the normal
 // trust and sealed-run checks. An unusable profile cannot prevent a presence
 // check. Use Load for resolved values, Show and Dump.
@@ -355,6 +372,16 @@ func (c *Config) Profile() Profile {
 		p.Origin = c.profile.origin
 	}
 	return p
+}
+
+// ProfileStatus reports the loader's availability decision without exposing
+// connection settings or probing the CLI a second time.
+func (c *Config) ProfileStatus(name string) (mode, runner string, cli bool, reason string) {
+	s, ok := c.profile.states[name]
+	if !ok {
+		return "", "", false, "profile-unknown"
+	}
+	return s.mode, s.runner, s.cli, s.reason
 }
 
 // ProfileView returns a read-only agents.* view for Get, Text and Snapshot,

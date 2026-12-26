@@ -33,6 +33,7 @@ type foreground struct {
 	leased    int
 	role      string
 	qaPending map[router.CIHead]int
+	reviews   []reviewAnswer
 	candidate string
 }
 
@@ -56,6 +57,9 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 	}
 	if s := f.guard(ctx); s.Kind != "" {
 		return f.finish(s)
+	}
+	if e.mergeReadOnly() {
+		return f.finish(loopError("result-readonly"))
 	}
 	if e.Landing == nil || e.Lanes == nil || e.Gate == nil {
 		return f.finish(loopError("state-unavailable"))
@@ -104,6 +108,7 @@ func (f *foreground) walk(ctx context.Context, pass func(context.Context) bookke
 		f.retry.again, f.retry.ran = false, false
 		f.retry.target, f.retry.pr, f.retry.cap = f.opt.Issue, 0, 0
 		s := pass(ctx)
+		f.reviews = nil // Never reuse an answer across a pass or lease boundary.
 		if !f.retry.again || f.retry.ran {
 			f.result.Passes++
 		}
@@ -209,6 +214,9 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 		f.retry.target = target
 		var state *router.State
 		r, err := f.routeEngine().takeNext(ctx, f.leases, target, &state)
+		if state != nil {
+			f.refreshMap(ctx, state)
+		}
 		if err != nil {
 			return f.readFailure(ctx, err)
 		}
@@ -309,7 +317,11 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 			if a.Kind == router.Merge {
 				return f.advance(ctx, f.merge(ctx, a))
 			}
-			return f.advance(ctx, f.dispatch(ctx, r))
+			step := f.advance(ctx, f.dispatch(ctx, r))
+			if len(f.reviews) != 0 {
+				step = f.applyReviews(ctx, step)
+			}
+			return step
 		default:
 			return loopError("state-unavailable")
 		}

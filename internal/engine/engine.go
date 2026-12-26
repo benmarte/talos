@@ -119,9 +119,13 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 		if err != nil {
 			return nil, err
 		}
+		work := landwork.New(e.Lanes, c, e.Provider, e.Board, env)
+		if decisionKey(c, "merge.generate_command") != "" {
+			work.Regenerate = e.regenerateTree
+		}
 		e.Landing, err = landing.New(landing.Options{
 			Client: e.Gate, Config: c.Get, Git: git, Root: dir,
-			Workspace: landwork.New(e.Lanes, c, e.Provider, e.Board, env),
+			Workspace: work,
 			Approvals: landingApprovals{e.Gate}, ProviderLocks: e.Provider.ProviderLocks(),
 			RunPID: run, LeasePID: lease, OnDue: e.Deliver,
 		})

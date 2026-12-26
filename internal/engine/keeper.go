@@ -24,6 +24,7 @@ import (
 	"github.com/benmarte/talos/internal/leases"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/provider"
+	"github.com/benmarte/talos/internal/queue"
 	"github.com/benmarte/talos/internal/review"
 	"github.com/benmarte/talos/internal/router"
 )
@@ -241,10 +242,10 @@ func (e *Engine) queueEjected(ctx context.Context, pr int, head string) (bool, e
 		return false, errors.New("engine: unverified queue author")
 	}
 	mark, err := e.queueMark(ctx, strconv.Itoa(pr), trust)
-	if err != nil || mark.corrupt {
+	if err != nil || mark.Kind == queue.MarkerCorrupt || mark.Kind == queue.MarkerUnconfirmed {
 		return false, errors.New("engine: unreadable queue marker")
 	}
-	return mark.ejected && mark.reason == "" && mark.base == e.Base && mark.head == head, nil
+	return mark.Kind == queue.MarkerEjected && mark.LeaveReason == "" && mark.Base == e.Base && mark.Head == head, nil
 }
 
 // Recompute the exact same digest as Execute, re-resolving the profile on

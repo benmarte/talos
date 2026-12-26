@@ -70,14 +70,23 @@ func cleanPatterns(in []string) []string {
 	return out
 }
 
+// DenyPatterns resolves the deny list, including the built-in protections
+// unless the operator supplied a nonempty replacement.
+func (f ForbiddenFiles) DenyPatterns() []string {
+	deny := cleanPatterns(f.Patterns)
+	if f.Replace && len(deny) > 0 {
+		return deny
+	}
+	out := make([]string, len(builtinForbidden), len(builtinForbidden)+len(deny))
+	copy(out, builtinForbidden)
+	return append(out, deny...)
+}
+
 // Judge returns the forbidden ones of paths. An allow list with an entry so broad
 // that it would exempt what a pattern guards allows nothing, and those entries are
 // returned as rejected.
 func (f ForbiddenFiles) Judge(paths []string) (forbidden, rejected []string) {
-	deny := cleanPatterns(f.Patterns)
-	if !f.Replace || len(deny) == 0 {
-		deny = append(slices.Clone(builtinForbidden), deny...)
-	}
+	deny := f.DenyPatterns()
 	allow := cleanPatterns(f.Allow)
 	for _, entry := range allow {
 		if tooBroad(entry, deny) {

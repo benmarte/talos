@@ -2006,6 +2006,8 @@ type JudgeAnswer struct {
 
 // ScoreInput is everything `score` reads from Git, the provider and the judge.
 type ScoreInput struct {
+	// Live supplies a trusted local judge instead of pre-recorded answers.
+	Live *JudgeBackend
 	// Scorers are the directories under scorers/, by name.
 	Scorers map[string]ScorerFiles
 	// Handoff is the issue's valid stage handoff, JSON or "".
@@ -2054,6 +2056,9 @@ func (c *cli) score(args []string) int {
 		c.errorf("%s", scoreUsage)
 		return 2
 	}
+	if c.Judge != nil {
+		return c.Judge(args, c.out, c.err)
+	}
 	in := c.Score
 	if in == nil {
 		c.errorf("score: the scorers, pull request and judge answers were not supplied\n")
@@ -2070,6 +2075,9 @@ func (c *cli) score(args []string) int {
 	}
 	skip := func(reason string) { c.printf("score: skipped reason=%s\n", reason) }
 	invalid := func(detail string) {
+		if in.Live != nil {
+			in.Live.failed = true
+		}
 		if scheduled {
 			skip("scorer-invalid")
 			return
@@ -2133,6 +2141,10 @@ func (c *cli) score(args []string) int {
 				skip("sample")
 				continue
 			}
+		}
+		if in.Live != nil {
+			in.Live.grade(c, scorer, issue, role, pr, batch, in.Handoff, skip, invalid)
+			continue
 		}
 		if reason := in.missing(scorer, scheduled); reason != "" {
 			skip(reason)
@@ -2646,6 +2658,9 @@ func (c *cli) bench(args []string) int {
 	suite, err := ParseSuite(data, path, func(path string) bool { _, err := read(path); return err == nil })
 	if err != nil {
 		return fail(2, err.Error())
+	}
+	if c.RunBench != nil {
+		return c.RunBench(suite, opts["--measurements"], c.out, c.err)
 	}
 	if opts["--measurements"] != "" {
 		return fail(1, "--measurements writes a new file and is not supported here")

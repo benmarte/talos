@@ -1041,6 +1041,24 @@ func (g *Gate) judgedHead(ctx context.Context, verb string, pr int, judged Judgm
 	return live, nil
 }
 
+// PostDocsSkip stamps the automatic docs decision, not a stage result. Only
+// this call uses the checkout's skip-specific publication check. A provider
+// verb or an inherited environment flag cannot change the ordinary guard.
+func (g *Gate) PostDocsSkip(ctx context.Context, pr, issue int, head string, summary []byte, check func(context.Context, string, string) error) (PostResult, error) {
+	judged, err := LoadJudgment(g.opts.StateDir, "post-approval", pr, "docs", g.opts.Dispatch)
+	if err != nil {
+		return PostResult{}, err
+	}
+	if !shaRE.MatchString(head) || judged.Head != "" && judged.Head != head {
+		return PostResult{}, refuse(1, "post-approval: docs refused: missing or mismatched head")
+	}
+	judged.Head = head
+	opts := g.opts
+	opts.DocsPushed = check
+	skip := Gate{opts: opts, config: g.config}
+	return skip.PostApproval(ctx, ApprovalRequest{PR: pr, Issue: issue, Role: "docs", Body: summary, Judgment: judged})
+}
+
 // PostApproval stamps one role's approval at the head it judged: the marker
 // comment first, then the label, then a fresh check that reads the stamp back.
 // The commit always comes from the pull request, never from the caller. A repeat

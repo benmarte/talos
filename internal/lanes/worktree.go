@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/benmarte/talos/internal/leases"
 )
 
 // GitEnv binds Git to the requested checkout and disables repository hooks and
@@ -743,7 +745,7 @@ func (r *Repo) preserveReason(ctx context.Context, w Worktree, all []Worktree) s
 	if hasNested(w, all) {
 		return "nested"
 	}
-	status, err := r.at(w.Path).git(ctx, "status", "--porcelain")
+	status, err := r.at(w.Path).git(ctx, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil {
 		return "status-failed"
 	}
@@ -858,10 +860,9 @@ type SweepOptions struct {
 	// AllLanes sweeps although several lane homes share the repository. Without
 	// it such a sweep does nothing: it could delete another lane's worktree.
 	AllLanes bool
-	// DiscardUnsaved also removes worktrees with uncommitted or unpushed work, as
-	// v0.29.0 does for every issue that is not open. One that is in use, a lane
-	// home and the current checkout are kept even then.
-	DiscardUnsaved bool
+	// Leases supplies the run's clock and reclaim policy for the clone's
+	// ledger. Without one, use the checkout's ledger and the default policy.
+	Leases *leases.Store
 }
 
 // SweepResult is what Sweep did.
@@ -871,11 +872,11 @@ type SweepResult struct {
 	Branches       []string // merged local branches that were deleted
 	Freed          int64    // bytes
 	LanesShared    bool     // nothing was swept: see SweepOptions.AllLanes
-	BranchesUnread bool     // open pull requests could not be listed, so no branch was deleted
+	BranchesUnread bool     // open pull requests could not be listed, so nothing was swept
 }
 
-// Sweep removes every worktree whose issue is not in open, and then the local
-// issue branches that are merged and head no open pull request.
+// Sweep removes idle, tagged Talos worktrees and merged issue branches. The
+// caller's issue list and every open PR (any base or fork) protect both.
 func (r *Repo) Sweep(ctx context.Context, open []int, opts SweepOptions) (SweepResult, error) {
 	var result SweepResult
 	err := r.worktreeLock(ctx, func(ctx context.Context) error {
@@ -889,108 +890,191 @@ func (r *Repo) Sweep(ctx context.Context, open []int, opts SweepOptions) (SweepR
 				homes++
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if homes > 1 && !opts.AllLanes {
 			result.LanesShared = true
-			r.tidy(ctx, trees[0].Path)
 			return nil
 		}
+		var heads []string
+		if r.opts.Provider == nil {
+			err = ErrNoProvider
+		} else {
+			heads, err = r.opts.Provider.OpenPRHeads(ctx)
+		}
+		if err != nil {
+			result.BranchesUnread = true
+			r.warn("lanes: sweep: the open pull requests could not be listed, nothing is deleted")
+			return ctx.Err()
+		}
+		keep := make(map[int]bool, len(open)+len(heads))
+		for _, n := range open {
+			keep[n] = true
+		}
+		for _, head := range heads {
+			if n := issueIn(issueTailForm, head); n != 0 {
+				keep[n] = true
+			}
+		}
+		origin, err := r.defaultBranch(ctx)
+		if err != nil {
+			return err
+		}
+		origin = strings.TrimPrefix(origin, "origin/")
+		base := r.opts.BaseBranch
+		if base == "" {
+			base = origin
+		}
+		if base == "" {
+			return refuse("sweep", "cannot determine the base branch")
+		}
+		path, err := leases.LedgerPath(r.dir, nil)
+		if err != nil {
+			return err
+		}
+		store := opts.Leases
+		if store == nil {
+			store, err = leases.Open(leases.Options{Path: path, Now: time.Now, OtherUsersLive: true})
+			if err != nil {
+				return err
+			}
+		} else if store.Path() != path {
+			return refuse("sweep", "lease ledger belongs to another checkout")
+		}
+		s := sweepScope{store, keep, base, origin}
 		for _, w := range trees[1:] {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			size := diskUse(w.Path)
-			if reason := r.sweepOne(ctx, w, trees, open, opts); reason != "" {
+			reason, freed := r.sweepOne(ctx, w, trees, s)
+			if reason != "" {
 				result.Preserved = append(result.Preserved, Preserved{w, reason})
 				continue
 			}
-			result.Freed += size
+			result.Freed += freed
 			result.Removed = append(result.Removed, w)
 		}
-		if err := r.sweepBranches(ctx, &result); err != nil {
-			return err
-		}
-		r.tidy(ctx, trees[0].Path)
-		return nil
+		// Never run a blanket git worktree prune here: it also drops records
+		// of unavailable, unrelated checkouts.
+		return r.sweepBranches(ctx, &result, s)
 	})
 	return result, err
 }
 
-func (r *Repo) sweepOne(ctx context.Context, w Worktree, all []Worktree, open []int, opts SweepOptions) string {
-	switch {
-	case isLaneHome(w.Path):
-		return "lane-home"
-	case r.inside(w.Path):
-		return "current-checkout"
-	case !isDir(w.Path):
-		if r.removeTree(ctx, w.Path) != nil {
-			return "remove-failed"
-		}
-		return ""
-	case w.Issue != 0 && slices.Contains(open, w.Issue):
-		return "open"
-	}
-	if !opts.DiscardUnsaved {
-		if reason := r.preserveReason(ctx, w, all); reason != "" {
-			return reason
-		}
-		if r.removeTree(ctx, w.Path) != nil {
-			return "remove-failed"
-		}
-		return ""
-	}
-	if busy := r.at(w.Path).InUse(ctx); busy.Held() {
-		return busy.Reason
-	}
-	if hasNested(w, all) {
-		return "nested"
-	}
-	if _, err := r.git(ctx, "worktree", "remove", "--force", w.Path); err != nil {
-		return "remove-failed"
-	}
-	return ""
+type sweepScope struct {
+	store        *leases.Store
+	keep         map[int]bool
+	base, origin string
 }
 
-// sweepBranches deletes merged issue branches. A branch is merged when a
-// remote-tracking ref has its tip, or when the provider reports a merged pull
-// request of that branch at exactly that tip.
-func (r *Repo) sweepBranches(ctx context.Context, result *SweepResult) error {
-	if r.opts.Provider == nil {
-		result.BranchesUnread = true
-		return nil
+func (s sweepScope) protected(branch string) bool {
+	return branch == s.base || branch == s.origin || branch == "main" || branch == "master"
+}
+
+// A name containing issue-N alone is not a grant to delete a checkout.
+// Require the tag we wrote, at the original path, agreeing with the branch.
+func (r *Repo) sweepOne(ctx context.Context, w Worktree, all []Worktree, s sweepScope) (string, int64) {
+	switch {
+	case isLaneHome(w.Path):
+		return "lane-home", 0
+	case r.inside(w.Path):
+		return "current-checkout", 0
+	case s.keep[w.Issue]:
+		return "open", 0
+	case s.protected(w.Branch):
+		return "protected-branch", 0
+	case checkIssue(w.Issue) != nil || issueIn(issueBranchForm, w.Branch) != w.Issue:
+		return "unmanaged", 0
 	}
-	heads, err := r.opts.Provider.OpenPRHeads(ctx)
-	if err != nil {
-		result.BranchesUnread = true
-		r.warn("lanes: sweep: the open pull requests could not be listed, no branch is deleted: %v", err)
-		return ctx.Err()
+	dir := filepath.Join(w.Path, ".talos")
+	if realPath(dir) != dir {
+		return "unmanaged", 0
 	}
-	base, err := r.baseBranch(ctx)
-	if err != nil {
+	tag, err := readSmall(filepath.Join(dir, "env"), 64<<10)
+	if err != nil || string(tag) != fmt.Sprintf("TALOS_ISSUE_NUMBER=%d\nTALOS_WORKTREE_PATH=%s\n", w.Issue, w.Path) {
+		return "unmanaged", 0
+	}
+	tree := r.at(w.Path)
+	if ignored, err := tree.test(ctx, "check-ignore", "-q", "--", ".talos/env"); err != nil || !ignored {
+		return "unmanaged", 0
+	}
+	if reason := r.preserveReason(ctx, w, all); reason != "" {
+		return reason, 0
+	}
+	if lost, err := r.unpushed(ctx, w.Head); err != nil || lost {
+		return "unpushed", 0
+	}
+	size := diskUse(w.Path)
+	// Network reads and the potentially expensive scan are over. Recheck
+	// identity, writers and lease at removal, and never force Git past dirt.
+	var ran bool
+	err = withDirLock(ctx, w.Path, func() error {
+		// ClaimLane publishes under the same directory lock. Do not wait
+		// for that lock while holding the clone-wide lease ledger.
+		if isLaneHome(w.Path) || readClaim(filepath.Join(w.Path, claimName)).exists {
+			return refuse("sweep", "claimed")
+		}
+		var err error
+		ran, err = s.store.WithUnleased(ctx, int64(w.Issue), func() error {
+			branch, err := tree.line(ctx, "symbolic-ref", "-q", "HEAD")
+			if err != nil || branch != "refs/heads/"+w.Branch {
+				return refuse("sweep", "checkout changed")
+			}
+			if tip, err := tree.commit(ctx, "HEAD"); err != nil || tip != w.Head {
+				return refuse("sweep", "head changed")
+			}
+			if tree.InUse(ctx).Held() {
+				return refuse("sweep", "claimed")
+			}
+			_, err = r.git(ctx, "worktree", "remove", w.Path)
+			return err
+		})
 		return err
+	})
+	if err != nil {
+		return "remove-failed", 0
 	}
+	if !ran {
+		return "leased", 0
+	}
+	return "", size
+}
+
+// A remote-tracking copy of an issue branch is not evidence of a merge.
+// Require inclusion on the base or a merged PR at the exact tip.
+func (r *Repo) sweepBranches(ctx context.Context, result *SweepResult, s sweepScope) error {
 	out, err := r.line(ctx, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(out, "\n") {
-		tip, ref, ok := strings.Cut(line, " ")
+	for line := range strings.Lines(out) {
+		tip, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		branch := strings.TrimPrefix(ref, "refs/heads/")
 		issue := issueIn(issueBranchForm, branch)
-		if !ok || issue == 0 || branch == base || slices.Contains(heads, branch) {
+		if !ok || checkIssue(issue) != nil || s.protected(branch) || s.keep[issue] {
 			continue
 		}
-		unpushed, err := r.unpushed(ctx, tip)
-		if err != nil {
+		// A checked-out branch is never a deletion candidate. In particular,
+		// don't look up a remote merge for a busy or dirty worktree.
+		if slices.ContainsFunc(result.Preserved, func(p Preserved) bool { return p.Branch == branch }) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if unpushed && !r.mergedAt(ctx, issue, branch, tip) {
+		merged, err := r.test(ctx, "merge-base", "--is-ancestor", tip, "refs/remotes/origin/"+s.base)
+		if (err != nil || !merged) && !r.mergedAt(ctx, issue, branch, tip) {
 			continue
 		}
-		if r.deleteBranch(ctx, branch, tip) == nil {
+		ran, err := s.store.WithUnleased(ctx, int64(issue), func() error {
+			return r.deleteBranch(ctx, branch, tip)
+		})
+		if ran && err == nil {
 			result.Branches = append(result.Branches, branch)
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (r *Repo) mergedAt(ctx context.Context, issue int, branch, tip string) bool {

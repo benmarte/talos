@@ -537,6 +537,35 @@ func backdate(t *testing.T, path string, age time.Duration) {
 	}
 }
 
+func TestCleanupAndAcquireExcludeEachOther(t *testing.T) {
+	path, clock := newLedger(t)
+	cleaner := open(t, path, clock, nil)
+	worker := open(t, path, clock, func(o *Options) { o.LockWait = sec(0) })
+	ctx := t.Context()
+	ran, err := cleaner.WithUnleased(ctx, 42, func() error {
+		// Force the competing acquisition precisely at deletion, not on a
+		// timer. It may not become the owner until cleanup has finished.
+		result := make(chan error, 1)
+		go func() { result <- worker.acquireErr(ctx, 42) }()
+		wantReason(t, <-result, ReasonLockTimeout, 3)
+		return nil
+	})
+	if err != nil || !ran {
+		t.Fatalf("free checkout not cleaned: ran=%v err=%v", ran, err)
+	}
+	if _, err := worker.Acquire(ctx, 42, nil); err != nil {
+		t.Fatal(err)
+	}
+	ran, err = cleaner.WithUnleased(ctx, 42, func() error {
+		t.Fatal("a lease was acquired after the sweep began")
+		return nil
+	})
+	if err != nil || ran {
+		t.Fatalf("lease ignored: ran=%v err=%v", ran, err)
+	}
+	wantState(t, worker, 42, StateOwn)
+}
+
 func TestLockOfALiveHolderIsWaitedFor(t *testing.T) {
 	path, clock := newLedger(t)
 	s := open(t, path, clock, func(o *Options) { o.LockWait = sec(1) })

@@ -190,7 +190,7 @@ func (f *fixture) Do(ctx context.Context, verb string, args []string, stdin []by
 		list := []map[string]any{}
 		for _, p := range f.prs {
 			if !p.closed {
-				list = append(list, map[string]any{"number": p.number, "baseRefName": "main", "headRefName": p.branch})
+				list = append(list, map[string]any{"number": p.number, "baseRefName": "main", "headRefName": p.branch, "isCrossRepository": false})
 			}
 		}
 		return json.Marshal(list)
@@ -206,7 +206,7 @@ func (f *fixture) Do(ctx context.Context, verb string, args []string, stdin []by
 		p.body = marked(string(stdin))
 		return []byte("upserted pr=" + args[0] + " comment=updated\n"), nil
 	case "view-pr":
-		return []byte(fmt.Sprintf(`{"number": %d, "headRefName": %q, "labels": %s}`, p.number, p.branch, labelsJSON(p.labels))), nil
+		return []byte(fmt.Sprintf(`{"number": %d, "headRefName": %q, "baseRefName": "main", "labels": %s}`, p.number, p.branch, labelsJSON(p.labels))), nil
 	case "view-issue":
 		for _, p := range f.prs {
 			if strconv.Itoa(p.issue) == args[0] {

@@ -108,6 +108,11 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		case "list", "status", "handoff", "save-covers":
 			write = false
 		}
+	case "queue":
+		if len(rest) != 1 || rest[0] != "list" && rest[0] != "status" && rest[0] != "run" {
+			return pipelineStop(stdout, "usage", 2)
+		}
+		write = rest[0] == "run"
 	case "sweep":
 		for _, arg := range rest {
 			issue, err := router.ParseIssue(arg)
@@ -157,6 +162,8 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return e.PostMerge(ctx, rest, stdout, stderr)
 	case "sweep":
 		return e.Sweep(ctx, issues, stdout, stderr)
+	case "queue":
+		return e.Queue(ctx, rest, stdout, stderr)
 	case "worktree":
 		return runWorktreeCommand(ctx, e, rest, stdout, stderr)
 	case "verify":

@@ -603,6 +603,7 @@ type Comparison struct {
 	// person decides whether to file it.
 	RevertTitle string
 	RevertBody  string
+	safeRevert  bool
 }
 
 // LedgerLine is the retro-proposals.jsonl record of a comparison, with the
@@ -648,7 +649,9 @@ func CompareProposals(log Log, repo string, ledger []Event, commits func(string)
 		if !numbered {
 			c.Line = "retro-compare: #? " + c.Figure + ": not comparable (no issue number)"
 		} else {
-			c.compare(log, repo, figure, printable(text(rec["cause"])), merges, commits, regresses)
+			cause := field(rec, "cause")
+			c.compare(log, repo, figure, printable(cause), merges, commits, regresses)
+			c.safeRevert = c.safeRevert && cause == printable(cause)
 		}
 		out = append(out, c)
 	}
@@ -742,6 +745,7 @@ func (c *Comparison) compare(log Log, repo, figure, cause string, merges []Merge
 	if perPR {
 		per = " per merged PR"
 	}
+	c.safeRevert = c.Issue > 0 && contains(findingCauses, cause) && cause != "" && figure == c.Figure && isDigits(landing.PR)
 	c.RevertTitle = fmt.Sprintf("retro revert: #%d %s on %s", c.Issue, cause, c.Figure)
 	c.RevertBody = strings.Join([]string{
 		fmt.Sprintf("**Proposal:** #%d (cause `%s`)", c.Issue, cause),
@@ -1116,8 +1120,11 @@ func (c *cli) retro(args []string) int {
 	default:
 		c.printf("%s", Retro(c.Log, c.Repo, window).Text())
 	}
-	if asJSON || !c.HasLedger {
+	if asJSON || merges || !c.HasLedger {
 		return 0
+	}
+	if c.retroBackend != nil {
+		return c.compareRetro()
 	}
 	unrecorded := 0
 	for _, result := range CompareProposals(c.Log, c.Repo, c.Ledger, c.Commits, c.Regresses) {
@@ -1166,6 +1173,9 @@ func (c *cli) propose(args []string) int {
 	if len(report.Figures()) == 0 {
 		c.printf("retro-propose: the report has no figure to ground a proposal on; nothing filed\n")
 		return 0
+	}
+	if c.retroBackend != nil {
+		return c.proposeRetro(report, dryRun)
 	}
 	if !dryRun {
 		c.errorf("retro: filing proposals is not supported here; use --dry-run\n")
@@ -1289,6 +1299,7 @@ type Convergence struct {
 // QualityJudging is what a review with model judging selected.
 type QualityJudging struct {
 	Recorded, Skipped, Failed, Selected int
+	Reasons                             map[string]int
 	Scorer, Role                        string
 }
 
@@ -1946,7 +1957,11 @@ func (r *QualityReport) JSON() string {
 	if j := r.Judging; j != nil {
 		judging := object{{"recorded", j.Recorded}, {"skipped", j.Skipped}, {"failed", j.Failed}, {"selected", j.Selected}}
 		if j.Scorer != "" {
-			judging = append(judging, member{"scorer", j.Scorer}, member{"role", j.Role}, member{"reasons", object{}})
+			reasons := object{}
+			for why, n := range j.Reasons {
+				reasons = append(reasons, member{why, n})
+			}
+			judging = append(judging, member{"scorer", j.Scorer}, member{"role", j.Role}, member{"reasons", reasons})
 		}
 		out = append(out, member{"judging", judging})
 	}
@@ -2152,6 +2167,11 @@ func QualityPreview(log Log, plan QualityPlan, state QualityState, now time.Time
 func QualityBatch(plan QualityPlan, pair MergedPR) string {
 	sum := sha256.Sum256([]byte(dumps([]any{strings.ToLower(plan.Repo), pair.Issue, pair.PR, plan.Role, plan.Scorer, plan.Rubric}, false)))
 	return hex.EncodeToString(sum[:])[:32]
+}
+
+// RubricKey binds a scheduled judge authorization to both scorer files.
+func (s QualityState) RubricKey(scorer, role string) (string, error) {
+	return rubricKey(s.Scorer, scorer, role)
 }
 
 func rubricKey(read func(string) ([]byte, []byte, error), scorer, role string) (string, error) {

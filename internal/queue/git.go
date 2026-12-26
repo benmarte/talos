@@ -10,16 +10,47 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/benmarte/talos/internal/mergetable"
 )
 
 // gitRepo runs Git in one directory, always from an argument list.
 type gitRepo struct {
-	dir string
-	env []string
+	dir, path string
+	baseEnv   []string
+	env       []string // command-specific overrides, e.g. the remote lock author
+}
+
+// Resolve once from the same environment Git will see. CommandContext("git")
+// would search the driver's PATH, even with a completely separate cmd.Env.
+func newGitRepo(dir string, env []string) gitRepo {
+	if env == nil {
+		env = os.Environ()
+	}
+	g := gitRepo{dir: dir, baseEnv: slices.Clip(append(slices.Clip(env), "GIT_TERMINAL_PROMPT=0"))}
+	for _, entry := range slices.Backward(env) {
+		path, ok := strings.CutPrefix(entry, "PATH=")
+		if !ok {
+			continue
+		}
+		for _, bin := range filepath.SplitList(path) {
+			if !filepath.IsAbs(bin) {
+				continue
+			}
+			name := filepath.Join(bin, "git")
+			if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+				g.path = name
+				break
+			}
+		}
+		break
+	}
+	return g
 }
 
 // gitArgs go ahead of every command: the repository's own Git hooks never run on
@@ -28,9 +59,12 @@ var gitArgs = []string{"-c", "core.hooksPath=" + os.DevNull}
 
 // raw runs one command. code is its exit status, or -1 when it did not finish.
 func (g gitRepo) raw(ctx context.Context, stdin []byte, args ...string) (out []byte, code int) {
-	cmd := exec.CommandContext(ctx, "git", append(append([]string{}, gitArgs...), args...)...)
+	if g.path == "" {
+		return nil, -1
+	}
+	cmd := exec.CommandContext(ctx, g.path, append(gitArgs, args...)...)
 	cmd.Dir = g.dir
-	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), g.env...)
+	cmd.Env = append(g.baseEnv, g.env...)
 	cmd.WaitDelay = 10 * time.Second
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -59,7 +93,10 @@ func (g gitRepo) ok(ctx context.Context, args ...string) bool {
 	return code == 0
 }
 
-func (g gitRepo) at(dir string) gitRepo { return gitRepo{dir: dir, env: g.env} }
+func (g gitRepo) at(dir string) gitRepo {
+	g.dir = dir
+	return g
+}
 
 // sha resolves a revision to a 40-hex object id.
 func (g gitRepo) sha(ctx context.Context, rev string) (string, bool) {
@@ -411,9 +448,10 @@ func (r *runner) forbiddenPatterns(ctx context.Context) (patterns []string, limi
 		}
 		patterns = splitItems(rep.out, "\n")
 	}
-	for _, p := range patterns {
+	for i, p := range patterns {
 		// One that never matches would let a forbidden file through.
-		if _, err := globRE(strings.ToLower(p)); err != nil {
+		patterns[i] = strings.ToLower(p)
+		if _, err := globRE(patterns[i]); err != nil {
 			r.diagnose("pipeline-mergebase: merge.forbidden_files pattern %q cannot be read", p)
 			return nil, false, nil
 		}
@@ -563,18 +601,38 @@ func (r *runner) regenerate(ctx context.Context, dir string, pr int, commit bool
 	if ms, ok := boundedInt(r.q.cfg("verify.timeout_ms"), 12, 0, 1<<31-1); ok {
 		limit = time.Duration(ms/1000) * time.Second
 	}
+	// A sync already has the merged files staged. Compare against that index,
+	// not HEAD: a generator may stage its own edits before returning.
+	wt := r.git.at(dir)
+	head, ok := wt.sha(ctx, "HEAD")
+	if !ok {
+		return errors.New("the generation head cannot be read")
+	}
+	before, code := wt.run(ctx, "write-tree")
+	if code != 0 || !isSHA(before) {
+		return errors.New("the generation index cannot be read")
+	}
 	err = r.q.opt.Generate(ctx, GenerateRequest{Dir: dir, Command: r.q.cfg("merge.generate_command"), PR: pr, Timeout: limit})
 	if err != nil {
 		return fmt.Errorf("merge.generate_command failed: %w", err)
 	}
-	wt := r.git.at(dir)
+	if after, ok := wt.sha(ctx, "HEAD"); !ok || after != head {
+		return errors.New("merge.generate_command moved the generation head")
+	}
+	staged, code := wt.raw(ctx, nil, "diff", "--cached", "--no-renames", "--name-only", "-z", before, "--")
+	if code != 0 {
+		return errors.New("the regenerated index cannot be read")
+	}
 	out, code := wt.raw(ctx, nil, "ls-files", "--modified", "--others", "--exclude-standard", "-z")
 	if code != 0 {
 		return errors.New("the regenerated worktree cannot be read")
 	}
-	for _, path := range strings.Split(string(out), "\x00") {
+	for path := range strings.SplitSeq(string(append(staged, out...)), "\x00") {
 		if path == "" {
 			continue
+		}
+		if matchesAny(strings.ToLower(path), rules.forbidden) {
+			return fmt.Errorf("merge.generate_command: %s is blocked by merge.forbidden_files", path)
 		}
 		if !matchesAny(path, rules.generated) {
 			return fmt.Errorf("merge.generate_command: %s is outside merge.generated_paths", path)
@@ -598,6 +656,21 @@ func (r *runner) regenerate(ctx context.Context, dir string, pr int, commit bool
 	if !wt.ok(ctx, "add", "-A") {
 		return errors.New("the regenerated files cannot be staged")
 	}
+	// Verify the index we will actually commit, including changes made
+	// between inspecting a path and staging it. A pathspec is not a guard.
+	final, code := wt.run(ctx, "write-tree")
+	if code != 0 || !isSHA(final) {
+		return errors.New("cannot pin the regenerated index")
+	}
+	changed, code := wt.raw(ctx, nil, "diff-tree", "-r", "--no-renames", "--name-only", "-z", before, final, "--")
+	if code != 0 {
+		return errors.New("cannot validate the regenerated tree")
+	}
+	for path := range strings.SplitSeq(string(changed), "\x00") {
+		if path != "" && (!matchesAny(path, rules.generated) || matchesAny(strings.ToLower(path), rules.forbidden)) {
+			return errors.New("unexpected change in the regenerated tree")
+		}
+	}
 	if !commit || wt.ok(ctx, "diff", "--cached", "--quiet") {
 		return nil
 	}
@@ -617,10 +690,8 @@ type tested struct{ head, base, tree string }
 // errNotMechanical: a person or an agent has to resolve the conflict (exit 3).
 var errNotMechanical = errors.New("not mechanically resolvable")
 
-// syncBranch merges the base into a pull request's branch when every conflict is
-// in merge.union_paths, merge.generated_paths or tests/timings.txt, and pushes
-// it over the head it started from. It answers the pushed commit. With want, the
-// result must be the tested tree or nothing is pushed.
+// syncBranch merges the base into a pull request's branch when every conflict
+// has a mechanical resolution. With want, the result must be the tested tree.
 func (r *runner) syncBranch(ctx context.Context, pr int, want *tested) (string, error) {
 	rules, err := r.mergeRules(ctx)
 	if err != nil {
@@ -637,21 +708,53 @@ func (r *runner) syncBranch(ctx context.Context, pr int, want *tested) (string, 
 	if err != nil {
 		return "", err
 	}
-	var view struct {
-		HeadRefName string `json:"headRefName"`
+	type pull struct {
+		Number int    `json:"number"`
+		Branch string `json:"headRefName"`
+		Base   string `json:"baseRefName"`
+		Head   string `json:"headRefOid"`
+		Tip    string `json:"baseRefOid"`
+		Fork   *bool  `json:"isCrossRepository"`
+		// Azure's view-pr returns the raw provider fields.
+		ID         int             `json:"pullRequestId"`
+		Source     string          `json:"sourceRefName"`
+		Target     string          `json:"targetRefName"`
+		ForkSource json.RawMessage `json:"forkSource"`
 	}
-	if rep.code != 0 || json.Unmarshal([]byte(rep.out), &view) != nil || !validBranch(view.HeadRefName) {
-		return "", fmt.Errorf("could not resolve the head branch of #%d", pr)
+	var view pull
+	if rep.code != 0 || json.Unmarshal([]byte(rep.out), &view) != nil {
+		return "", fmt.Errorf("could not read pull request #%d", pr)
 	}
-	branch := view.HeadRefName
+	if view.Number == 0 {
+		view.Number = view.ID
+	}
+	if view.Branch == "" {
+		view.Branch = strings.TrimPrefix(view.Source, "refs/heads/")
+	}
+	if view.Base == "" {
+		view.Base = strings.TrimPrefix(view.Target, "refs/heads/")
+	}
+	branch := view.Branch
+	if pr <= 0 || view.Number != pr || !validBranch(branch) || !validBranch(r.base) || strings.EqualFold(r.base, "HEAD") ||
+		view.Base != r.base || strings.EqualFold(branch, r.base) || strings.EqualFold(branch, "HEAD") ||
+		view.Fork != nil && *view.Fork || len(view.ForkSource) != 0 && string(view.ForkSource) != "null" {
+		return "", fmt.Errorf("unsafe head or base for #%d", pr)
+	}
 	headRef, baseRef := "refs/remotes/origin/"+branch, "refs/remotes/origin/"+r.base
-	if !r.git.ok(ctx, "fetch", "-q", "origin", "+refs/heads/"+branch+":"+headRef, "+refs/heads/"+r.base+":"+baseRef) {
+	if !r.git.ok(ctx, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin",
+		"+refs/heads/"+branch+":"+headRef, "+refs/heads/"+r.base+":"+baseRef) {
 		return "", errors.New("the head or the base cannot be fetched")
 	}
 	head, ok1 := r.git.sha(ctx, headRef)
 	base, ok2 := r.git.sha(ctx, baseRef)
 	if !ok1 || !ok2 {
 		return "", errors.New("the head or the base does not resolve after the fetch")
+	}
+	if view.Head != "" && view.Head != head || view.Tip != "" && view.Tip != base {
+		return "", errors.New("pull request changed during fetch")
+	}
+	if queued, ok := r.counts[pr]; ok && (queued.Branch != branch || queued.Head != head) {
+		return "", errors.New("queued branch or revision changed before sync")
 	}
 	if want != nil && (want.head != head || want.base != base) {
 		return "", errors.New("queue head or base moved before sync")
@@ -662,35 +765,71 @@ func (r *runner) syncBranch(ctx context.Context, pr int, want *tested) (string, 
 		return "", errors.New("could not create a worktree for the sync")
 	}
 	wt := r.git.at(dir)
-	id := []string{"-c", "user.email=talos@local", "-c", "user.name=talos-mergebase"}
+	wt.env = append(slices.Clip(wt.env), "GIT_NO_REPLACE_OBJECTS=1")
+	id := []string{"-c", "user.email=talos@local", "-c", "user.name=talos-mergebase", "-c", "commit.gpgsign=false", "-c", "rerere.enabled=false"}
 	_, code := wt.run(ctx, append(append([]string{}, id...), "merge", "--no-commit", "--no-ff", base)...)
 	if code != 0 && code != 1 {
 		return "", fmt.Errorf("merge attempt exited %d", code)
 	}
-	notes := []string{strings.Join(rules.union, ", ")}
-	if code == 1 {
-		more, err := r.resolve(ctx, dir, rules, pr, want != nil)
-		if err != nil {
-			return "", err
-		}
-		notes = append(notes, more...)
+	more, err := r.resolve(ctx, wt, base, rules, pr, want != nil, code == 1)
+	if err != nil {
+		return "", err
 	}
+	notes := append([]string{strings.Join(rules.union, ", ")}, more...)
 	message := fmt.Sprintf("chore: merge %s into %s (mechanical union: %s)", r.base, branch, strings.Join(notes, "; "))
 	if !wt.ok(ctx, append(append([]string{}, id...), "commit", "-q", "-m", message)...) {
 		return "", errors.New("commit failed")
 	}
 	pushed, ok1 := wt.sha(ctx, "HEAD")
-	tree, ok2 := wt.sha(ctx, "HEAD^{tree}")
-	if !ok1 || !ok2 {
+	if !ok1 {
 		return "", errors.New("could not resolve the merge commit")
+	}
+	tree, ok2 := wt.sha(ctx, pushed+"^{tree}")
+	if !ok2 {
+		return "", errors.New("could not resolve the committed tree")
 	}
 	if want != nil && tree != want.tree {
 		return "", errors.New("synced tree differs from the tested candidate prefix")
 	}
-	if !wt.ok(ctx, "merge-base", "--is-ancestor", head, pushed) {
-		return "", errors.New("the sync does not contain the head it started from")
+	if !wt.ok(ctx, "merge-base", "--is-ancestor", head, pushed) || !wt.ok(ctx, "merge-base", "--is-ancestor", base, pushed) {
+		return "", errors.New("the sync does not contain the head and base it started from")
 	}
-	if !wt.ok(ctx, "push", "-q", "--force-with-lease=refs/heads/"+branch+":"+head, "origin", pushed+":refs/heads/"+branch) {
+	// Only list-prs supplies explicit same-repository evidence across all
+	// providers. A fork can use an existing branch name and even the same SHA.
+	rep, err = r.call(ctx, nil, "list-prs")
+	if err != nil {
+		return "", err
+	}
+	var open []pull
+	if rep.code != 0 || json.Unmarshal([]byte(rep.out), &open) != nil {
+		return "", errors.New("cannot verify the open pull requests")
+	}
+	found := false
+	for _, p := range open {
+		if p.Number != pr {
+			continue
+		}
+		if found || p.Fork == nil || *p.Fork || p.Branch != branch || p.Base != r.base ||
+			p.Head != "" && p.Head != head || p.Tip != "" && p.Tip != base ||
+			len(p.ForkSource) != 0 && string(p.ForkSource) != "null" {
+			return "", errors.New("cross-repository or changed pull request")
+		}
+		found = true
+	}
+	if !found {
+		return "", errors.New("pull request is no longer open on this base")
+	}
+	current, ok, err := r.head(ctx, pr)
+	if err != nil {
+		return "", err
+	}
+	if !ok || current != head {
+		return "", errors.New("pull request head changed before push")
+	}
+	if tip, ok := r.git.remoteSHA(ctx, r.base); !ok || tip != base {
+		return "", errors.New("base changed before push")
+	}
+	if !wt.ok(ctx, "push", "-q", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease=refs/heads/"+branch+":"+head, "origin", pushed+":refs/heads/"+branch) {
 		// A push whose answer was lost may have landed: only origin can say.
 		if at, ok := r.git.remoteSHA(ctx, branch); !ok || at != pushed {
 			return "", errors.New("push failed")
@@ -699,33 +838,43 @@ func (r *runner) syncBranch(ctx context.Context, pr int, want *tested) (string, 
 	return pushed, nil
 }
 
-// resolve settles the conflicts of the merge in dir. queueOrder keeps the base's
+// resolve settles the conflicts of the merge in wt. queueOrder keeps the base's
 // side first, the order in which the candidate applied the member.
-func (r *runner) resolve(ctx context.Context, dir string, rules mergeRules, pr int, queueOrder bool) ([]string, error) {
-	wt := r.git.at(dir)
-	out, code := wt.raw(ctx, nil, "ls-files", "--unmerged", "-z")
-	if code != 0 {
-		return nil, errors.New("the unmerged entries cannot be read")
+func (r *runner) resolve(ctx context.Context, wt gitRepo, base string, rules mergeRules, pr int, queueOrder, conflicted bool) ([]string, error) {
+	const (
+		doc       = "docs/reference.md"
+		generator = "tests/gen-config-table.py"
+		defaults  = "scripts/pipeline-defaults.sh"
+	)
+	var out []byte
+	if conflicted {
+		var code int
+		out, code = wt.raw(ctx, nil, "ls-files", "--unmerged", "-z")
+		if code != 0 {
+			return nil, errors.New("the unmerged entries cannot be read")
+		}
 	}
 	stages := map[string]map[string]string{}
-	for _, rec := range strings.Split(string(out), "\x00") {
+	modes := map[string]string{}
+	for rec := range strings.SplitSeq(string(out), "\x00") {
 		if rec == "" {
 			continue
 		}
 		meta, path, _ := strings.Cut(rec, "\t")
 		f := strings.Fields(meta)
-		if len(f) != 3 || path == "" {
+		if len(f) != 3 || path == "" || !isSHA(f[1]) || len(f[2]) != 1 || f[2] < "1" || f[2] > "3" {
 			return nil, errors.New("an unmerged entry cannot be read")
 		}
-		if !strings.HasPrefix(f[0], "100") {
-			return nil, fmt.Errorf("%s is not a regular file, %w", path, errNotMechanical)
+		if f[0] != "100644" && f[0] != "100755" || modes[path] != "" && modes[path] != f[0] {
+			return nil, fmt.Errorf("%s is not a regular file with a consistent mode, %w", path, errNotMechanical)
 		}
+		modes[path] = f[0]
 		if stages[path] == nil {
 			stages[path] = map[string]string{}
 		}
 		stages[path][f[2]] = f[1]
 	}
-	if len(stages) == 0 {
+	if conflicted && len(stages) == 0 {
 		return nil, errors.New("merge failed without unmerged index entries")
 	}
 	paths := make([]string, 0, len(stages))
@@ -733,15 +882,15 @@ func (r *runner) resolve(ctx context.Context, dir string, rules mergeRules, pr i
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	forbidden := make([]string, 0, len(rules.forbidden))
-	for _, g := range rules.forbidden {
-		forbidden = append(forbidden, strings.ToLower(g))
-	}
 	plan := map[string]string{}
 	for _, p := range paths {
 		switch {
-		case matchesAny(strings.ToLower(p), forbidden):
+		case matchesAny(strings.ToLower(p), rules.forbidden):
 			return nil, fmt.Errorf("%s is blocked by merge.forbidden_files, %w", p, errNotMechanical)
+		case p == doc:
+			// Never delegate a table conflict to a project generator or a
+			// blind union, even when a broad output glob includes it.
+			plan[p] = "table"
 		case matchesAny(p, rules.union):
 			plan[p] = "union"
 		case stages[p]["2"] == "" || stages[p]["3"] == "":
@@ -764,6 +913,54 @@ func (r *runner) resolve(ctx context.Context, dir string, rules mergeRules, pr i
 		}
 		return text, nil
 	}
+	// Read stage zero, not the checkout: a symlink, filter, unresolved input
+	// or missing stage must never supply data for the table.
+	indexFile := func(path string) (mode, id string, err error) {
+		row, code := wt.run(ctx, "ls-files", "--stage", "--", path)
+		if code != 0 {
+			return "", "", fmt.Errorf("cannot read %s from the index", path)
+		}
+		if row == "" {
+			return "", "", nil
+		}
+		f := strings.Fields(row)
+		if len(f) != 4 || f[3] != path || f[2] != "0" || !isSHA(f[1]) || f[0] != "100644" && f[0] != "100755" {
+			return "", "", fmt.Errorf("%s is not a regular merged file, %w", path, errNotMechanical)
+		}
+		return f[0], f[1], nil
+	}
+	tableInputs := func() ([]byte, error) {
+		if stages[generator] != nil || stages[defaults] != nil {
+			return nil, fmt.Errorf("conflicted config table inputs, %w", errNotMechanical)
+		}
+		_, id, err := indexFile(generator)
+		if err != nil {
+			return nil, err
+		}
+		row, code := wt.run(ctx, "ls-tree", base, "--", generator)
+		f := strings.Fields(row)
+		if code != 0 || len(f) != 4 || f[3] != generator || f[1] != "blob" || f[2] != id || f[0] != "100644" && f[0] != "100755" {
+			return nil, fmt.Errorf("missing or changed %s, %w", generator, errNotMechanical)
+		}
+		_, id, err = indexFile(defaults)
+		if err != nil {
+			return nil, err
+		}
+		if id == "" {
+			return nil, fmt.Errorf("missing %s, %w", defaults, errNotMechanical)
+		}
+		return blob(id)
+	}
+	// Write blobs directly into the index. In particular, never open a
+	// worktree path for writing or let a clean filter rewrite a resolution.
+	stage := func(path, mode string, text []byte) error {
+		raw, code := wt.raw(ctx, text, "hash-object", "-w", "--stdin")
+		id := strings.TrimSpace(string(raw))
+		if code != 0 || !isSHA(id) || !wt.ok(ctx, "update-index", "--add", "--cacheinfo", mode+","+id+","+path) {
+			return fmt.Errorf("cannot stage %s", path)
+		}
+		return nil
+	}
 	var notes []string
 	generated := false
 	for _, p := range paths {
@@ -777,6 +974,16 @@ func (r *runner) resolve(ctx context.Context, dir string, rules mergeRules, pr i
 		}
 		var merged []byte
 		switch plan[p] {
+		case "table":
+			data, err := tableInputs()
+			if err != nil {
+				return nil, err
+			}
+			merged, err = mergetable.Merge(ctx, sides, data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %v, %w", p, err, errNotMechanical)
+			}
+			notes = append(notes, p+" config table regenerated")
 		case "generated":
 			merged, generated = sides[2], true
 		case "timings":
@@ -800,26 +1007,70 @@ func (r *runner) resolve(ctx context.Context, dir string, rules mergeRules, pr i
 			}
 			merged = text
 		}
-		full := filepath.Join(dir, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		if err := stage(p, modes[p], merged); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(full, merged, 0o644); err != nil {
-			return nil, err
-		}
-	}
-	list := []byte(strings.Join(paths, "\x00") + "\x00")
-	if _, code := wt.raw(ctx, list, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"); code != 0 {
-		return nil, errors.New("the resolved files cannot be staged")
 	}
 	if generated {
-		if err := r.regenerate(ctx, dir, pr, false); err != nil {
+		if matchesAny(doc, rules.generated) {
+			// A second generated conflict must not let the command replace
+			// or remove the table we would otherwise handle natively.
+			_, id, err := indexFile(doc)
+			if err != nil {
+				return nil, err
+			}
+			text, err := blob(id)
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Contains(text, []byte("<!-- config-table:")) {
+				return nil, fmt.Errorf("%s overlaps merge.generated_paths, %w", doc, errNotMechanical)
+			}
+		}
+		// Only a separately configured generation step needs the resolved
+		// paths in the checkout. Git replaces entries instead of truncating
+		// through an existing link.
+		list := []byte(strings.Join(paths, "\x00") + "\x00")
+		if _, code := wt.raw(ctx, list, "checkout-index", "--force", "-z", "--stdin"); code != 0 {
+			return nil, errors.New("the resolved files cannot be checked out")
+		}
+		if err := r.regenerate(ctx, wt.dir, pr, false); err != nil {
 			return nil, fmt.Errorf("%s, %w", err, errNotMechanical)
 		}
 		notes = append(notes, "generated files regenerated")
 	}
-	if !wt.ok(ctx, "diff", "--quiet", "--diff-filter=U") {
+	if conflicted && !wt.ok(ctx, "diff", "--quiet", "--diff-filter=U") {
 		return nil, errors.New("unresolved conflicts remain after union resolution")
+	}
+	if plan[doc] == "table" && !generated {
+		return notes, nil
+	}
+	// Even a clean text merge can leave the table out of date. If a separate
+	// generator ran, re-read its final index and check provenance again.
+	mode, id, err := indexFile(doc)
+	if err != nil || id == "" {
+		return notes, err
+	}
+	old, err := blob(id)
+	if err != nil || !bytes.Contains(old, []byte("<!-- config-table:")) {
+		return notes, err
+	}
+	data, err := tableInputs()
+	if err != nil {
+		return nil, err
+	}
+	text, err := mergetable.Refresh(old, data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v, %w", doc, err, errNotMechanical)
+	}
+	if !bytes.Equal(old, text) {
+		if matchesAny(doc, rules.forbidden) {
+			return nil, fmt.Errorf("%s is blocked by merge.forbidden_files, %w", doc, errNotMechanical)
+		}
+		if err := stage(doc, mode, text); err != nil {
+			return nil, err
+		}
+		notes = append(notes, doc+" config table regenerated")
 	}
 	return notes, nil
 }

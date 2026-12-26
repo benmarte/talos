@@ -18,6 +18,7 @@ import (
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/engine"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/hostauth"
 	"github.com/benmarte/talos/internal/leases"
 	"github.com/benmarte/talos/internal/router"
 )
@@ -112,6 +113,13 @@ func runDriver(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			Hooks: control.AbortHooks{ReleaseLeases: releaseStoppedLeases, ClearLane: clearStoppedLane, RunEnd: logStoppedRun},
 		}
 		if handled, code := cli.Run(ctx, args); handled {
+			if code == 0 && args[0] == "--stop" && (len(args) == 1 || len(args) == 2 && args[1] == "--now") {
+				// An unreadable profile or stale policy cannot veto a stop.
+				env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TALOS_RUN_") })
+				if cfg, err := config.Load(ctx, ".", env); err == nil {
+					_ = hostauth.Forget(ctx, ".", env, cfg)
+				}
+			}
 			return code
 		}
 		return pipelineStop(stdout, "usage", 2)

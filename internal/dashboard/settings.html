@@ -1,0 +1,2154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#060a14">
+<!-- Not no-referrer: a browser would then send "Origin: null" with a POST, which the settings handler refuses. -->
+<meta name="referrer" content="same-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Talos · Settings</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #060a14;
+  --bg-2: #090f1d;
+  --panel: #0c1425;
+  --panel-2: #111b30;
+  --raised: #17233d;
+  --line: #1b2740;
+  --line-2: #2c3b5a;
+  --control: #62749a;
+  --ink: #e9eef7;
+  --mute: #a7b3c8;
+  --faint: #8f9cb4;
+  --cyan: #3de0ff;
+  --violet: #a99bff;
+  --mint: #3df5a6;
+  --amber: #ffb547;
+  --red: #ff8093;
+  --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --display: "Space Grotesk", "Avenir Next", Avenir, ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --head-h: 68px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html {
+  background: var(--bg);
+  scroll-padding-top: calc(var(--head-h) + 16px);
+  scroll-padding-bottom: 110px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  font: 400 15px/1.5 var(--sans);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(900px 420px at 12% -80px, rgba(61, 224, 255, .10), transparent 70%),
+    radial-gradient(900px 460px at 92% -60px, rgba(169, 155, 255, .10), transparent 70%);
+  background-repeat: no-repeat;
+}
+
+h1, h2, h3, h4, p, ul, ol, dl, dd, fieldset, legend { margin: 0; padding: 0; }
+fieldset { border: 0; min-width: 0; }
+ul, ol { list-style: none; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+code, .mono { font-family: var(--mono); overflow-wrap: anywhere; }
+
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+[tabindex="-1"]:focus { outline: none; }
+
+.sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.skip {
+  position: absolute; left: 12px; top: -80px; z-index: 30;
+  padding: 10px 16px; border-radius: 8px;
+  background: var(--cyan); color: #04121a; font-weight: 600; text-decoration: none;
+}
+.skip:focus { top: 12px; }
+.wrap { width: 100%; max-width: 1280px; margin: 0 auto; padding: 0 28px; }
+
+/* ── header ─────────────────────────────────────────────────────────────── */
+.top {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(6, 10, 20, .94);
+  border-bottom: 1px solid var(--line);
+}
+.top .wrap {
+  display: flex; align-items: center; gap: 12px 20px;
+  min-height: var(--head-h); padding-top: 10px; padding-bottom: 10px;
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand svg { flex: none; display: block; }
+.brand h1 { display: flex; align-items: baseline; gap: 12px; font-size: 15px; font-weight: 400; line-height: 1.2; }
+.wordmark { font: 700 17px/1 var(--display); letter-spacing: .24em; }
+.brand-sub { color: var(--mute); white-space: nowrap; }
+.top-right { margin-left: auto; display: flex; align-items: center; gap: 12px; min-width: 0; }
+.conn {
+  display: inline-flex; align-items: center; gap: 9px; white-space: nowrap;
+  padding: 7px 14px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: var(--panel);
+  font: 500 13px/1.3 var(--mono);
+}
+.conn i { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; }
+.conn[data-state="edit"] { border-color: #1d5663; background: #0b222c; }
+.conn[data-state="edit"] i { background: var(--cyan); }
+.conn[data-state="read"] { border-color: #6b4d1a; background: #1d1609; }
+.conn[data-state="read"] i { background: var(--amber); border-radius: 2px; }
+
+/* ── controls ───────────────────────────────────────────────────────────── */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 8px 16px; border-radius: 9px; max-width: 100%;
+  border: 1px solid var(--control); background: var(--panel-2); color: var(--ink);
+  font-weight: 500; text-decoration: none; text-align: center; overflow-wrap: anywhere;
+}
+.btn:hover:not(:disabled) { border-color: var(--cyan); background: var(--raised); }
+.btn.main { border-color: var(--cyan); background: #0d3441; }
+.btn.main:hover:not(:disabled) { background: #12485a; }
+.btn.danger { border-color: #a14557; background: #230f17; }
+.btn.danger:hover:not(:disabled) { border-color: var(--red); }
+.switch { justify-content: flex-start; max-width: 340px; }
+.switch b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.4 var(--mono); }
+.switch span { color: var(--mute); font-weight: 400; }
+.link {
+  display: inline-block; min-height: 32px; padding: 5px 2px; border: 0; background: none; color: var(--cyan);
+  font: 600 13.5px/20px var(--sans); text-align: left;
+  text-decoration: underline; text-decoration-color: rgba(61, 224, 255, .45); text-underline-offset: 3px;
+}
+.link:hover:not(:disabled) { text-decoration-color: currentColor; }
+
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field > span { color: var(--mute); font-size: 13px; line-height: 1.3; }
+.in {
+  width: 100%; min-height: 44px; padding: 8px 12px;
+  border: 1px solid var(--control); border-radius: 9px; background: var(--bg-2);
+  font-size: 16px; /* smaller makes a phone zoom in on focus */
+}
+.in:hover:not(:disabled) { border-color: var(--cyan); }
+.in[aria-invalid="true"] { border-color: var(--red); }
+.in.code { font-family: var(--mono); font-size: 16px; line-height: 1.5; }
+textarea.in { display: block; resize: vertical; }
+.acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+
+/* ── panels and notices ─────────────────────────────────────────────────── */
+main { padding-top: 24px; padding-bottom: 48px; }
+.panel { min-width: 0; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.panel h2, .title { font: 600 20px/1.3 var(--display); overflow-wrap: anywhere; }
+.panel h3 { font: 600 16px/1.4 var(--display); overflow-wrap: anywhere; }
+.sub { color: var(--mute); font-size: 14px; overflow-wrap: anywhere; }
+.stack > * + * { margin-top: 12px; }
+.notice { margin-bottom: 14px; padding: 12px 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); overflow-wrap: anywhere; }
+.notice.warn { border-color: #6b4d1a; background: #1a1409; }
+.notice.bad { border-color: #6d2c3a; background: #230f17; }
+.notice.good { border-color: #1b5a43; background: #0a231b; }
+.notice ul { margin-top: 6px; padding-left: 18px; list-style: disc; }
+.notice .acts { margin-top: 10px; }
+
+/* ── project picker ─────────────────────────────────────────────────────── */
+#picker { margin-bottom: 18px; }
+.picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.pick { display: block; width: 100%; min-height: 64px; padding: 10px 14px; border: 1px solid var(--line-2); border-radius: 11px; background: var(--bg-2); text-align: left; }
+.pick:hover:not(:disabled) { border-color: var(--cyan); }
+.pick[aria-current="true"] { border-color: var(--violet); background: #17143a; }
+.pick b { display: block; font: 600 14.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+.pick small { display: block; color: var(--mute); font-size: 13px; overflow-wrap: anywhere; }
+
+/* ── the head of a view ─────────────────────────────────────────────────── */
+.view-head { margin-bottom: 16px; }
+.view-head h2 { font: 700 26px/1.25 var(--display); overflow-wrap: anywhere; }
+.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.card { position: relative; }
+.card::before { content: ""; position: absolute; inset: 0 20px auto; height: 2px; background: var(--tone, var(--line-2)); }
+.card h3 { color: var(--mute); font: 500 14px/1.4 var(--sans); }
+.card .big { margin: 4px 0; font: 700 24px/1.25 var(--display); overflow-wrap: anywhere; }
+.c-cyan { --tone: var(--cyan); }
+.c-violet { --tone: var(--violet); }
+.c-mint { --tone: var(--mint); }
+.radio { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; }
+.radio:hover { background: var(--panel-2); }
+.radio input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--cyan); }
+.radio:has(input:checked) { border-color: #1d5663; background: #0b222c; }
+.radio small { display: block; color: var(--mute); font-size: 13px; line-height: 1.4; }
+.files li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.files code { font-size: 13px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  display: inline-block; padding: 2px 10px; border-radius: 13px;
+  border: 1px solid var(--line-2); color: var(--mute); background: var(--bg-2);
+  max-width: 100%; font: 500 13px/20px var(--sans); overflow-wrap: anywhere;
+}
+.chip[data-tone="cyan"] { color: var(--cyan); border-color: #1d5663; background: #0b222c; }
+.chip[data-tone="mint"] { color: var(--mint); border-color: #1b5a43; background: #0a231b; }
+.chip[data-tone="amber"] { color: var(--amber); border-color: #6b4d1a; background: #1d1609; }
+.chip[data-tone="red"] { color: var(--red); border-color: #6d2c3a; background: #230f17; }
+.chip[data-tone="violet"] { color: var(--violet); border-color: #41397a; background: #17143a; }
+
+/* ── finding a setting ──────────────────────────────────────────────────── */
+.tools { display: grid; grid-template-columns: minmax(0, 1fr) 230px; align-items: end; gap: 12px 16px; margin-top: 24px; }
+.group-pick { display: none; }
+.cols { display: grid; grid-template-columns: 232px minmax(0, 1fr); align-items: start; gap: 24px; margin-top: 18px; }
+.nav { position: sticky; top: calc(var(--head-h) + 16px); max-height: calc(100vh - var(--head-h) - 32px); overflow-y: auto; }
+.nav button {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 8px 12px;
+  border: 1px solid transparent; border-radius: 10px; background: none; text-align: left;
+}
+.nav button:hover { background: var(--panel); }
+.nav button[aria-current="true"] { border-color: var(--violet); background: #17143a; }
+.nav small { margin-left: auto; color: var(--mute); font: 400 13px/1 var(--mono); white-space: nowrap; }
+.nav small.on { color: var(--violet); font-weight: 600; }
+
+/* ── one setting ────────────────────────────────────────────────────────── */
+.sec + .sec { margin-top: 28px; }
+.sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin-bottom: 10px; }
+.rows { display: grid; gap: 10px; }
+.row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 26px;
+  padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel);
+}
+.row[data-state="edited"] { border-color: #4a4190; }
+.row[data-state="bad"] { border-color: #a14557; }
+.row h4 { margin-bottom: 6px; font: 600 15.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+.row .help { margin-bottom: 8px; color: var(--mute); font-size: 14px; }
+.row .now { font-size: 14px; overflow-wrap: anywhere; }
+.row .now span { color: var(--mute); }
+.row .chips { margin-bottom: 8px; }
+.hint { margin-top: 6px; color: var(--mute); font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.hint.warn { color: var(--amber); }
+.err { margin-top: 6px; color: var(--red); font-size: 14px; }
+.row .acts { gap: 0 16px; margin-top: 2px; }
+.stored { padding: 9px 12px; border: 1px dashed var(--line-2); border-radius: 9px; font-size: 14px; }
+.origin { grid-column: 1 / -1; }
+.origin summary { display: inline-flex; align-items: center; min-height: 32px; color: var(--cyan); font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.origin dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 18px; margin: 6px 0; padding: 12px 14px; border-radius: 10px; background: var(--bg-2); font-size: 14px; }
+.origin dt { color: var(--mute); }
+.origin dd { overflow-wrap: anywhere; }
+.origin dd small { display: block; color: var(--mute); font-size: 13px; }
+.add { margin-top: 16px; }
+.add .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.empty { padding: 36px 24px; border: 1px dashed var(--line-2); border-radius: 14px; text-align: center; }
+.empty p { max-width: 54ch; margin: 6px auto 14px; color: var(--mute); }
+
+/* ── raw JSON, stale files and the review ───────────────────────────────── */
+.raw-text { min-height: 55vh; white-space: pre; overflow: auto; tab-size: 2; }
+.diff { display: grid; gap: 10px; }
+.diff > li { padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 11px; background: var(--bg-2); }
+.diff b { display: block; font: 600 14.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+.diff dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 16px; margin-top: 6px; font-size: 14px; }
+.diff dt { color: var(--mute); }
+.diff dd { font-family: var(--mono); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff dd.new { color: var(--mint); }
+.probs { display: grid; gap: 10px; }
+.probs > li { padding: 10px 14px; border: 1px solid #6b4d1a; border-radius: 11px; background: #1a1409; overflow-wrap: anywhere; }
+.probs > li.error { border-color: #6d2c3a; background: #230f17; }
+#review > * + *, #stale > * + *, #raw > * + * { margin-top: 16px; }
+
+/* ── the bar that holds the unsaved changes ─────────────────────────────── */
+.bar { position: sticky; bottom: 0; z-index: 15; border-top: 1px solid #41397a; background: rgba(15, 14, 40, .97); }
+.bar .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-top: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.bar p { flex: 1 1 260px; }
+.foot { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--mute); font-size: 14px; }
+.foot p { max-width: 90ch; }
+.foot p + p { margin-top: 6px; }
+
+@media (max-width: 980px) {
+  .wrap { padding: 0 20px; }
+  .cards { grid-template-columns: minmax(0, 1fr); }
+  .cols { grid-template-columns: minmax(0, 1fr); }
+  .nav { display: none; }
+  .group-pick { display: flex; }
+  .tools { grid-template-columns: 1fr 1fr; }
+  .tools .field:first-child { grid-column: 1 / -1; }
+  .brand-sub { display: none; }
+}
+@media (max-width: 700px) {
+  :root { --head-h: 124px; }
+  .top .wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .top-right { display: contents; }
+  .conn, .to-dash { justify-self: end; }
+  .switch { max-width: none; min-width: 0; }
+  .switch span { white-space: nowrap; }
+  .row { grid-template-columns: minmax(0, 1fr); padding: 14px; }
+  .add .grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .switch span { display: none; }
+  .wrap { padding: 0 14px; }
+  main { padding-top: 16px; }
+  .panel { padding: 14px; }
+  .card::before { inset: 0 14px auto; }
+  .view-head h2 { font-size: 21px; }
+  .tools { grid-template-columns: minmax(0, 1fr); }
+  .origin dl, .diff dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .origin dd, .diff dd { margin-bottom: 8px; }
+  .bar .btn { flex: 1 1 auto; }
+}
+@media (max-height: 520px) {
+  .top, .bar { position: static; }
+  html { scroll-padding: 12px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+@media (forced-colors: active) {
+  .conn i { forced-color-adjust: none; background: Highlight; }
+  .nav button[aria-current="true"], .pick[aria-current="true"], .radio:has(input:checked), .row[data-state="edited"] { border-color: Highlight; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main" id="skip">Skip to the settings</a>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <svg width="42" height="42" viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="mark-edge" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#3de0ff"/>
+            <stop offset="1" stop-color="#a99bff"/>
+          </linearGradient>
+        </defs>
+        <path d="M24 3 42.2 13.5v21L24 45 5.8 34.5v-21Z" fill="#0c1425" stroke="url(#mark-edge)" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M24 9.2 36.8 16.6v14.8L24 38.8 11.2 31.4V16.6Z" stroke="#2c3b5a" stroke-width="1.2" stroke-linejoin="round"/>
+        <path d="M16 18.5h16M24 18.5v13.5" stroke="#e9eef7" stroke-width="3.4" stroke-linecap="round"/>
+      </svg>
+      <h1><span class="wordmark">TALOS</span> <span class="brand-sub">Settings</span></h1>
+    </div>
+    <div class="top-right">
+      <span class="conn" id="mode" data-state="wait"><i></i><span id="mode-text">Loading</span></span>
+      <button type="button" class="btn switch" id="switch" aria-expanded="false" aria-controls="picker" disabled><span>Showing</span> <b id="switch-name">–</b></button>
+      <a class="btn to-dash" id="to-dash" href="/">Dashboard</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap" id="main" tabindex="-1">
+  <noscript><div class="notice warn"><p>This page needs JavaScript to read the settings from the local server.</p></div></noscript>
+
+  <div class="notice warn" id="leave" hidden>
+    <p id="leave-text"></p>
+    <div class="acts"><a class="btn danger" id="leave-go" href="/">Leave and lose them</a><button type="button" class="btn" id="leave-stay">Stay here</button></div>
+  </div>
+
+  <section class="panel stack" id="picker" aria-labelledby="picker-title" hidden>
+    <h2 id="picker-title">Choose what to edit</h2>
+    <label class="field"><span>Search projects by name or folder</span>
+      <input class="in" id="picker-q" type="search" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <p class="sub" id="picker-note" role="status"></p>
+    <ul class="picks" id="picker-list"></ul>
+  </section>
+
+  <div id="notes"></div>
+
+  <section id="stale" aria-labelledby="stale-title" hidden></section>
+  <section id="review" aria-labelledby="review-title" hidden></section>
+  <section id="raw" aria-labelledby="raw-title" hidden></section>
+
+  <div id="page" hidden>
+    <div class="view-head"><h2 id="view-name" tabindex="-1"></h2><p class="sub" id="view-root"></p></div>
+    <div class="cards" id="cards"></div>
+    <div class="tools" role="search" aria-label="Settings">
+      <label class="field"><span>Search every setting</span>
+        <input class="in" id="q" type="search" maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <label class="field group-pick"><span>Section</span><select class="in" id="group-pick" autocomplete="off"></select></label>
+      <label class="field"><span>Show</span>
+        <select class="in" id="show" autocomplete="off">
+          <option value="">All settings</option>
+          <option value="set">Set in a file</option>
+          <option value="edited">Edited, not saved</option>
+          <option value="env">Set by the environment</option>
+        </select>
+      </label>
+    </div>
+    <div class="cols">
+      <nav class="nav" id="nav" aria-label="Sections"></nav>
+      <div id="list"></div>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <p>Order, strongest first: environment variable, me in this project, this project's file, me everywhere, built-in default. An active profile can also replace <code>agents</code> settings.</p>
+    <p>Nothing is written until you review the changes and press Save. Unsaved changes live in this tab only, so a reload drops them.</p>
+  </footer>
+</main>
+
+<div class="bar" id="bar" role="region" aria-label="Unsaved changes" hidden><div class="wrap" id="bar-in"></div></div>
+<div class="sr" id="say" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<script>
+(function () {
+'use strict';
+
+/* ── the local server's addresses ───────────────────────────────────────── */
+const API = '/api/settings';       // where the settings handler is mounted (its BasePath)
+const SESSION = '/api/session';
+const MASK = '<masked>';           // stands for a value the server never shows
+const MAX_BODY = 1048576;          // the handler's own limit for a request
+const WAIT_READ = 30000;
+const WAIT_CHECK = 60000;
+const WAIT_SAVE = 120000;
+const PICK_MAX = 60;               // projects drawn at once
+
+/* ── words for the three places a value can be saved ────────────────────── */
+const SCOPES = {
+  repo: { name: 'This project', file: 'project', slot: 'project', about: 'The project\'s own file. It is committed, so everyone on the project gets it.' },
+  me: { name: 'Me, in this project', file: 'global', slot: 'me', about: 'Your user file, for this project only. It wins over the project\'s file and is never committed.' },
+  all: { name: 'Me, everywhere', file: 'global', slot: 'global', about: 'Your user file, for every project that does not set its own value.' }
+};
+const BELOW = { me: ['repo', 'all'], repo: ['all'], all: [] };
+const ABOVE = { me: [], repo: ['me'], all: ['me', 'repo'] };
+const FILES = { global: 'My user file', project: 'This project\'s file' };
+
+/* ── sections: every first word of a key belongs to one ─────────────────── */
+const GROUPS = [
+  ['agents', 'Agents & models', ['agents', 'execution']],
+  ['stages', 'Stages & roles', ['roles', 'pipeline', 'design', 'observers']],
+  ['verify', 'Verify & tests', ['verify', 'tests', 'qa']],
+  ['review', 'Review & docs', ['review', 'developer', 'docs', 'pr']],
+  ['merge', 'Merge & CI', ['merge', 'ci']],
+  ['board', 'Board & issues', ['board', 'issues']],
+  ['notify', 'Notifications', ['notifications', 'comments']],
+  ['limits', 'Limits & lanes', ['limits', 'spend', 'admission', 'run']],
+  ['repo', 'Repository', ['base_branch', 'repo', 'vcs', 'identity', 'markers']],
+  ['local', 'Hooks & local pages', ['hooks', 'events', 'map', 'dashboard', 'retro']],
+  ['other', 'Other settings', []]
+];
+const GROUP_OF = new Map(GROUPS.flatMap(function (g) { return g[2].map(function (word) { return [word, g[0]]; }); }));
+
+/* ── known values and notes, from Talos v0.29.0's reference ─────────────────
+   The server sends neither, so a value that is not listed can still be typed. */
+const RUNNERS = ['claude', 'pi', 'codex', 'gemini', 'antigravity', 'custom'];
+const EFFORTS = ['low', 'medium', 'high', 'max'];
+const CHOICES = {
+  'agents.runner': RUNNERS,
+  'agents.mode': ['native', 'adapter', 'inline'],
+  'agents.subagents': ['auto', 'true', 'false'],
+  'agents.effort': EFFORTS,
+  'agents.restamp_effort': EFFORTS,
+  'agents.claude_permission_mode': ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'],
+  'vcs.provider': ['github', 'github-api', 'gitlab', 'azure', 'file'],
+  'vcs.source': ['git'],
+  'verify.qa_mode': ['local', 'ci'],
+  'verify.ci_scope': ['full', 'changed'],
+  'merge.method': ['squash', 'merge', 'rebase'],
+  'merge.queue': ['off', 'talos', 'github', 'native'],
+  'merge.queue_ci': ['pr', 'candidate'],
+  'merge.queue_lock': ['local', 'remote'],
+  'execution.isolation': ['worktree', 'branch'],
+  'execution.orchestrator': ['code', 'llm'],
+  'roles.docs_mode': ['auto', 'always'],
+  'design.approval': ['none', 'pm', 'owner'],
+  'qa.unverifiable': ['note', 'fail'],
+  'qa.browser': ['off', 'playwright'],
+  'pr.ready_gate': ['off', 'qa-local'],
+  'run.on_wait': ['exit', 'retry'],
+  'admission.mode': ['static', 'adaptive']
+};
+// Lists whose items are not plain strings.
+const JSON_LISTS = new Set(['observers', 'verify.targeted_commands', 'pipeline.role_pilot_issues']);
+const ROLES = ['validator', 'planner', 'pm', 'designer', 'developer', 'qa', 'docs', 'reviewer', 'security', 'adversarial'];
+
+const HELP = {
+  'agents.profile': 'The profile in use. A profile bundles a runner, mode, model and per-role choices under one name.',
+  'agents.runner': 'The command-line agent that runs each stage. "custom" runs the command in agents.runner_cmd.',
+  'agents.mode': 'Who starts a stage: the harness\'s own subagents, one command per stage, or the session itself.',
+  'agents.subagents': 'Whether stages run as native subagents. "auto" decides from the harness.',
+  'agents.runner_args': 'Extra arguments for the built-in runners.',
+  'agents.runner_cmd': 'The command a custom runner uses. The prompt arrives on standard input.',
+  'agents.claude_allowed_tools': 'Permission rules added to the scoped list each Claude stage gets.',
+  'agents.claude_permission_mode': 'Claude\'s permission mode. "bypassPermissions" removes every guard: use it only in a sandbox.',
+  'agents.model': 'A full model ID, or opus, sonnet or haiku. Unset, the session\'s model is used.',
+  'agents.model_from': 'The /v1/models address of a gateway to read the model from when a stage starts.',
+  'agents.model_match': 'A pattern that picks one model from the gateway\'s list.',
+  'agents.model_from_allow': 'Gateway hosts allowed besides this machine. Read from your user file only.',
+  'agents.restamp_model': 'The model for a short re-review of a change that was already approved.',
+  'agents.effort': 'Reasoning effort for every role.',
+  'agents.restamp_effort': 'Reasoning effort for a short re-review.',
+  'agents.fallback': 'One to five runners or profiles to try in order when a provider fails.',
+  'agents.provider_down_s': 'Seconds that a provider that failed is passed over before it is tried again.',
+  'agents.stage_timeout_s': 'Seconds one attempt at a stage may take. 0 turns the limit off.',
+  'agents.context_window': 'Caps a stage\'s context window, in tokens.',
+  'agents.capture_usage': 'Records the tokens each attempt used.',
+  'agents.claude_api_credits': 'Runs Claude stages on the plan\'s monthly API credits first.',
+  'execution.isolation': 'The working copy a stage gets: its own worktree, or a branch in this checkout.',
+  'execution.worktree_warn_threshold': 'Warns at the end of a run when more idle worktrees than this are left.',
+  'execution.orchestrator': 'What drives the stages: Talos\'s code, or the model itself.',
+  'execution.context_budget_tokens': 'With the model driving: the session size, in tokens, at which no new issue starts. 0 turns it off.',
+  'roles.validator': 'Checks that the issue is clear enough to build.',
+  'roles.pm': 'Writes the spec and its acceptance criteria.',
+  'roles.pm_skip_when_spec_present': 'Skips the spec stage when the issue already has a usable one.',
+  'roles.qa': 'Runs the acceptance tests on the PR.',
+  'roles.reviewer': 'Reviews the diff for correctness.',
+  'roles.security': 'Reviews the diff for security problems.',
+  'roles.adversarial': 'Tries to break the change after the security review.',
+  'roles.docs': 'Updates the docs that the change touches.',
+  'roles.docs_mode': '"always" runs the docs stage even when no documented path changed.',
+  'roles.planner': 'Splits an epic into issues.',
+  'roles.designer': 'Draws what the issue will build.',
+  'roles.fix_on_first_findings': 'Runs every review before QA, so one fix round comes first.',
+  'roles.independent_risk': 'Each specialist review is required only when its own paths changed.',
+  'roles.required_when.*': 'Paths that make this review role mandatory.',
+  'pipeline.consolidate_roles': 'Turns the automatic routing for independent risk policies on or off.',
+  'pipeline.role_pilot_issue': 'One issue number to try the combined roles on.',
+  'pipeline.role_pilot_issues': 'Issue numbers to try the combined roles on.',
+  'pipeline.risk_areas': 'Areas that get a threat review of the spec before the build.',
+  'pipeline.stages': 'Which stages run, and in what order.',
+  'pipeline.stage_when.*': 'Conditions under which this stage runs, such as labels:design.',
+  'design.approval': 'Who approves a design before the build: nobody, the PM stage, or the owner.',
+  'design.approvers': 'Accounts that may approve a design. Talos must run as a different one.',
+  'observers': 'Log and telemetry collectors around stages, as a list of objects.',
+  'verify.commands': 'Shell commands that verify a change, in order. The first failure stops.',
+  'verify.qa_mode': '"ci" trusts the required checks. "local" runs the tests here.',
+  'verify.targeted': 'While iterating, runs only the tests that cover the changed files.',
+  'verify.ci_scope': 'Whether the PR\'s CI runs every test or only those the change selects.',
+  'verify.ci_covers': 'Turn off when CI does not run all the verify commands.',
+  'verify.targeted_commands': 'How to run one test file of a stack Talos does not know.',
+  'verify.dev_tests': 'Commands that test the packages a developer touched.',
+  'verify.e2e': 'One end-to-end command that QA runs after every test criterion passes.',
+  'verify.guide': 'A repo file whose guidance is added to the QA prompt.',
+  'verify.e2e_artifacts.dir': 'Folder of the screenshots and videos the end-to-end run writes.',
+  'verify.e2e_artifacts.include': 'File-name patterns of the evidence to keep.',
+  'verify.e2e_artifacts.max_files': 'The most evidence files to keep.',
+  'verify.e2e_artifacts.max_mb': 'The most evidence to keep, in megabytes.',
+  'verify.walk.specs': 'Patterns of the end-to-end specs whose video is attached.',
+  'verify.walk.max_mb': 'The most video to attach, in megabytes.',
+  'verify.ready': 'Commands that bring the test environment up before each QA test run.',
+  'verify.teardown': 'Commands that take down an environment that a stopped run left up.',
+  'verify.ci_wait_s': 'Seconds to wait for the required checks.',
+  'verify.ci_requeue_stuck': 'Azure only: requeues a build check that is stuck, once.',
+  'verify.timeout_ms': 'Milliseconds one verify or CI wait may take.',
+  'tests.e2e_journeys': 'Specs of the critical browser journeys, as paths in the repo.',
+  'tests.budget.max_test_to_prod_ratio': 'The most test lines per line of production code. 0 turns the rule off.',
+  'tests.budget.free_test_lines': 'Test lines allowed before the ratio is judged.',
+  'tests.budget.forbid_ticket_named_files': 'Refuses test files named after a ticket.',
+  'tests.budget.forbid_ticket_named_funcs': 'Refuses test functions named after a ticket.',
+  'tests.budget.browser_specs_only_for_journeys': 'Allows new browser specs only for the listed journeys.',
+  'tests.budget.override_label': 'A label that lets a PR past the test budget.',
+  'qa.unverifiable': 'What a criterion that QA cannot check does: a note for a person, or a failure.',
+  'qa.browser': 'Gives QA, developer and designer stages a Playwright browser.',
+  'review.guide': 'A repo file whose guidance is added to the review prompts.',
+  'developer.checklist': 'A repo file whose guidance is added to the developer prompt.',
+  'docs.paths': 'Paths whose changes need the docs stage.',
+  'pr.draft': 'Opens the PR as a draft, so CI runs once after the reviews.',
+  'pr.ready_gate': '"qa-local" runs QA on the draft before it is marked ready.',
+  'merge.auto': 'Merges once every gate passes. Off leaves the merge to a person.',
+  'merge.method': 'How a PR is merged.',
+  'merge.required_checks': 'CI checks that must pass before a merge.',
+  'merge.forbidden_files': 'Patterns no PR may touch, added to the built-in ones.',
+  'merge.forbidden_files_replace': 'Uses only your patterns. This drops the built-in secret protection.',
+  'merge.forbidden_files_allow': 'Paths exempt from the forbidden files, such as .env.example.',
+  'merge.union_paths': 'Files where a conflict may keep both sides.',
+  'merge.generated_paths': 'Generated files that are rebuilt instead of merged.',
+  'merge.generate_command': 'The command that rebuilds the generated files.',
+  'merge.auto_sync': 'Brings a PR up to date when its base has moved.',
+  'merge.require_current_base': 'Merges only a PR that is up to date with its base.',
+  'merge.queue': 'The merge queue: none, Talos\'s own, GitHub\'s, or the provider\'s.',
+  'merge.queue_ci': 'Whether each PR runs CI itself, or only the queue\'s candidate does.',
+  'merge.queue_batch': 'The most PRs one queue candidate holds.',
+  'merge.queue_parallel': 'How many candidates are built at once.',
+  'merge.queue_branch_prefix': 'The start of a candidate branch\'s name.',
+  'merge.queue_timeout_s': 'Seconds a candidate waits for its checks. Unset, Talos works it out from past runs.',
+  'merge.queue_timeout_factor': 'The margin over past CI times when no timeout is set.',
+  'merge.queue_retry': 'How many times failed checks are run again before a PR is taken out.',
+  'merge.queue_lock': 'One queue pass per base on this machine, or across every machine.',
+  'merge.queue_lock_ttl_s': 'Seconds before a lock whose holder stopped can be taken over.',
+  'merge.queue_solo_labels': 'A PR with one of these labels is batched alone.',
+  'merge.queue_solo_paths': 'A PR that changes one of these paths is batched alone.',
+  'merge.queue_precheck': 'A command run on each candidate before it is pushed.',
+  'merge.queue_precheck_timeout_s': 'Seconds one precheck may take.',
+  'ci.parallel_with_qa': 'Runs CI beside QA instead of before it.',
+  'ci.known_flakes': 'Checks known to fail at random. The merge queue runs them once more.',
+  'board.enabled': 'Moves cards on the project board.',
+  'board.stage_label': 'Shows an issue\'s current stage as a label on its card.',
+  'board.url': 'The board\'s web address, for the status line\'s link.',
+  'board.project_number': 'The project board\'s number. Unset, the board is not updated.',
+  'board.owner': 'Who owns the board. The repo\'s owner when unset.',
+  'board.token_command': 'A command that prints a token for board calls only.',
+  'board.status_field': 'The name of the board\'s status field.',
+  'board.iteration_field': 'The name of the board\'s sprint field.',
+  'board.status_map.*': 'Your column\'s name for this pipeline status.',
+  'issues.label_filter': 'The label of issues Talos may pick up.',
+  'issues.skip_labels': 'Labels of issues Talos leaves alone.',
+  'issues.findings_label': 'The label of filed review findings, which are not picked up.',
+  'issues.assignee': 'Who issues and PRs are assigned to: self, a login, or none.',
+  'issues.claim': 'Works only on issues assigned to you.',
+  'issues.prefer_current_sprint': 'Picks the current sprint\'s issues first.',
+  'notifications.slack.webhook': 'Where to read the Slack webhook, as env:NAME. Unset, Talos looks for SLACK_WEBHOOK_URL.',
+  'notifications.discord.webhook': 'Where to read the Discord webhook, as env:NAME. Unset, Talos looks for DISCORD_WEBHOOK_URL.',
+  'notifications.teams.webhook': 'Where to read the Teams webhook, as env:NAME. Unset, Talos looks for TEAMS_WEBHOOK_URL.',
+  'notifications.slack.bot_token': 'Where to read the Slack bot token, as env:NAME. Unset, Talos looks for SLACK_BOT_TOKEN.',
+  'notifications.discord.bot_token': 'Where to read the Discord bot token, as env:NAME. Unset, Talos looks for DISCORD_BOT_TOKEN.',
+  'notifications.buzz.bot_key': 'Where to read the Buzz bot key, as env:NAME. Unset, Talos looks for BUZZ_BOT_PRIVATE_KEY.',
+  'notifications.cmd': 'A command run for each notification, with JSON on its standard input.',
+  'notifications.cmd_timeout_s': 'Seconds that command may take.',
+  'notifications.buzz_relay': 'The address of the Buzz relay.',
+  'notifications.buzz_timeout_s': 'Seconds one call to the Buzz relay may take.',
+  'limits.max_fix_attempts': 'Attempts in a row at one blocking stage.',
+  'limits.max_total_dispatches': 'Developer rounds per issue in all. It never resets.',
+  'limits.max_conflict_rounds': 'Rounds that merge the base branch into a conflicting PR.',
+  'limits.same_area_rounds': 'Rounds in which one reviewer cites the same file before you are asked.',
+  'limits.max_retries': 'Retries of a rate-limited network call.',
+  'limits.tokens_per_issue': 'The most tokens one issue may use.',
+  'limits.warn_at': 'The share of the token limit at which to warn, up to 1.',
+  'spend.comment': 'Posts the token table on the PR.',
+  'run.lanes_dir': 'Where automatic lanes are created. Unset, the folder above the repo.',
+  'run.max_lanes': 'The most lanes created automatically.',
+  'run.on_wait': 'What a run does when it must wait: end, or try again.',
+  'admission.mode': '"adaptive" lowers the limit while this machine is under load.',
+  'admission.verify_slots': 'Verifications that may run at once on this machine. 0 is no limit.',
+  'admission.provider_slots': 'Attempts that may run at once per profile or runner, such as claude=3.',
+  'base_branch': 'The branch that PRs target.',
+  'vcs.provider': 'Where the code is hosted, and which tool talks to it.',
+  'vcs.token_env': 'The environment variable that holds the token.',
+  'vcs.token_command': 'A command that prints a short-lived token.',
+  'vcs.commit_author': 'The author of every commit a stage makes, as Name <email>.',
+  'vcs.azure.org_url': 'The Azure DevOps organization\'s address.',
+  'vcs.azure.project': 'The Azure DevOps project.',
+  'vcs.azure.work_item_type': 'The type of work item Talos creates.',
+  'vcs.azure.area_path': 'The area path of new work items.',
+  'vcs.file.source.path': 'The Markdown file that holds the work items.',
+  'identity.name': 'The login you claim issues under.',
+  'markers.trusted_authors': 'More logins whose approval markers count.',
+  'markers.verify_authors': 'Counts approval markers from trusted logins only.',
+  'hooks.pre_dispatch': 'A command run before every stage prompt. Its output is added to the prompt.',
+  'hooks.post_stage': 'A command run after every verdict, approval, block and merge.',
+  'hooks.timeout_s': 'Seconds a hook may take.',
+  'events.enabled': 'Writes the events log.',
+  'events.path': 'Where the events log is written.',
+  'dashboard.autostart': 'Lets the status line start the dashboard.',
+  'dashboard.port': 'Pins the dashboard to one port.',
+  'retro.propose': 'Lets the retro file up to three proposed issues.',
+  'retro.every_merges': 'Runs the retro after this many merges.'
+};
+
+/* ── state ──────────────────────────────────────────────────────────────── */
+const S = {
+  session: null, schemaRead: false, exact: new Set(), templates: [],
+  views: new Map(),      // slug -> its context; '' is the user file alone
+  ctx: null, screen: 'load', busy: '', asked: 0,
+  group: 'agents', q: '', show: '', discard: false, rawFile: '', rows: new Map()
+};
+let ids = 0;
+
+function $(id) { return document.getElementById(id); }
+function isObject(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+/* ── DOM helpers: text only ever goes in through textContent ────────────── */
+// A character that hides or reorders text is written out, so a value reads as it is.
+function visible(text) {
+  return String(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, function (c) {
+    return '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0');
+  });
+}
+function make(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) { node.className = cls; }
+  if (text !== undefined) { node.textContent = visible(text); }
+  return node;
+}
+function put(parent) {
+  for (let i = 1; i < arguments.length; i++) { if (arguments[i]) { parent.append(arguments[i]); } }
+  return parent;
+}
+function button(text, run, cls) {
+  const node = make('button', cls || 'btn', text);
+  node.type = 'button';
+  node.addEventListener('click', run);
+  return node;
+}
+function chip(text, tone) {
+  const node = make('span', 'chip', text);
+  if (tone) { node.dataset.tone = tone; }
+  return node;
+}
+function pair(list, term, detail, cls) { put(list, make('dt', '', term), detail instanceof Node ? detail : make('dd', cls || '', detail)); }
+function newId(name) { ids++; return name + '-' + ids; }
+function say(text) { $('say').textContent = ''; window.setTimeout(function () { $('say').textContent = visible(text); }, 50); }
+
+/* ── talking to the server, on this page's own origin only ──────────────── */
+class Failure extends Error {
+  constructor(kind, message, more) {
+    super(message);
+    this.kind = kind; // network, shape, http or refused
+    this.status = 0; this.reason = ''; this.errors = []; this.warnings = [];
+    Object.assign(this, more);
+  }
+}
+function httpText(status) {
+  if (status === 403) { return 'The server refused this request. Your session here may have ended.'; }
+  if (status === 404) { return 'The server has nothing at this address.'; }
+  if (status === 413) { return 'The changes are too large to send in one request.'; }
+  return 'The server answered with an error (' + status + ').';
+}
+function entries(list) {
+  return (Array.isArray(list) ? list : []).filter(isObject).map(function (one) {
+    return { key: typeof one.key === 'string' ? one.key : '', line: Number.isInteger(one.line) ? one.line : 0,
+      message: typeof one.message === 'string' && one.message ? one.message : 'The server gave no reason.' };
+  });
+}
+async function ask(path, body, wait) {
+  const control = new AbortController();
+  const timer = window.setTimeout(function () { control.abort(); }, wait || WAIT_READ);
+  const options = { method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    referrerPolicy: 'same-origin', signal: control.signal, headers: { Accept: 'application/json' } };
+  if (body !== undefined && body !== null) {
+    options.method = 'POST';
+    options.body = body;
+    options.headers['Content-Type'] = 'application/json';
+    options.headers['X-CSRF-Token'] = S.session.csrf;
+  }
+  let response, text;
+  try {
+    response = await fetch(path, options);
+    text = await response.text();
+  } catch (err) {
+    throw new Failure('network', 'The local server did not answer.');
+  } finally {
+    window.clearTimeout(timer);
+  }
+  let data;
+  try { data = JSON.parse(text); } catch (err) { data = undefined; }
+  if (response.ok) {
+    if (!isObject(data)) { throw new Failure('shape', 'The server\'s answer was not in the form this page expects.', { status: response.status }); }
+    return data;
+  }
+  if (isObject(data) && data.ok === false && Array.isArray(data.errors)) {
+    const errors = entries(data.errors);
+    throw new Failure('refused', errors.length ? errors[0].message : httpText(response.status),
+      { status: response.status, reason: String(data.reason || ''), errors: errors, warnings: entries(data.warnings) });
+  }
+  throw new Failure('http', httpText(response.status), { status: response.status });
+}
+async function readSession() {
+  const raw = await ask(SESSION);
+  if (typeof raw.csrf !== 'string' || typeof raw.writable !== 'boolean') {
+    throw new Failure('shape', 'The session\'s answer was not in the form this page expects.');
+  }
+  // Without a token every POST would be refused, so such a session only reads.
+  S.session = { csrf: raw.csrf, writable: raw.writable && raw.csrf !== '', project: typeof raw.project === 'string' ? raw.project : '' };
+}
+function escapePath(slug) { return slug.split('/').map(encodeURIComponent).join('/'); }
+
+/* ── the key table: which names are known, and how a "*" key is sent ────── */
+// A request writes a dot inside a name as %2E and a percent sign as %25.
+function escapeName(name) { return name.replace(/%/g, '%25').replace(/\./g, '%2E'); }
+function readSchema(raw) {
+  if (!Array.isArray(raw.keys)) { throw new Failure('shape', 'The list of settings was not in the form this page expects.'); }
+  S.exact = new Set();
+  S.templates = [];
+  raw.keys.forEach(function (one) {
+    if (!isObject(one) || typeof one.key !== 'string') { return; }
+    const star = one.key.indexOf('*');
+    if (star < 0) { S.exact.add(one.key); return; }
+    if (one.key === 'projects.*' || one.type === 'map') { return; }
+    S.templates.push({ key: one.key, type: String(one.type), scope: String(one.scope), derived: one.derived === true,
+      preset: one.default === null ? undefined : one.default, prefix: one.key.slice(0, star), suffix: one.key.slice(star + 1) });
+  });
+  S.schemaRead = true;
+}
+function templateOf(key) {
+  if (S.exact.has(key)) { return null; }
+  return S.templates.find(function (t) {
+    return key.length > t.prefix.length + t.suffix.length && key.startsWith(t.prefix) && key.endsWith(t.suffix);
+  }) || null;
+}
+function wireOf(key, template) {
+  if (!template) { return key.replace(/%/g, '%25'); }
+  return template.prefix + escapeName(key.slice(template.prefix.length, key.length - template.suffix.length)) + template.suffix;
+}
+
+/* ── reading a View ─────────────────────────────────────────────────────── */
+function known(value) { return value === null ? undefined : value; }
+function newRow(key, type, scope) {
+  const template = templateOf(key), first = key.split('.')[0];
+  return { key: key, type: type, scope: scope, wire: wireOf(key, template), generic: template ? template.key : key,
+    group: GROUP_OF.get(first) || 'other', env: '', envSet: false, derived: false, preset: undefined, effective: undefined,
+    values: { global: undefined, me: undefined, project: undefined } };
+}
+function readView(raw, slug) {
+  if (!Array.isArray(raw.keys) || !isObject(raw.files) || String(raw.project || '') !== slug) {
+    throw new Failure('shape', 'The settings were not in the form this page expects.');
+  }
+  const view = { files: {}, root: typeof raw.root === 'string' ? raw.root : '', rows: new Map(), reports: false,
+    problems: (Array.isArray(raw.problems) ? raw.problems : []).filter(function (p) { return typeof p === 'string'; }),
+    profiles: (Array.isArray(raw.profiles) ? raw.profiles : []).filter(function (p) { return typeof p === 'string'; }),
+    run: isObject(raw.run) ? { slug: String(raw.run.slug), issue: String(raw.run.issue) } : null, runUnknown: raw.run_unknown === true };
+  ['global', 'project'].forEach(function (name) {
+    const file = raw.files[name];
+    if (isObject(file) && typeof file.path === 'string' && typeof file.sha256 === 'string') { view.files[name] = { path: file.path, sha256: file.sha256 }; }
+  });
+  raw.keys.forEach(function (one) {
+    if (!isObject(one) || typeof one.key !== 'string' || !one.key) { return; }
+    const row = newRow(one.key, String(one.type), String(one.scope));
+    row.env = typeof one.env === 'string' ? one.env : '';
+    row.envSet = one.env_set === true;
+    row.derived = one.derived === true;
+    row.preset = known(one.default);
+    row.effective = known(one.effective);
+    row.values = { global: known(one.global), me: known(one.me), project: known(one.project) };
+    if (row.effective !== undefined) { view.reports = true; }
+    view.rows.set(row.key, row);
+  });
+  // `verify` is the older spelling of verify.commands. Its row reads both, and a
+  // save under verify.commands changes whichever one the file has: one row is enough.
+  const old = view.rows.get('verify'), commands = view.rows.get('verify.commands');
+  if (old && commands) {
+    ['global', 'me', 'project'].forEach(function (slot) { if (commands.values[slot] === undefined) { commands.values[slot] = old.values[slot]; } });
+    if (commands.effective === undefined && Array.isArray(old.effective)) { commands.effective = old.effective; }
+    view.rows.delete('verify');
+  }
+  return view;
+}
+function readRaw(raw, file) {
+  if (raw.file !== file || typeof raw.path !== 'string' || typeof raw.text !== 'string') {
+    throw new Failure('shape', 'The file\'s text was not in the form this page expects.');
+  }
+  return { path: raw.path, sha256: typeof raw.sha256 === 'string' ? raw.sha256 : null, text: raw.text.replace(/\r\n?/g, '\n'),
+    masked: raw.masked === true, withheld: raw.withheld === true, problem: typeof raw.problem === 'string' ? raw.problem : '' };
+}
+
+/* ── one view and its unsaved changes ───────────────────────────────────────
+   A context keeps its edits while another project is shown. `base` holds the
+   path and the hash of each file as they were when its first edit was made. */
+function contextOf(slug) {
+  let ctx = S.views.get(slug);
+  if (!ctx) {
+    ctx = { slug: slug, view: null, scope: slug ? '' : 'all', edits: new Map(), raw: {}, texts: {}, base: {}, modes: new Map(),
+      extra: new Map(), stale: null, review: null, notes: [], rev: 0, unlinked: null, linking: '' };
+    S.views.set(slug, ctx);
+  }
+  return ctx;
+}
+function rowOf(ctx, key) { return ctx.view.rows.get(key) || ctx.extra.get(key) || null; }
+function rowsOf(ctx) { return Array.from(ctx.view.rows.values()).concat(Array.from(ctx.extra.values())); }
+function hasDraft(ctx, file) {
+  return ctx.raw[file] !== undefined || Array.from(ctx.edits.values()).some(function (e) { return e.file === file; });
+}
+function draftFiles(ctx) { return ['global', 'project'].filter(function (file) { return hasDraft(ctx, file); }); }
+function countOf(ctx) { return ctx.edits.size + Object.keys(ctx.raw).length; }
+function allCount() { return Array.from(S.views.values()).reduce(function (n, ctx) { return n + countOf(ctx); }, 0); }
+function touched(ctx) {
+  ctx.rev++;
+  ctx.review = null;
+  ['global', 'project'].forEach(function (file) { if (!hasDraft(ctx, file)) { delete ctx.base[file]; } });
+}
+function editId(scope, key) { return scope + ' ' + key; }
+function putEdit(ctx, id, edit) {
+  if (edit) {
+    if (!ctx.base[edit.file]) { ctx.base[edit.file] = Object.assign({}, ctx.view.files[edit.file]); }
+    ctx.edits.set(id, edit);
+  } else {
+    ctx.edits.delete(id);
+  }
+  touched(ctx);
+}
+// A setting added by name needs no row of its own once the view has it.
+function trimExtra(ctx) {
+  Array.from(ctx.extra.keys()).forEach(function (key) { if (ctx.view.rows.has(key)) { ctx.extra.delete(key); } });
+}
+function discardAll(ctx) {
+  ctx.edits.clear();
+  ctx.raw = {};
+  ctx.modes.clear();
+  if (ctx.stale) { ctx.view = ctx.stale.view; Object.assign(ctx.texts, ctx.stale.texts); ctx.stale = null; trimExtra(ctx); }
+  touched(ctx);
+}
+function valueIn(row, scope) { return row.values[SCOPES[scope].slot]; }
+function changeOf(ctx, edit) {
+  if (edit.change) { return edit.change; }
+  const row = rowOf(ctx, edit.key);
+  const key = edit.scope === 'me' ? 'projects.' + escapeName(ctx.slug) + '.' + row.wire : row.wire;
+  return edit.op === 'clear' ? { op: 'clear', key: key } : { op: 'set', key: key, value: edit.value };
+}
+function draftOf(ctx, file) {
+  const base = ctx.base[file] || ctx.view.files[file];
+  const changes = ctx.raw[file] !== undefined ? [{ op: 'replace', text: ctx.raw[file] }]
+    : Array.from(ctx.edits.values()).filter(function (e) { return e.file === file; }).map(function (e) { return changeOf(ctx, e); });
+  return { file: file, path: base.path, sha256: base.sha256, changes: changes };
+}
+function requestOf(ctx) {
+  const request = {};
+  if (ctx.slug) { request.project = ctx.slug; }
+  request.files = draftFiles(ctx).map(function (file) { return draftOf(ctx, file); });
+  return request;
+}
+
+/* ── values, and the control each one gets ──────────────────────────────── */
+function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function holds(value, test) {
+  if (Array.isArray(value)) { return value.some(function (v) { return holds(v, test); }); }
+  if (isObject(value)) { return Object.keys(value).some(function (k) { return test(k) || holds(value[k], test); }); }
+  return test(value);
+}
+function hasMask(value) { return holds(value, function (v) { return typeof v === 'string' && v.indexOf(MASK) >= 0; }); }
+// A number this browser cannot hold exactly must not be sent back.
+function hasLoss(value) {
+  return holds(value, function (v) { return typeof v === 'number' && (!Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v))); });
+}
+function valueText(value) {
+  if (value === undefined) { return 'not set'; }
+  if (value === MASK) { return 'a hidden value'; }
+  const text = typeof value === 'string' && value !== '' && value === value.trim() && !/[\r\n\t]/.test(value) ? value : JSON.stringify(value);
+  return text.length > 400 ? text.slice(0, 400) + '… (' + text.length + ' characters)' : text;
+}
+function choicesOf(ctx, row) {
+  if (row.key === 'agents.profile' || row.generic === 'agents.roles.*.profile') { return ctx.view.profiles; }
+  const own = CHOICES[row.generic.replace('agents.roles.*.', 'agents.')];
+  return own || null;
+}
+function helpOf(row) {
+  if (row.generic.startsWith('agents.roles.*.')) {
+    const name = row.generic.slice(15);
+    if (name === 'profile') { return 'This role alone borrows that profile\'s runner, model and effort.'; }
+    return HELP['agents.' + name] ? 'For this role only. ' + HELP['agents.' + name] : 'For this role only.';
+  }
+  return HELP[row.generic] || '';
+}
+function baseMode(ctx, row) {
+  if (row.type === 'secret' || row.type === 'bool' || row.type === 'int' || row.type === 'float') { return row.type; }
+  if (row.type === 'list') { return JSON_LISTS.has(row.key) ? 'json' : 'lines'; }
+  if (row.type === 'str') { return choicesOf(ctx, row) ? 'choice' : 'text'; }
+  return 'json';
+}
+const REFERENCE = /^env:[A-Za-z_][A-Za-z0-9_]*$/;
+function fits(mode, value) {
+  switch (mode) {
+    case 'bool': return typeof value === 'boolean';
+    case 'int': return Number.isSafeInteger(value);
+    case 'float': return typeof value === 'number';
+    case 'secret': return typeof value === 'string';
+    case 'text': case 'choice': return typeof value === 'string' && !/[\r\n]/.test(value);
+    case 'lines': return Array.isArray(value) && value.length > 0 && value.every(function (v) {
+      return typeof v === 'string' && v !== '' && v === v.trim() && !/[\r\n]/.test(v);
+    });
+  }
+  return true;
+}
+// The control for what a file holds: "locked" when the page could not send it back whole.
+function naturalMode(ctx, row, value) {
+  const mode = baseMode(ctx, row);
+  if (value === undefined || value === MASK) { return mode; }
+  if (hasMask(value) || hasLoss(value)) { return 'locked'; }
+  return fits(mode, value) ? mode : 'json';
+}
+function textFor(mode, value) {
+  if (value === undefined || hasMask(value)) { return ''; }
+  if (mode === 'json') { return JSON.stringify(value, null, 2); }
+  if (mode === 'lines') { return value.join('\n'); }
+  return String(value);
+}
+// What a control's text means: { clear }, { value } or { error }.
+function parse(mode, text) {
+  if (!text.trim()) { return mode === 'text' && text ? { value: text } : { clear: true }; }
+  if (text.indexOf(MASK) >= 0) { return { error: 'This mark stands for a hidden value. Type the value itself, or clear the setting.' }; }
+  const bare = text.trim();
+  if (mode === 'bool') { return { value: bare === 'true' }; }
+  if (mode === 'int') {
+    if (!/^[+-]?\d+$/.test(bare)) { return { error: 'Type a whole number.' }; }
+    return Number.isSafeInteger(Number(bare)) ? { value: Number(bare) } : { error: 'That number is too large to edit here.' };
+  }
+  if (mode === 'float') {
+    const n = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(bare) ? Number(bare) : NaN;
+    return Number.isFinite(n) && !hasLoss(n) ? { value: n } : { error: 'Type a number, such as 0.8.' };
+  }
+  if (mode === 'secret') {
+    return REFERENCE.test(bare) ? { value: bare } : { error: 'Type a reference, such as env:MY_VARIABLE. The secret itself never goes in a config file.' };
+  }
+  if (mode === 'lines') {
+    return { value: text.split('\n').map(function (line) { return line.trim(); }).filter(Boolean) };
+  }
+  if (mode === 'json') {
+    let value;
+    try { value = JSON.parse(text); } catch (err) { return { error: 'This is not valid JSON yet.' }; }
+    if (value === null || value === '') { return { error: 'An empty value is the same as not setting it. Use Clear instead.' }; }
+    return hasLoss(value) ? { error: 'A number in here is too large to edit here.' } : { value: value };
+  }
+  return { value: text };
+}
+// Why a row cannot be edited in a scope, or ''.
+function scopeProblem(ctx, row, scope) {
+  if (scope !== 'repo' && row.scope === 'repo') { return 'Talos reads this setting from the project\'s own file only.'; }
+  if (scope !== 'all' && row.scope === 'user') { return 'Talos reads this setting from the top level of your user file only.'; }
+  return '';
+}
+function fileProblem(ctx, file) {
+  if (ctx.raw[file] !== undefined) { return FILES[file] + ' has an unsaved raw JSON edit. Save or undo that first.'; }
+  if (!ctx.view.files[file]) { return FILES[file] + ' cannot be edited as it stands. See the notice at the top.'; }
+  return '';
+}
+// What applies when a scope does not set the key: the next file that does, else the default.
+function belowText(row, scope) {
+  const next = BELOW[scope].find(function (s) { return valueIn(row, s) !== undefined; });
+  if (next) { return valueText(valueIn(row, next)) + ' from ' + SCOPES[next].name; }
+  if (row.preset !== undefined) { return valueText(row.preset) + ' from the built-in default'; }
+  if (row.type === 'secret') { return 'the environment variable Talos looks for by itself'; }
+  return row.derived ? 'a value that Talos works out when it runs' : 'nothing, since no file or default sets it';
+}
+function setIn(row) { return ['me', 'repo', 'all'].filter(function (s) { return valueIn(row, s) !== undefined; }); }
+
+/* ── loading a view, and what became of its files meanwhile ─────────────── */
+function viewPath(slug) { return API + (slug ? '/project/' + escapePath(slug) : '/global'); }
+function rawPath(ctx, file) { return API + '/json?' + (file === 'global' ? 'file=global' : 'project=' + encodeURIComponent(ctx.slug)); }
+
+// The view as it is on disk now, with the hash of every file that has a draft.
+async function readNow(ctx) {
+  const found = { view: readView(await ask(viewPath(ctx.slug)), ctx.slug), texts: {}, files: {} };
+  Object.assign(found.files, found.view.files);
+  for (const file of Object.keys(ctx.raw)) {
+    // A file that does not parse is missing from the view, but its text has a hash.
+    const text = readRaw(await ask(rawPath(ctx, file)), file);
+    found.texts[file] = text;
+    if (text.sha256 === null) { delete found.files[file]; } else { found.files[file] = { path: text.path, sha256: text.sha256 }; }
+  }
+  return found;
+}
+/* Takes a fresh view in. Where a file with a draft is no longer the one the
+   draft was made on, the old view stays and the difference is put to the reader. */
+function adopt(ctx, found) {
+  const moved = draftFiles(ctx).filter(function (file) {
+    const now = found.files[file], base = ctx.base[file];
+    return !now || now.path !== base.path || now.sha256 !== base.sha256;
+  });
+  ctx.stale = null;
+  if (moved.length) { ctx.stale = { view: found.view, files: found.files, texts: found.texts, moved: moved }; return false; }
+  ctx.view = found.view;
+  Object.assign(ctx.texts, found.texts);
+  if (!ctx.scope) {
+    const mine = Array.from(ctx.view.rows.values()).some(function (row) { return row.values.me !== undefined; });
+    ctx.scope = mine && ctx.view.files.global ? 'me' : 'repo';
+  }
+  trimExtra(ctx);
+  return true;
+}
+// How one edit stands against the file as it is now.
+function standing(ctx, edit) {
+  if (edit.change) { return { state: 'unknown' }; }
+  const slot = SCOPES[edit.scope].slot, row = rowOf(ctx, edit.key), fresh = ctx.stale.view.rows.get(edit.key);
+  const before = row.values[slot], now = fresh ? fresh.values[slot] : undefined;
+  const wanted = edit.op === 'clear' ? undefined : edit.value;
+  if (!edit.error && same(now, wanted)) { return { state: 'done', before: before, now: now }; }
+  return { state: same(before, now) ? 'same' : 'differs', before: before, now: now };
+}
+function rawIsDone(ctx, file) {
+  const now = ctx.stale.texts[file];
+  return Boolean(now) && now.text.trimEnd() === ctx.raw[file].trimEnd();
+}
+// Keeps the edits, on the files as they are now. The review shows what that means.
+function keepOnNew(ctx) {
+  const stale = ctx.stale;
+  const done = Array.from(ctx.edits.keys()).filter(function (id) {
+    const edit = ctx.edits.get(id);
+    return stale.moved.includes(edit.file) && standing(ctx, edit).state === 'done';
+  });
+  stale.moved.forEach(function (file) { if (ctx.raw[file] !== undefined && rawIsDone(ctx, file)) { delete ctx.raw[file]; } });
+  done.forEach(function (id) { ctx.edits.delete(id); });
+  // A setting that only its own edit mentions keeps its row.
+  ctx.edits.forEach(function (edit) {
+    if (edit.key && !stale.view.rows.has(edit.key) && !ctx.extra.has(edit.key)) {
+      const row = Object.assign({}, rowOf(ctx, edit.key));
+      row.values = { global: undefined, me: undefined, project: undefined };
+      row.effective = undefined;
+      ctx.extra.set(edit.key, row);
+    }
+  });
+  stale.moved.forEach(function (file) { if (stale.files[file]) { ctx.base[file] = Object.assign({}, stale.files[file]); } });
+  ctx.view = stale.view;
+  Object.assign(ctx.texts, stale.texts);
+  ctx.stale = null;
+  trimExtra(ctx);
+  touched(ctx);
+}
+
+async function openView(slug, note) {
+  const ctx = contextOf(slug), ticket = ++S.asked;
+  S.ctx = ctx;
+  S.screen = 'load';
+  S.discard = false;
+  ctx.review = null;
+  ctx.linking = '';
+  ctx.notes = note ? [note] : [];
+  closePicker();
+  render();
+  try {
+    if (!S.schemaRead) { readSchema(await ask(API + '/schema')); }
+    const found = await readNow(ctx);
+    if (ticket !== S.asked) { return; }
+    S.screen = adopt(ctx, found) ? 'page' : 'stale';
+  } catch (err) {
+    if (ticket !== S.asked) { return; }
+    S.screen = 'failed';
+    ctx.notes = (note ? [note] : []).concat({ tone: 'bad', text: 'These settings could not be read. ' + reasonOf(err), actions: [['Try again', function () { openView(slug, note); }]] });
+  }
+  // An address of its own for each view, so that a bookmark or a reload comes back to it.
+  try { window.history.replaceState(null, '', slug ? '#/project/' + escapePath(slug) : '#/global'); } catch (err) { /* only a convenience */ }
+  render();
+  focusScreen();
+}
+function reasonOf(err) {
+  if (err instanceof Failure) { return err.errors.length > 1 ? err.errors.map(function (e) { return e.message; }).join(' ') : err.message; }
+  return 'Something on this page went wrong.';
+}
+function slugInAddress() {
+  const hash = window.location.hash;
+  if (hash === '#/global') { return ''; }
+  if (!hash.startsWith('#/project/')) { return null; }
+  try { return decodeURIComponent(hash.slice(10)) || null; } catch (err) { return null; }
+}
+async function start() {
+  S.screen = 'load';
+  render();
+  try {
+    await readSession();
+  } catch (err) {
+    S.screen = 'failed';
+    S.ctx = null;
+    showNotes([{ tone: 'bad', text: 'This page could not start a session with the local server. ' + reasonOf(err), actions: [['Try again', start]] }]);
+    render();
+    return;
+  }
+  const asked = slugInAddress();
+  await openView(asked === null ? S.session.project : asked);
+}
+
+/* ── one draw of the page ───────────────────────────────────────────────── */
+function show(node, on) { node.hidden = !on; }
+function render() {
+  const ctx = S.ctx, screen = S.screen, session = S.session;
+  $('mode').dataset.state = !session ? 'wait' : session.writable ? 'edit' : 'read';
+  $('mode-text').textContent = !session ? (screen === 'failed' ? 'No session' : 'Loading') : session.writable ? 'Can save' : 'Read only';
+  $('switch').disabled = !session || S.busy === 'save';
+  $('switch-name').textContent = visible(!ctx ? '–' : ctx.slug || 'My user file');
+  document.title = 'Talos · Settings' + (ctx && ctx.slug ? ' · ' + visible(ctx.slug) : '');
+  show($('page'), screen === 'page');
+  show($('review'), screen === 'review');
+  show($('stale'), screen === 'stale');
+  show($('raw'), screen === 'raw');
+  if (ctx) { showNotes(notesOf(ctx)); }
+  if (screen === 'page') { drawPage(ctx); }
+  if (screen === 'review') { drawReview(ctx); }
+  if (screen === 'stale') { drawStale(ctx); }
+  if (screen === 'raw') { drawRaw(ctx); }
+  drawBar();
+}
+function focusScreen() {
+  const target = { page: 'view-name', review: 'review-title', stale: 'stale-title', raw: 'raw-title' }[S.screen];
+  const node = target ? $(target) : $('main');
+  if (!node) { return; }
+  node.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+function goPage(ctx) { S.screen = ctx.stale ? 'stale' : 'page'; render(); focusScreen(); }
+
+function notesOf(ctx) {
+  const notes = ctx.notes.slice();
+  if (S.screen === 'load') { notes.push({ text: 'Reading the settings…' }); }
+  if (S.session && !S.session.writable && S.screen !== 'load') { notes.push({ tone: 'warn', text: 'This server is read-only, so you can look at every setting but not change one.' }); }
+  if (!ctx.view || S.screen === 'load' || S.screen === 'failed') { return notes; }
+  const run = runText(ctx.view);
+  if (run && S.screen !== 'review') { notes.push({ tone: 'warn', text: run + ' You can still edit and review.' }); }
+  if (ctx.view.problems.length) { notes.push({ tone: 'warn', text: 'Talos reported a problem with these files:', list: ctx.view.problems }); }
+  if (S.screen === 'page' && !ctx.view.reports) {
+    notes.push({ text: 'The server isn\'t reporting the values in effect, so each setting shows what the files hold.' });
+  }
+  return notes;
+}
+function runText(view) {
+  if (view.run) { return 'A run is going: ' + view.run.slug + ', issue #' + view.run.issue + '. Talos takes no save until it ends.'; }
+  if (view.runUnknown) { return 'Talos cannot tell whether a run is going in this project, so it takes no save.'; }
+  return '';
+}
+function showNotes(notes) {
+  $('notes').replaceChildren.apply($('notes'), notes.map(function (note) {
+    const box = put(make('div', 'notice ' + (note.tone || '')), make('p', '', note.text));
+    if (note.tone === 'bad') { box.setAttribute('role', 'alert'); }
+    if (note.list && note.list.length) { put(box, listOf(note.list)); }
+    if (note.actions) {
+      const acts = put(box, make('div', 'acts')).lastChild;
+      note.actions.forEach(function (one) { put(acts, button(one[0], one[1])); });
+    }
+    return box;
+  }));
+}
+function listOf(texts) {
+  const list = make('ul');
+  texts.forEach(function (text) { put(list, make('li', '', text)); });
+  return list;
+}
+
+/* ── the head of a view: profile, where edits go, files ─────────────────── */
+function fileState(ref) { return ref.sha256 ? 'Version ' + ref.sha256.slice(0, 12) : 'Not there yet: the first save creates it'; }
+function drawPage(ctx) {
+  $('view-name').textContent = visible(ctx.slug || 'Me, everywhere');
+  $('view-root').textContent = visible(ctx.slug ? ctx.view.root : 'The values every project starts from, in your user file.');
+  $('cards').replaceChildren(profileCard(ctx), scopeCard(ctx), filesCard(ctx));
+  drawNav(ctx);
+  drawList(ctx);
+}
+function drawProfile(ctx) { const old = $('profile-card'); if (old) { old.replaceWith(profileCard(ctx)); } }
+function profileCard(ctx) {
+  const card = make('section', 'panel card c-cyan'), row = rowOf(ctx, 'agents.profile');
+  card.id = 'profile-card';
+  put(card, make('h3', '', 'Active profile'));
+  if (!row) { return put(card, make('p', 'big', 'Not reported')); }
+  const inFiles = setIn(row)[0];
+  if (row.effective !== undefined) {
+    put(card, make('p', 'big', valueText(row.effective)), make('p', 'sub', 'In effect, as the server resolved it.'));
+  } else {
+    put(card, make('p', 'big', inFiles ? valueText(valueIn(row, inFiles)) : 'None chosen'),
+      make('p', 'sub', inFiles ? 'Chosen in ' + SCOPES[inFiles].name + '.' : ctx.slug ? 'No file chooses one.' : 'Your user file chooses none for every project.'));
+  }
+  if (row.envSet) { put(card, make('p', 'hint warn', row.env + ' is set, and it wins over every file.')); }
+  ctx.edits.forEach(function (edit) {
+    if (edit.key === 'agents.profile' && !edit.error) {
+      put(card, make('p', 'hint', 'Unsaved in ' + SCOPES[edit.scope].name + ': ' + (edit.op === 'clear' ? 'cleared' : valueText(edit.value))));
+    }
+  });
+  const names = make('div', 'chips');
+  ctx.view.profiles.forEach(function (name) { put(names, chip(name, name === row.effective ? 'cyan' : '')); });
+  if (ctx.view.profiles.length) { put(card, make('p', 'hint', 'Profiles in these files:'), names); } else { put(card, make('p', 'hint', 'These files define no profile.')); }
+  if (S.session.writable) { put(card, button('Change the profile', function () { goTo(ctx, 'agents.profile'); }, 'link')); }
+  return card;
+}
+function scopeCard(ctx) {
+  const card = make('section', 'panel card c-violet');
+  if (!ctx.slug) {
+    return put(card, make('h3', '', 'Edits are saved to'), make('p', 'big', SCOPES.all.name), make('p', 'sub', SCOPES.all.about));
+  }
+  const set = make('fieldset');
+  put(set, put(make('legend'), make('h3', '', 'Edits are saved to')));
+  ['repo', 'me', 'all'].forEach(function (scope) {
+    const label = make('label', 'radio'), input = make('input');
+    input.type = 'radio';
+    input.name = 'scope';
+    input.checked = ctx.scope === scope;
+    input.addEventListener('change', function () { ctx.scope = scope; drawNav(ctx); drawList(ctx); say('Edits are now saved to: ' + SCOPES[scope].name); });
+    put(set, put(label, input, put(make('span', '', SCOPES[scope].name), make('small', '', SCOPES[scope].about))));
+  });
+  return put(card, set);
+}
+function filesCard(ctx) {
+  const card = make('section', 'panel card c-mint'), list = make('ul', 'files');
+  put(card, make('h3', '', 'Files'), list);
+  (ctx.slug ? ['project', 'global'] : ['global']).forEach(function (file) {
+    const ref = ctx.view.files[file], item = make('li');
+    put(item, make('p', '', FILES[file]));
+    if (ref) { put(item, make('code', 'sub', ref.path), make('p', 'sub', fileState(ref))); }
+    else { put(item, make('p', 'hint warn', 'It cannot be edited as it stands. Its raw JSON may still be repairable.')); }
+    put(item, button('Open raw JSON', function () { openRaw(ctx, file); }, 'link'));
+    put(list, item);
+  });
+  if (ctx.slug && S.session.writable) { put(card, unlinkedBox(ctx)); }
+  return card;
+}
+
+/* A config file that no project uses can stand in as this project's file. The
+   server keeps that choice until it stops, and writes nothing. */
+function unlinkedBox(ctx) {
+  const box = make('div');
+  const redraw = function () { box.replaceWith(unlinkedBox(ctx)); };
+  if (!ctx.unlinked) {
+    return put(box, button('Look for unlinked config files', async function (event) {
+      event.currentTarget.disabled = true;
+      try {
+        const raw = await ask(API + '/unlinked');
+        if (!Array.isArray(raw.files)) { throw new Failure('shape', 'The list was not in the form this page expects.'); }
+        ctx.unlinked = { files: raw.files.filter(function (f) { return typeof f === 'string'; }), error: '' };
+      } catch (err) { ctx.unlinked = { files: [], error: reasonOf(err) }; }
+      redraw();
+      say(ctx.unlinked.error || plural(ctx.unlinked.files.length, 'unlinked file', 'unlinked files') + ' found');
+    }, 'link'));
+  }
+  if (ctx.unlinked.error) { return put(box, make('p', 'err', ctx.unlinked.error), button('Look again', function () { ctx.unlinked = null; redraw(); }, 'link')); }
+  put(box, make('p', 'hint', ctx.unlinked.files.length ? 'Config files that no project uses:' : 'Every config file here belongs to a project.'));
+  ctx.unlinked.files.forEach(function (file) {
+    if (ctx.linking !== file) {
+      put(box, make('code', 'sub', file), put(make('div'), button('Use for this project…', function () { ctx.linking = file; redraw(); }, 'link')));
+      return;
+    }
+    if (hasDraft(ctx, 'project')) {
+      put(box, make('p', 'hint warn', 'Save or discard your changes to this project\'s file first.'), button('Close', function () { ctx.linking = ''; redraw(); }, 'link'));
+      return;
+    }
+    put(box, make('p', '', 'Read and save ' + ctx.slug + ' through ' + file + ' until the server stops?'), put(make('div', 'acts'),
+      button('Use this file', async function (event) {
+        event.currentTarget.disabled = true;
+        try {
+          const raw = await ask(API + '/link', JSON.stringify({ slug: ctx.slug, file: file }));
+          if (raw.ok !== true) { throw new Failure('shape', 'The server did not confirm the file.'); }
+          ctx.unlinked = null;
+          await openView(ctx.slug, { tone: 'good', text: 'This project now uses ' + file + ' until the server stops.' });
+        } catch (err) { await afterRefusal(err); ctx.linking = ''; ctx.unlinked = { files: [], error: reasonOf(err) }; redraw(); }
+      }), button('Cancel', function () { ctx.linking = ''; redraw(); })));
+  });
+  return box;
+}
+
+/* ── finding a setting ──────────────────────────────────────────────────── */
+function editsOf(ctx, key) { return Array.from(ctx.edits.values()).filter(function (e) { return e.key === key; }); }
+function matches(ctx, row) {
+  if (S.show === 'set' && !setIn(row).length) { return false; }
+  if (S.show === 'env' && !row.envSet) { return false; }
+  if (S.show === 'edited' && !editsOf(ctx, row.key).length) { return false; }
+  const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) { return true; }
+  const hay = [row.key, row.key.replace(/_/g, ' '), helpOf(row), GROUPS.find(function (g) { return g[0] === row.group; })[1], row.env, valueText(row.effective)]
+    .concat(setIn(row).map(function (s) { return valueText(valueIn(row, s)); })).join('\n').toLowerCase();
+  return words.every(function (word) { return hay.indexOf(word) >= 0; });
+}
+function finding() { return Boolean(S.q.trim() || S.show); }
+function drawNav(ctx) {
+  const rows = rowsOf(ctx);
+  const groups = GROUPS.filter(function (g) { return rows.some(function (row) { return row.group === g[0]; }); });
+  if (groups.length && !groups.some(function (g) { return g[0] === S.group; })) { S.group = groups[0][0]; }
+  const pick = function (id) { S.group = id; S.q = ''; S.show = ''; $('q').value = ''; $('show').value = ''; drawNav(ctx); drawList(ctx); };
+  const buttons = [], options = [];
+  groups.forEach(function (g) {
+    const mine = rows.filter(function (row) { return row.group === g[0]; });
+    const edited = mine.filter(function (row) { return editsOf(ctx, row.key).length; }).length;
+    const node = button(g[1], function () {
+      pick(g[0]);
+      const now = $('nav').querySelector('[aria-current="true"]');
+      if (now) { now.focus(); }
+      if ($('cards').getBoundingClientRect().bottom < 0) { $('list').scrollIntoView(); }
+    }, 'nav-item');
+    if (!finding() && S.group === g[0]) { node.setAttribute('aria-current', 'true'); }
+    put(node, make('small', edited ? 'on' : '', edited ? edited + ' edited' : String(mine.length)));
+    buttons.push(node);
+    const option = make('option', '', g[1] + ' (' + mine.length + (edited ? ', ' + edited + ' edited' : '') + ')');
+    option.value = g[0];
+    options.push(option);
+  });
+  if (finding()) { const option = make('option', '', 'Every section'); option.value = ''; options.unshift(option); }
+  $('nav').replaceChildren.apply($('nav'), buttons);
+  $('group-pick').replaceChildren.apply($('group-pick'), options);
+  $('group-pick').value = finding() ? '' : S.group;
+  $('group-pick').onchange = function () { if (this.value) { pick(this.value); } };
+}
+function drawList(ctx) {
+  const shown = rowsOf(ctx).filter(function (row) { return finding() ? matches(ctx, row) : row.group === S.group; });
+  const parts = [];
+  S.rows = new Map();
+  GROUPS.forEach(function (g) {
+    const mine = shown.filter(function (row) { return row.group === g[0]; });
+    if (!mine.length) { return; }
+    const section = make('section', 'sec'), head = make('div', 'sec-head'), title = make('h3', 'title', g[1]);
+    title.id = newId('sec');
+    section.setAttribute('aria-labelledby', title.id);
+    put(section, put(head, title, make('p', 'sub', plural(mine.length, 'setting', 'settings'))));
+    const rows = make('div', 'rows');
+    mine.forEach(function (row) { put(rows, rowCard(ctx, row)); });
+    put(section, rows);
+    if (!finding() && S.session.writable) { put(section, addBox(ctx, g[0])); }
+    parts.push(section);
+  });
+  if (!parts.length) {
+    parts.push(put(make('div', 'empty'), make('h3', 'title', 'No setting matches'),
+      make('p', '', ctx.slug ? 'Try a word from the setting\'s name, such as "model" or "timeout".' : 'Settings that only a project\'s own file can hold are not listed here. Open a project to see them.'),
+      button('Show every setting', function () { S.q = ''; S.show = ''; $('q').value = ''; $('show').value = ''; drawNav(ctx); drawList(ctx); $('q').focus(); })));
+  }
+  $('list').replaceChildren.apply($('list'), parts);
+  return shown.length;
+}
+function goTo(ctx, key, scope) {
+  const row = rowOf(ctx, key);
+  if (!row || S.busy === 'save') { return; }
+  if (scope) { ctx.scope = scope; }
+  S.group = row.group; S.q = ''; S.show = '';
+  $('q').value = ''; $('show').value = '';
+  S.screen = 'page';
+  render();
+  const card = S.rows.get(key);
+  if (!card) { return; }
+  card.el.scrollIntoView({ block: 'center' });
+  const control = card.el.querySelector('input, select, textarea, button');
+  if (control) { control.focus({ preventScroll: true }); }
+}
+
+/* ── one setting ────────────────────────────────────────────────────────── */
+function rowCard(ctx, row) {
+  const refs = { row: row, el: make('article', 'row'), title: make('h4', '', row.key), chips: make('div', 'chips'), now: make('p', 'now'),
+    editor: make('div'), hint: make('p', 'hint'), above: make('p', 'hint warn'), error: make('p', 'err'), acts: make('div', 'acts'),
+    origin: make('details', 'origin'), control: null };
+  refs.title.id = newId('key');
+  refs.hint.id = newId('hint');
+  refs.error.id = newId('err');
+  refs.el.setAttribute('aria-labelledby', refs.title.id);
+  const help = helpOf(row);
+  put(refs.el,
+    put(make('div'), refs.title, help ? make('p', 'help', help) : null, refs.chips, refs.now),
+    put(make('div'), refs.editor, refs.error, refs.hint, refs.above, refs.acts),
+    refs.origin);
+  put(refs.origin, make('summary', '', 'Where this value comes from'));
+  refs.origin.addEventListener('toggle', function () {
+    while (refs.origin.children.length > 1) { refs.origin.lastChild.remove(); }
+    if (refs.origin.open) { put(refs.origin, originList(ctx, row)); }
+  });
+  S.rows.set(row.key, refs);
+  drawEditor(ctx, refs);
+  return refs.el;
+}
+// The layers as the server gave them, strongest first. It names no winner, so neither does this.
+function originList(ctx, row) {
+  const box = make('div'), list = make('dl');
+  pair(list, 'Environment', row.env ? row.env + (row.envSet ? ' is set. A valid value there wins over every file.' : ' is not set.') : 'No variable for this setting');
+  (ctx.slug ? ['me', 'repo', 'all'] : ['all']).forEach(function (scope) {
+    const ref = ctx.view.files[SCOPES[scope].file], detail = make('dd');
+    const problem = scopeProblem(ctx, row, scope);
+    put(detail, make('code', '', problem ? 'cannot be set here' : valueText(valueIn(row, scope))));
+    if (ref && !problem) { put(detail, make('small', '', ref.path)); }
+    pair(list, SCOPES[scope].name, detail);
+  });
+  pair(list, 'Built-in default', row.preset !== undefined ? valueText(row.preset) : row.derived ? 'Talos works it out when it runs' : 'none');
+  put(box, list);
+  put(box, make('p', 'sub', row.effective !== undefined ? 'In effect: ' + valueText(row.effective) + '. The server reports the result but not which layer it came from.'
+    : ctx.view.reports ? 'The server reports no value in effect for this setting.' : 'The server isn\'t reporting values in effect.'));
+  if (row.key.startsWith('agents.') && row.key !== 'agents.profile') { put(box, make('p', 'sub', 'The active profile may set this too, and then its value is used instead.')); }
+  return box;
+}
+function drawEditor(ctx, refs) {
+  const row = refs.row, scope = ctx.scope, id = editId(scope, row.key), edit = ctx.edits.get(id), held = valueIn(row, scope);
+  const natural = naturalMode(ctx, row, held);
+  const problem = scopeProblem(ctx, row, scope) || (S.session.writable ? fileProblem(ctx, SCOPES[scope].file) : 'read-only');
+  refs.mode = edit && edit.op === 'set' ? edit.mode : natural === 'locked' ? 'locked' : ctx.modes.get(id) || natural;
+  refs.natural = natural;
+  refs.locked = Boolean(problem) || refs.mode === 'locked';
+  refs.problem = problem;
+  refs.control = null;
+  refs.editor.replaceChildren();
+  if (refs.locked) {
+    put(refs.editor, put(make('p', 'stored'), make('span', 'sub', SCOPES[scope].name + ': '), make('code', '', valueText(held))));
+  } else {
+    buildControl(ctx, refs, edit ? edit.text : textFor(refs.mode, held));
+  }
+  paint(ctx, refs);
+}
+function buildControl(ctx, refs, text) {
+  const row = refs.row, mode = refs.mode;
+  let control;
+  const changed = function () { typed(ctx, refs, control.value); };
+  if (mode === 'bool' || (mode === 'choice' && !refs.other)) {
+    control = make('select', 'in');
+    const add = function (value, label) { const option = make('option', '', label); option.value = value; control.append(option); return option; };
+    add('', 'Not set here');
+    const values = mode === 'bool' ? ['true', 'false'] : choicesOf(ctx, row).slice();
+    if (text && !values.includes(text)) { values.push(text); }
+    values.forEach(function (value) { add(value, value); });
+    const other = mode === 'choice' ? add('', 'Type another value…') : null;
+    control.value = text;
+    control.addEventListener('change', function () {
+      if (other && other.selected) {
+        refs.other = true;
+        drawEditor(ctx, refs);
+        refs.control.focus();
+        return;
+      }
+      changed();
+    });
+  } else if (mode === 'lines' || mode === 'json') {
+    control = make('textarea', 'in code');
+    control.rows = Math.min(14, Math.max(3, text.split('\n').length + 1));
+    control.value = text;
+    control.addEventListener('input', changed);
+  } else {
+    control = make('input', 'in');
+    control.type = 'text';
+    if (mode === 'int') { control.inputMode = 'numeric'; }
+    if (mode === 'float') { control.inputMode = 'decimal'; }
+    control.value = text;
+    control.addEventListener('input', changed);
+  }
+  control.autocomplete = 'off';
+  control.spellcheck = false;
+  control.setAttribute('autocapitalize', 'off');
+  control.setAttribute('aria-labelledby', refs.title.id);
+  control.setAttribute('aria-describedby', refs.error.id + ' ' + refs.hint.id);
+  refs.control = control;
+  put(refs.editor, control);
+}
+// Takes in what a control holds now. The control itself is left alone, so typing is never cut short.
+function typed(ctx, refs, text) {
+  const row = refs.row, scope = ctx.scope, id = editId(scope, row.key), held = valueIn(row, scope), mode = refs.mode;
+  const edit = { scope: scope, file: SCOPES[scope].file, key: row.key, op: 'set', mode: mode, text: text, value: undefined, error: '' };
+  let next = null;
+  if (!(mode === refs.natural && text === textFor(mode, held))) {
+    const read = parse(mode, text);
+    if (read.error) { edit.error = read.error; next = edit; }
+    else if (read.clear) {
+      // A blank field over a hidden value means "leave it": only Clear drops one.
+      if (held !== undefined && !hasMask(held)) { edit.op = 'clear'; next = edit; }
+    } else if (!same(read.value, held)) { edit.value = read.value; next = edit; }
+  }
+  record(ctx, id, next, refs);
+}
+function record(ctx, id, edit, refs) {
+  putEdit(ctx, id, edit);
+  paint(ctx, refs);
+  S.discard = false;
+  drawNav(ctx);
+  drawBar();
+  if (refs.row.key === 'agents.profile') { drawProfile(ctx); }
+}
+// Everything of a card but its control.
+function paint(ctx, refs) {
+  const row = refs.row, scope = ctx.scope, id = editId(scope, row.key), edit = ctx.edits.get(id), held = valueIn(row, scope);
+  const all = editsOf(ctx, row.key), where = SCOPES[scope].name;
+  refs.el.dataset.state = all.some(function (e) { return e.error; }) ? 'bad' : all.length ? 'edited' : '';
+
+  refs.chips.replaceChildren();
+  if (row.envSet) { put(refs.chips, chip('Environment', 'amber')); }
+  setIn(row).forEach(function (s) { put(refs.chips, chip(SCOPES[s].name, 'cyan')); });
+  if (!row.envSet && !setIn(row).length) { put(refs.chips, chip(row.preset !== undefined ? 'Default' : row.derived ? 'Worked out by Talos' : 'Not set')); }
+  if (row.type === 'secret') { put(refs.chips, chip('Secret')); }
+  all.forEach(function (e) { put(refs.chips, chip((e.error ? 'Needs fixing: ' : 'Unsaved: ') + SCOPES[e.scope].name, e.error ? 'red' : 'violet')); });
+
+  refs.now.replaceChildren();
+  if (row.effective !== undefined) { put(refs.now, make('span', '', 'In effect: '), make('code', '', valueText(row.effective))); }
+  else if (setIn(row).length) { put(refs.now, make('span', '', 'Strongest file: '), make('code', '', valueText(valueIn(row, setIn(row)[0])))); }
+  else if (row.preset !== undefined) { put(refs.now, make('span', '', 'Default: '), make('code', '', valueText(row.preset))); }
+
+  const error = edit ? edit.error : '';
+  refs.error.textContent = visible(error);
+  show(refs.error, Boolean(error));
+  if (refs.control) { refs.control.setAttribute('aria-invalid', error ? 'true' : 'false'); }
+
+  const below = belowText(row, scope);
+  let hint;
+  if (refs.problem) { hint = refs.problem === 'read-only' ? '' : refs.problem; }
+  else if (edit && edit.op === 'clear') { hint = 'Cleared when you save. What then applies: ' + below + '.'; }
+  else if (edit && !error) { hint = 'Unsaved. ' + where + ' holds ' + valueText(held) + ' now.'; }
+  else if (refs.mode === 'locked') { hint = hasMask(held) ? 'Part of this value is hidden. Raw JSON keeps the hidden part when you change the rest.' : 'A number in here is too large for this page. Edit it in raw JSON, as text.'; }
+  else if (held === MASK) { hint = 'A hidden value is stored here. Type a new one to replace it, or clear it.'; }
+  else if (held === undefined) { hint = 'Not set in ' + where + '. What applies instead: ' + below + '.'; }
+  else { hint = 'Set in ' + where + (held === '' ? ', to nothing' : '') + '. Without it: ' + below + '.'; }
+  if (refs.mode === 'lines' && !refs.locked) { hint += ' One item per line.'; }
+  refs.hint.textContent = visible(hint);
+
+  const stronger = refs.problem ? [] : ABOVE[scope].filter(function (s) { return valueIn(row, s) !== undefined; }).map(function (s) { return SCOPES[s].name; });
+  if (row.envSet && !refs.problem) { stronger.unshift('the ' + row.env + ' variable'); }
+  refs.above.textContent = visible(stronger.length ? 'A stronger place sets this too: ' + stronger.join('; ') + '.' : '');
+  show(refs.above, Boolean(refs.above.textContent));
+
+  drawActs(ctx, refs, id, edit, held);
+  if (refs.origin.open && refs.origin.children.length > 1) { refs.origin.lastChild.replaceWith(originList(ctx, row)); }
+}
+function drawActs(ctx, refs, id, edit, held) {
+  const row = refs.row, scope = ctx.scope, had = refs.acts.contains(document.activeElement);
+  refs.acts.replaceChildren();
+  const again = function () { drawEditor(ctx, refs); const next = refs.control || refs.acts.querySelector('button'); if (next) { next.focus(); } };
+  if (!S.session.writable) { return; }
+  if (refs.problem) {
+    if (scopeProblem(ctx, row, scope)) {
+      const right = row.scope === 'repo' ? 'repo' : 'all';
+      put(refs.acts, button('Edit it in ' + SCOPES[right].name, function () { goTo(ctx, row.key, right); }, 'link'));
+    } else if (ctx.raw[SCOPES[scope].file] !== undefined) {
+      put(refs.acts, button('Open raw JSON', function () { openRaw(ctx, SCOPES[scope].file); }, 'link'));
+    }
+    return;
+  }
+  if (edit) {
+    put(refs.acts, button('Undo', function () {
+      ctx.modes.delete(id);
+      refs.other = false;
+      record(ctx, id, null, refs);
+      again();
+      say('Undone: ' + row.key);
+    }, 'link'));
+  }
+  if (held !== undefined && !(edit && edit.op === 'clear')) {
+    put(refs.acts, button('Clear', function () {
+      ctx.modes.delete(id);
+      refs.other = false;
+      record(ctx, id, { scope: scope, file: SCOPES[scope].file, key: row.key, op: 'clear', mode: refs.natural, text: '', value: undefined, error: '' }, refs);
+      again();
+      say(row.key + ' will be cleared when you save');
+    }, 'link'));
+  }
+  if (refs.mode === 'locked') { put(refs.acts, button('Open raw JSON', function () { openRaw(ctx, SCOPES[scope].file); }, 'link')); }
+  if ((row.type === 'str' || row.type === 'list') && refs.mode !== 'locked' && !(edit && edit.error)) {
+    const plain = baseMode(ctx, row), value = edit ? edit.value : held;
+    if (refs.mode !== 'json') {
+      put(refs.acts, button('Edit as JSON', function () { ctx.modes.set(id, 'json'); turn(ctx, refs, id, edit, 'json', value); again(); }, 'link'));
+    } else if (plain !== 'json' && (value === undefined || fits(plain, value))) {
+      put(refs.acts, button(plain === 'lines' ? 'Edit as lines' : 'Edit as text', function () { ctx.modes.delete(id); turn(ctx, refs, id, edit, plain, value); again(); }, 'link'));
+    }
+  }
+  if (had && !refs.acts.contains(document.activeElement) && refs.control) { refs.control.focus(); }
+}
+// The same edit, written for another control.
+function turn(ctx, refs, id, edit, mode, value) {
+  if (edit && edit.op === 'set') { edit.mode = mode; edit.text = textFor(mode, value); }
+}
+
+/* ── a setting whose name is yours to choose, such as one role's model ──── */
+function addBox(ctx, group) {
+  const usable = S.templates.filter(function (t) { return newRow(t.key, t.type, t.scope).group === group && t.scope !== (ctx.slug ? 'user' : 'repo'); });
+  if (!usable.length) { return null; }
+  const box = make('form', 'panel add stack'), grid = make('div', 'grid'), select = make('select', 'in'), name = make('input', 'in'), error = make('p', 'err');
+  usable.forEach(function (t) { const option = make('option', '', t.key.replace('*', '…')); option.value = t.key; select.append(option); });
+  name.type = 'text';
+  name.maxLength = 100;
+  name.autocomplete = 'off';
+  name.spellcheck = false;
+  name.setAttribute('autocapitalize', 'off');
+  const names = make('datalist');
+  names.id = newId('names');
+  const suggest = function () {
+    const forRole = /^(agents\.roles|roles\.required_when|pipeline\.stage_when)\./.test(select.value);
+    names.replaceChildren.apply(names, (forRole ? ROLES : []).map(function (role) { const option = make('option'); option.value = role; return option; }));
+  };
+  name.setAttribute('list', names.id);
+  select.addEventListener('change', suggest);
+  suggest();
+  error.setAttribute('role', 'alert');
+  const add = make('button', 'btn', 'Add');
+  add.type = 'submit';
+  put(grid, put(make('label', 'field'), make('span', '', 'Setting'), select), put(make('label', 'field'), make('span', '', 'Name in place of …'), name), add);
+  put(box, make('h4', '', 'Add a setting by name'), grid, error, names);
+  box.addEventListener('submit', function (event) {
+    event.preventDefault();
+    const t = usable.find(function (one) { return one.key === select.value; }), text = name.value.trim();
+    if (!t) { return; }
+    if (!text || /[.*\u0000-\u001f]/.test(text) || text.startsWith('_note') || text === '$schema' || text.indexOf(MASK) >= 0) {
+      error.textContent = 'Type a name with no dot or star in it.';
+      name.focus();
+      return;
+    }
+    const key = t.prefix + text + t.suffix;
+    if (!rowOf(ctx, key)) {
+      const row = newRow(key, t.type, t.scope);
+      row.derived = t.derived;
+      row.preset = t.preset;
+      ctx.extra.set(key, row);
+    }
+    goTo(ctx, key);
+    say(key + ' is ready to edit');
+  });
+  return box;
+}
+
+/* ── raw JSON: the whole file as text ───────────────────────────────────── */
+async function openRaw(ctx, file, line) {
+  if (S.busy) { return; }
+  ctx.notes = [];
+  if (ctx.raw[file] === undefined) {
+    S.busy = 'raw';
+    try {
+      const text = readRaw(await ask(rawPath(ctx, file)), file);
+      if (S.ctx !== ctx) { return; }
+      ctx.texts[file] = text;
+    } catch (err) {
+      S.busy = '';
+      if (S.ctx === ctx) { ctx.notes = [{ tone: 'bad', text: 'That file could not be read. ' + reasonOf(err) }]; render(); focusScreen(); }
+      return;
+    } finally { S.busy = ''; drawBar(); }
+  }
+  S.rawFile = file;
+  S.screen = 'raw';
+  render();
+  focusScreen();
+  if (line) {
+    const area = $('raw-text'), lines = area.value.split('\n'), at = lines.slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0);
+    area.focus();
+    area.setSelectionRange(at, at + (lines[line - 1] || '').length);
+    area.scrollTop = Math.max(0, (line - 4) * (area.scrollHeight / Math.max(1, lines.length)));
+  }
+}
+function drawRaw(ctx) {
+  const file = S.rawFile, read = ctx.texts[file], box = $('raw');
+  const formEdits = ctx.raw[file] === undefined && hasDraft(ctx, file);
+  const editable = S.session.writable && read.sha256 !== null && !formEdits;
+  const title = make('h2', 'title', 'Raw JSON: ' + FILES[file]);
+  title.id = 'raw-title';
+  title.tabIndex = -1;
+  const head = put(make('div'), button('Back to the settings', function () { goPage(ctx); }, 'link'), title, make('code', 'sub', read.path),
+    make('p', 'sub', read.sha256 === null ? 'It cannot be edited.' : fileState(read)));
+  const notes = [];
+  if (read.problem) { notes.push([read.problem, 'warn']); }
+  if (read.withheld) { notes.push(['This file does not parse, so its text is not shown: nothing could tell which part is a secret. What you type here replaces the whole file.', 'warn']); }
+  if (read.masked) { notes.push(['Hidden values read "' + MASK + '". Leave a mark as it is to keep the value behind it.', '']); }
+  if (formEdits) { notes.push(['You have unsaved edits to this file from the settings page. Save or discard them to edit the text. This is the file as it is on disk.', 'warn']); }
+  const area = make('textarea', 'in code raw-text');
+  area.id = 'raw-text';
+  area.wrap = 'off';
+  area.spellcheck = false;
+  area.autocomplete = 'off';
+  area.setAttribute('autocapitalize', 'off');
+  area.setAttribute('aria-labelledby', 'raw-title');
+  area.readOnly = !editable;
+  area.value = ctx.raw[file] !== undefined ? ctx.raw[file] : read.text;
+  const undo = button('Undo the raw edit', function () { delete ctx.raw[file]; touched(ctx); render(); $('raw-text').focus(); say('Raw edit undone'); });
+  undo.disabled = ctx.raw[file] === undefined;
+  area.addEventListener('input', function () {
+    if (area.value === read.text) { delete ctx.raw[file]; } else {
+      if (!ctx.base[file]) { ctx.base[file] = { path: read.path, sha256: read.sha256 }; }
+      ctx.raw[file] = area.value;
+    }
+    undo.disabled = ctx.raw[file] === undefined;
+    touched(ctx);
+    S.discard = false;
+    drawBar();
+  });
+  box.replaceChildren(head);
+  notes.forEach(function (one) { put(box, put(make('div', 'notice ' + one[1]), make('p', '', one[0]))); });
+  put(box, make('p', 'sub', 'For notes, profiles\' own settings, and names that the settings page has no row for.'), area);
+  if (editable) { put(box, put(make('div', 'acts'), undo)); }
+}
+
+/* ── files that changed while you were editing ──────────────────────────── */
+function drawStale(ctx) {
+  const box = $('stale'), stale = ctx.stale, title = make('h2', 'title', 'A file changed since you started editing');
+  title.id = 'stale-title';
+  title.tabIndex = -1;
+  box.replaceChildren(title, make('p', '', 'Your edits were made on an older version, and Talos saves only on the current one. Your edits are still here. Compare them, then choose.'));
+  let usable = true;
+  stale.moved.forEach(function (file) {
+    const base = ctx.base[file], now = stale.files[file], card = make('section', 'panel stack');
+    put(card, make('h3', '', FILES[file]), make('code', 'sub', base.path));
+    if (!now) { usable = false; put(card, make('p', 'hint warn', 'It cannot be edited as it stands now.')); }
+    else {
+      if (now.path !== base.path) { put(card, make('p', 'hint warn', 'The project now uses another file: ' + now.path)); }
+      put(card, make('p', 'sub', 'You started on: ' + fileState(base) + '. Now: ' + fileState(now) + '.'));
+    }
+    const list = make('ul', 'diff');
+    if (ctx.raw[file] !== undefined) {
+      put(list, put(make('li'), make('b', '', 'Raw JSON edit'), make('p', 'sub', rawIsDone(ctx, file) ? 'The file already holds this text.'
+        : 'Your text replaces the whole file. If you keep it, the review shows what it would undo.')));
+    }
+    ctx.edits.forEach(function (edit) {
+      if (edit.file !== file) { return; }
+      const item = make('li'), found = standing(ctx, edit), facts = make('dl');
+      put(list, put(item, make('b', '', edit.change ? edit.label : edit.key)));
+      if (edit.change) { put(item, make('p', 'sub', 'The review shows whether it still applies.')); return; }
+      put(item, put(make('p'), chip({ done: 'Already in the file', same: 'Not changed there', differs: 'Changed there too' }[found.state], { done: 'mint', same: '', differs: 'amber' }[found.state])));
+      pair(facts, 'Where', SCOPES[edit.scope].name);
+      pair(facts, 'When you started', valueText(found.before));
+      pair(facts, 'In the file now', valueText(found.now));
+      pair(facts, 'Your edit', edit.error ? 'needs fixing first' : edit.op === 'clear' ? 'cleared' : valueText(edit.value), 'new');
+      put(item, facts);
+    });
+    put(box, put(card, list));
+  });
+  const acts = make('div', 'acts');
+  if (usable && S.session.writable) {
+    put(acts, button('Keep my edits on the current files', function () {
+      keepOnNew(ctx);
+      ctx.notes = [{ text: countOf(ctx) ? 'Your edits now stand on the current files. Nothing is saved yet.' : 'The files already hold everything you changed.' }];
+      S.screen = 'page';
+      render();
+      focusScreen();
+    }, 'btn main'));
+  } else {
+    put(acts, button('Look again', function () { openView(ctx.slug); }));
+  }
+  put(acts, button('Discard all my edits here', function () {
+    discardAll(ctx);
+    ctx.notes = [{ text: 'Your edits were discarded. These are the files as they are now.' }];
+    S.screen = 'page';
+    render();
+    focusScreen();
+  }, 'btn danger'));
+  put(box, acts);
+}
+
+/* ── review: the server says what a save would change, and writes nothing ─ */
+function readCheck(raw, request) {
+  if (raw.ok !== true || !Array.isArray(raw.files) || !Array.isArray(raw.problems) || !Array.isArray(raw.checks)) {
+    throw new Failure('shape', 'The check\'s answer was not in the form this page expects.');
+  }
+  const files = request.files.map(function (want) {
+    const got = raw.files.find(function (f) { return isObject(f) && f.file === want.file; });
+    if (!got || got.path !== want.path || got.sha256 !== want.sha256 || !Array.isArray(got.diff)) {
+      throw new Failure('shape', 'The check answered for other files than the ones you edited.');
+    }
+    return { file: want.file, path: got.path, sha256: got.sha256, raw: want.changes[0].op === 'replace', withheld: got.withheld === true,
+      text: typeof got.text === 'string' ? got.text : '',
+      diff: got.diff.filter(isObject).map(function (d) { return { key: String(d.key), before: String(d.before), after: String(d.after) }; }) };
+  });
+  const problems = raw.problems.map(function (p) {
+    const one = isObject(p) ? p : {};
+    const text = function (field) { return typeof one[field] === 'string' ? one[field] : ''; };
+    // Anything that is not plainly a warning holds the save.
+    return { severity: one.severity === 'warning' ? 'warning' : 'error', kind: text('kind'), file: text('file'), path: text('path'), key: text('key'),
+      line: Number.isInteger(one.line) && one.line > 0 ? one.line : 0, suggestion: text('suggestion'),
+      message: (text('message') || 'The server gave no reason.').replace(/^pipeline-config: (\[warn\] )?/, '') };
+  });
+  const checks = raw.checks.filter(isObject).map(function (c) { return { label: String(c.label), state: String(c.state) }; });
+  return { files: files, problems: problems, checks: checks };
+}
+async function review() {
+  const ctx = S.ctx;
+  if (S.busy || !ctx || !ctx.view || !countOf(ctx) || !S.session.writable) { return; }
+  const wrong = Array.from(ctx.edits.values()).find(function (edit) { return edit.error; });
+  if (wrong) {
+    goTo(ctx, wrong.key, wrong.scope);
+    say('Fix this first. ' + wrong.key + ': ' + wrong.error);
+    return;
+  }
+  const rev = ctx.rev;
+  const left = function () { return S.ctx !== ctx || ctx.rev !== rev; };
+  ctx.notes = [];
+  S.discard = false;
+  S.busy = 'check';
+  drawBar();
+  say('Checking your changes');
+  try {
+    const found = await readNow(ctx);
+    if (left()) { return; }
+    if (!adopt(ctx, found)) { S.busy = ''; S.screen = 'stale'; render(); focusScreen(); return; }
+    const request = requestOf(ctx), body = JSON.stringify(request);
+    if (new TextEncoder().encode(body).length > MAX_BODY) { throw new Failure('http', httpText(413), { status: 413 }); }
+    const result = readCheck(await ask(API + '/json/check', body, WAIT_CHECK), request);
+    if (left()) { return; }
+    // The save sends these same bytes: what was reviewed is what is written.
+    ctx.review = { body: body, result: result, failed: null };
+    S.busy = '';
+    S.screen = 'review';
+    render();
+    focusScreen();
+  } catch (err) {
+    await afterRefusal(err);
+    if (S.ctx !== ctx) { return; }
+    const more = err instanceof Failure && err.reason === 'other-file';
+    ctx.notes = [{ tone: 'bad', text: 'Your changes could not be checked, and nothing was saved. ' + reasonOf(err), actions: more ? [['Compare with the files now', function () { openView(ctx.slug); }]] : null }];
+    S.busy = '';
+    if (S.screen === 'review') { S.screen = 'page'; }
+    render();
+    focusScreen();
+  } finally {
+    // Still busy here means that the answer came too late to use.
+    if (S.busy === 'check') {
+      S.busy = '';
+      drawBar();
+      if (S.ctx === ctx) { say('You changed something during the check. Review again when you are ready.'); }
+    }
+  }
+}
+// A refused session gets a new token; the reader sends the request again, never this page.
+async function afterRefusal(err) {
+  if (!(err instanceof Failure) || err.kind !== 'http' || err.status !== 403) { return; }
+  try {
+    await readSession();
+    err.message = 'The server refused the request, so this page started a new session. Try again.';
+  } catch (again) { /* the first reason stands */ }
+}
+function canSave(ctx) {
+  const result = ctx.review.result;
+  return S.session.writable && !runText(ctx.view) && !result.files.some(function (f) { return f.withheld; }) &&
+    !result.problems.some(function (p) { return p.severity === 'error'; });
+}
+function drawReview(ctx) {
+  const box = $('review'), result = ctx.review.result, saving = S.busy === 'save';
+  const keys = result.files.reduce(function (n, f) { return n + f.diff.length; }, 0);
+  const errors = result.problems.filter(function (p) { return p.severity === 'error'; });
+  const warnings = result.problems.filter(function (p) { return p.severity !== 'error'; });
+  const title = make('h2', 'title', 'Review ' + plural(keys, 'changed key', 'changed keys'));
+  title.id = 'review-title';
+  title.tabIndex = -1;
+  const back = function () { return button('Back to editing', function () { goPage(ctx); }); };
+  box.replaceChildren(title, make('p', 'sub', 'Nothing is written yet. This is what the server says a save would change.'));
+  const failed = ctx.review.failed;
+  if (failed) {
+    const note = put(make('div', 'notice bad'), make('p', '', 'Nothing was saved. ' + reasonOf(failed)));
+    note.id = 'save-failed';
+    note.tabIndex = -1;
+    put(box, note);
+  }
+  result.files.forEach(function (file) { put(box, reviewedFile(file)); });
+  if (errors.length) { put(box, problemBox(ctx, 'Fix before saving', errors)); }
+  if (warnings.length) { put(box, problemBox(ctx, 'Warnings', warnings)); }
+  const checks = make('div', 'chips');
+  result.checks.forEach(function (c) { put(checks, chip(c.label + ': ' + c.state, c.state === 'ok' ? 'mint' : c.state === 'failed' ? 'red' : 'amber')); });
+  put(box, put(make('section', 'panel stack'), make('h3', '', 'Checks'), checks));
+
+  const last = make('section', 'panel stack'), run = runText(ctx.view), acts = make('div', 'acts');
+  put(last, make('h3', '', 'Save'));
+  if (canSave(ctx)) {
+    put(last, make('p', '', 'This writes ' + result.files.map(function (f) { return f.path; }).join(' and ') + '. Talos refuses it if a file is no longer the version shown above.'));
+    const go = button(saving ? 'Saving…' : 'Save ' + plural(result.files.length, 'file', 'files') + (warnings.length ? ' despite ' + plural(warnings.length, 'warning', 'warnings') : ''), save, 'btn main');
+    go.disabled = saving;
+    put(acts, go);
+  } else {
+    put(last, make('p', 'hint warn', errors.length || result.files.some(function (f) { return f.withheld; }) ? 'Talos would refuse this save. Fix the errors above first.' : run || 'This server is read-only.'));
+    if (run) { put(acts, button('Check again', review)); }
+  }
+  const leave = back();
+  leave.disabled = saving;
+  put(box, put(last, put(acts, leave)));
+}
+function reviewedFile(file) {
+  const card = make('section', 'panel stack'), list = make('ul', 'diff');
+  put(card, put(make('div'), make('h3', '', FILES[file.file]), make('code', 'sub', file.path), make('p', 'sub', file.sha256 ? 'Saved over version ' + file.sha256.slice(0, 12) : 'A new file')));
+  if (file.withheld) { return put(card, make('p', 'hint warn', 'These changes could not be applied. The reason is listed below.')); }
+  file.diff.forEach(function (d) {
+    const facts = make('dl');
+    pair(facts, 'Now', d.before);
+    pair(facts, 'After saving', d.after, 'new');
+    put(list, put(make('li'), make('b', '', d.key), facts));
+  });
+  if (file.diff.length) { put(card, list); }
+  else { put(card, make('p', '', file.raw ? 'No key changes. Only the text itself does, such as its spacing.' : 'No key changes: the file already holds this.')); }
+  if (!file.raw) { put(card, make('p', 'sub', 'The file is written with two-space indentation. Its other keys and their order stay.')); }
+  const whole = make('details', 'origin');
+  put(whole, make('summary', '', 'The whole file after saving'));
+  whole.addEventListener('toggle', function () {
+    if (!whole.open || whole.children.length > 1) { return; }
+    const area = make('textarea', 'in code raw-text');
+    area.readOnly = true;
+    area.wrap = 'off';
+    area.value = file.text;
+    area.setAttribute('aria-label', 'The whole file after saving');
+    put(whole, area);
+  });
+  return put(card, whole);
+}
+
+// The setting a problem is about, as this page can show it.
+function placeOf(ctx, problem) {
+  const lead = 'projects.' + escapeName(ctx.slug) + '.', mine = Boolean(ctx.slug) && problem.key.startsWith(lead);
+  const wire = mine ? problem.key.slice(lead.length) : problem.key;
+  const row = rowsOf(ctx).find(function (r) { return r.wire === wire || r.key === wire; });
+  if (!row) { return null; }
+  const scope = !ctx.slug ? 'all' : mine ? 'me' : problem.file === 'project' ? 'repo' : problem.file === 'global' ? 'all' : ctx.scope;
+  return { key: row.key, scope: scope };
+}
+function problemBox(ctx, title, problems) {
+  const card = make('section', 'panel stack'), list = make('ul', 'probs');
+  put(card, make('h3', '', title), list);
+  problems.forEach(function (p) {
+    const item = make('li', p.severity), acts = make('div', 'acts');
+    put(item, make('p', '', p.message));
+    if (p.path) { put(item, make('p', 'sub', p.path + (p.line ? ', line ' + p.line : ''))); }
+    const file = p.file, place = p.key ? placeOf(ctx, p) : null;
+    const open = (file === 'global' || file === 'project') && (file === 'global' || ctx.slug);
+    const form = open && ctx.raw[file] === undefined && Boolean(ctx.view.files[file]);
+    if (place) { put(acts, button('Go to the setting', function () { goTo(ctx, place.key, place.scope); }, 'link')); }
+    if (open && ctx.raw[file] !== undefined) { put(acts, button(p.line ? 'Go to line ' + p.line : 'Open raw JSON', function () { openRaw(ctx, file, p.line); }, 'link')); }
+    if (form && p.kind === 'unknown' && p.key && p.suggestion) {
+      put(acts, button('Rename it to ' + p.suggestion, function () { fix(ctx, [[file, { op: 'rename', key: p.key, to: p.suggestion }, 'Rename ' + p.key + ' to ' + p.suggestion]]); }, 'link'));
+    }
+    if (form && p.kind === 'repo-only' && file === 'global' && p.key) {
+      if (ctx.slug && !p.key.startsWith('projects.') && ctx.view.files.project && ctx.raw.project === undefined) {
+        put(acts, button('Move it to this project\'s file', function () { moveKey(ctx, p.key); }, 'link'));
+      }
+      put(acts, button('Remove it from my user file', function () { fix(ctx, [[file, { op: 'clear', key: p.key }, 'Remove ' + p.key]]); }, 'link'));
+    }
+    // A form edit cannot reach a file that is broken or a key without a row.
+    if (open && !form && ctx.raw[file] === undefined) { put(acts, button('Open raw JSON', function () { openRaw(ctx, file, p.line); }, 'link')); }
+    put(list, put(item, acts));
+  });
+  return card;
+}
+// Adds corrections to the draft and checks again. Like any edit, they are saved only on Save.
+function fix(ctx, changes) {
+  if (S.busy) { return; }
+  changes.forEach(function (one) {
+    putEdit(ctx, 'fix ' + one[0] + ' ' + JSON.stringify(one[1]), { file: one[0], change: one[1], label: one[2], error: '' });
+  });
+  S.screen = 'page';
+  render();
+  review();
+}
+async function moveKey(ctx, key) {
+  if (S.busy) { return; }
+  S.busy = 'move';
+  let changes = null, problem = null;
+  try {
+    const request = { project: ctx.slug, key: key, files: ['global', 'project'].map(function (file) { return draftOf(ctx, file); }) };
+    const raw = await ask(API + '/json/move', JSON.stringify(request), WAIT_CHECK);
+    const added = ['global', 'project'].map(function (file) {
+      const one = (Array.isArray(raw.files) ? raw.files : []).find(function (f) { return isObject(f) && f.file === file; });
+      return one && isObject(one.added) ? one.added : {};
+    });
+    if (added[0].op !== 'clear' || added[1].op !== 'set' || typeof added[0].key !== 'string' || typeof added[1].key !== 'string' || added[1].value === undefined || hasLoss(added[1].value)) {
+      throw new Failure('shape', 'This value cannot be moved here. Move it in raw JSON.');
+    }
+    changes = [['global', { op: 'clear', key: added[0].key }, 'Remove ' + key], ['project', { op: 'set', key: added[1].key, value: added[1].value }, 'Set ' + key]];
+  } catch (err) {
+    await afterRefusal(err);
+    problem = err;
+  }
+  S.busy = '';
+  drawBar();
+  if (S.ctx !== ctx) { return; }
+  if (changes) { fix(ctx, changes); return; }
+  ctx.notes = [{ tone: 'bad', text: 'It was not moved. ' + reasonOf(problem) }];
+  render();
+  $('notes').scrollIntoView();
+}
+
+/* ── the one place that writes ──────────────────────────────────────────── */
+async function save() {
+  const ctx = S.ctx, checked = ctx && ctx.review;
+  if (S.busy || S.screen !== 'review' || !checked || !canSave(ctx)) { return; }
+  S.busy = 'save';
+  checked.failed = null;
+  render();
+  $('review-title').focus();
+  say('Saving');
+  let done = null, err = null;
+  try {
+    const raw = await ask(API + '/save', checked.body, WAIT_SAVE);
+    if (raw.ok !== true || !Array.isArray(raw.saved)) { throw new Failure('shape', 'The server\'s answer was not in the form this page expects.'); }
+    done = raw;
+  } catch (caught) { err = caught; }
+  S.busy = '';
+  if (done) {
+    ctx.edits.clear();
+    ctx.raw = {};
+    ctx.modes.clear();
+    touched(ctx);
+    const files = done.saved.filter(isObject).map(function (f) { return String(f.file) + ', now version ' + String(f.sha256).slice(0, 12); });
+    await openView(ctx.slug, { tone: 'good', text: files.length ? 'Saved ' + plural(files.length, 'file', 'files') + '.' : 'Nothing needed writing: the files already held this.',
+      list: files.concat(entries(done.warnings).map(function (w) { return 'Warning: ' + w.message; })) });
+    say(files.length ? 'Saved' : 'Nothing needed writing');
+    return;
+  }
+  await afterRefusal(err);
+  const refused = err instanceof Failure && err.status >= 400 && err.status < 500;
+  const moved = refused && ['changed-on-disk', 'other-file', 'unknown-project'].includes(err.reason);
+  if (refused && !moved) {
+    checked.failed = err;
+    render();
+    $('save-failed').focus();
+    return;
+  }
+  // The files say what happened: they are read again and set against the edits.
+  await openView(ctx.slug, { tone: 'bad', text: (moved ? 'Nothing was saved. ' : 'This page cannot tell whether the save was written. ') + reasonOf(err) });
+  if (!moved && S.ctx === ctx && S.screen === 'page') {
+    ctx.notes = [{ tone: 'bad', text: 'The files are unchanged so far, so the save most likely did not go through. Your edits are still here, and saving again is safe: Talos checks the version first. ' + reasonOf(err) }];
+    render();
+  }
+}
+
+/* ── the bar of unsaved changes ─────────────────────────────────────────── */
+function drawBar() {
+  const ctx = S.ctx, count = ctx ? countOf(ctx) : 0, box = $('bar-in');
+  const on = count > 0 && (S.screen === 'page' || S.screen === 'raw');
+  show($('bar'), on);
+  if (!on) { box.replaceChildren(); return; }
+  const wrong = Array.from(ctx.edits.values()).filter(function (e) { return e.error; }).length;
+  const others = allCount() - count, text = make('p');
+  if (S.discard) {
+    const yes = button('Discard ' + plural(count, 'change', 'changes'), function () {
+      discardAll(ctx);
+      S.discard = false;
+      ctx.notes = [];
+      if (S.screen === 'raw') { S.screen = 'page'; }
+      render();
+      focusScreen();
+      say('Unsaved changes discarded');
+    }, 'btn danger');
+    const no = button('Keep them', function () { S.discard = false; drawBar(); $('bar-discard').focus(); });
+    text.textContent = 'Discard every unsaved change shown here? This cannot be undone.';
+    box.replaceChildren(text, no, yes);
+    return;
+  }
+  put(text, make('b', '', plural(count, 'unsaved change', 'unsaved changes')),
+    ' in ' + draftFiles(ctx).map(function (f) { return f === 'global' ? 'your user file' : 'this project\'s file'; }).join(' and ') +
+    (wrong ? '. ' + plural(wrong, 'needs', 'need') + ' fixing first' : '') + (others ? '. ' + others + ' more in other projects' : ''));
+  const discard = button('Discard', function () { S.discard = true; drawBar(); $('bar-in').querySelector('button').focus(); });
+  discard.id = 'bar-discard';
+  const go = button(S.busy === 'check' ? 'Checking…' : 'Review changes', review, 'btn main');
+  discard.disabled = go.disabled = S.busy !== '';
+  box.replaceChildren(text, discard, go);
+}
+
+/* ── the project picker ─────────────────────────────────────────────────── */
+let pickTimer = 0, pickTicket = 0;
+function closePicker() { show($('picker'), false); $('switch').setAttribute('aria-expanded', 'false'); }
+function togglePicker() {
+  if (!$('picker').hidden) { closePicker(); return; }
+  show($('picker'), true);
+  $('switch').setAttribute('aria-expanded', 'true');
+  $('picker-q').value = '';
+  window.scrollTo(0, 0);
+  $('picker-q').focus();
+  search();
+}
+function pickButton(slug, name, detail, badge, usable) {
+  const node = button('', function () { openView(slug); }, 'pick'), ctx = S.views.get(slug), unsaved = ctx ? countOf(ctx) : 0;
+  put(node, make('b', '', name), detail ? make('small', '', detail) : null);
+  const chips = make('span', 'chips');
+  if (badge) { put(chips, chip(badge, 'amber')); }
+  if (unsaved) { put(chips, chip(plural(unsaved, 'unsaved change', 'unsaved changes'), 'violet')); }
+  if (chips.children.length) { put(node, chips); }
+  if (S.ctx && S.ctx.slug === slug) { node.setAttribute('aria-current', 'true'); }
+  node.disabled = !usable;
+  return put(make('li'), node);
+}
+async function search() {
+  const ticket = ++pickTicket, query = $('picker-q').value.trim(), items = [];
+  if (!query) {
+    items.push(pickButton('', 'Me, everywhere', 'Your user file: what every project starts from', '', true));
+  }
+  $('picker-note').textContent = 'Searching…';
+  try {
+    const raw = await ask(API + '/picker?q=' + encodeURIComponent(query));
+    if (ticket !== pickTicket) { return; }
+    if (!Array.isArray(raw.projects)) { throw new Failure('shape', 'The list of projects was not in the form this page expects.'); }
+    const rows = raw.projects.filter(function (p) { return isObject(p) && typeof p.slug === 'string' && p.slug; });
+    const own = S.session.project;
+    if (!query && own && !rows.some(function (p) { return p.slug === own; })) { items.push(pickButton(own, own, 'The project this server was started in', '', true)); }
+    // An empty url is the server's word that the project cannot be opened.
+    rows.slice(0, PICK_MAX).forEach(function (p) { items.push(pickButton(p.slug, p.slug, String(p.detail || ''), String(p.badge || ''), !p.missing && Boolean(p.url))); });
+    $('picker-note').textContent = visible(String(raw.title || '')) + (rows.length > PICK_MAX ? '. The first ' + PICK_MAX + ' are shown: type more to narrow it.' : '');
+  } catch (err) {
+    if (ticket !== pickTicket) { return; }
+    $('picker-note').textContent = visible('The projects could not be listed. ' + reasonOf(err));
+  }
+  $('picker-list').replaceChildren.apply($('picker-list'), items);
+}
+
+/* ── controls that are always there ─────────────────────────────────────── */
+$('switch').addEventListener('click', togglePicker);
+$('picker-q').addEventListener('input', function () { window.clearTimeout(pickTimer); pickTimer = window.setTimeout(search, 200); });
+$('picker').addEventListener('keydown', function (event) { if (event.key === 'Escape') { closePicker(); $('switch').focus(); } });
+let findTimer = 0;
+function find() {
+  const count = drawList(S.ctx);
+  drawNav(S.ctx);
+  if (finding()) { say(plural(count, 'setting', 'settings') + ' found'); }
+}
+$('q').addEventListener('input', function () {
+  window.clearTimeout(findTimer);
+  findTimer = window.setTimeout(function () { S.q = $('q').value; if (S.screen === 'page') { find(); } }, 150);
+});
+$('show').addEventListener('change', function () { S.show = $('show').value; if (S.screen === 'page') { find(); } });
+$('skip').addEventListener('click', function (event) { event.preventDefault(); $('main').focus(); $('main').scrollIntoView(); });
+$('to-dash').addEventListener('click', function (event) {
+  const count = allCount();
+  if (!count || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) { return; }
+  event.preventDefault();
+  $('leave-text').textContent = 'You have ' + plural(count, 'unsaved change', 'unsaved changes') + '. Leaving this page drops them.';
+  show($('leave'), true);
+  window.scrollTo(0, 0);
+  $('leave-stay').focus();
+});
+$('leave-stay').addEventListener('click', function () { show($('leave'), false); $('to-dash').focus(); });
+window.addEventListener('hashchange', function () {
+  const slug = slugInAddress();
+  if (slug !== null && S.session && S.busy !== 'save' && !(S.ctx && S.ctx.slug === slug)) { openView(slug); }
+});
+
+start();
+})();
+</script>
+</body>
+</html>

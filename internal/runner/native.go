@@ -26,6 +26,11 @@ func (r *Runner) Availability(req Request, common string) (*ProviderWait, error)
 		s.env = os.Environ()
 	}
 	s.chain, _ = r.Config.Fallbacks(req.Role, primary)
+	if req.Parallel != nil {
+		if why := s.parallelRefusal(); why != "" {
+			return nil, refusal(ExitIneligible, "parallel-ineligible", "detail=%s", why)
+		}
+	}
 	if common != "" {
 		s.marks.Path = filepath.Join(filepath.Dir(common), ".talos", "providers.json")
 	}

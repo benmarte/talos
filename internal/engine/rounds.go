@@ -365,7 +365,7 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 				cancel()
 			}
 		}})
-		x, err := f.e.Execute(stageCtx, req, f.detached, f.opt.Stderr)
+		x, err := f.executeWithReviews(stageCtx, req, run, round)
 		lost := renew.Stop() != nil || stageCtx.Err() != nil
 		cancel()
 		stop := executionStop(x, err)
@@ -458,6 +458,7 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 			io.WriteString(f.opt.Stdout, bookkeeping.Render([]bookkeeping.Line{{Key: "spend", Value: r.Spend}}))
 		}
 		s := f.observe(ctx, f.keeper.Settle(recordCtx, run, o, r))
+		f.refreshMap(ctx, nil)
 		if s.Kind == bookkeeping.StepChecks {
 			key := router.CIHead{PR: run.PR, Head: run.Head}
 			if f.qaPending == nil {

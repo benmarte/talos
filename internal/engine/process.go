@@ -50,6 +50,7 @@ type runProcess struct {
 	point   control.Checkpoint
 	driver  *control.Driver
 	leases  *leases.Store
+	mapOff  bool
 }
 
 func driverLine(line string) string {
@@ -257,6 +258,14 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 	defer func() {
 		result = interruptedRun(ctx, result)
 		p.finish(context.WithoutCancel(parent), e, result)
+		// Unlike cleanup, an optional retrospective must still honor
+		// cancellation. Its diagnostics never change the driver's verdict.
+		if result.Exit == 0 && p.page.Dir != "" && strings.HasPrefix(result.Line, "stop ") &&
+			result.Line != "stop reason=stop-requested" && !p.driver.StopPending() &&
+			decisionKey(e.Config, "retro.every_merges") != "" && decisionKey(e.Config, "events.enabled") == "true" &&
+			config.CheckRun(ctx, e.Dir, e.Env) == nil {
+			e.retroEveryMerges(ctx, p.opt.Stderr, p.opt.Stderr)
+		}
 	}()
 	if err != nil {
 		if detached {
@@ -401,6 +410,7 @@ func (p *runProcess) workState(ctx context.Context, e *Engine) {
 func (p *runProcess) finish(parent context.Context, e *Engine, r RunResult) {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
+	defer p.refreshMap(ctx, e, nil, &r)
 	end := control.End{StopLine: r.Line, ExitStatus: r.Exit, Unsaved: strings.HasPrefix(r.Line, "stop reason=work-unsaved")}
 	if p.page.Dir != "" {
 		if r.Issue > 0 && p.opt.Refill == "" {

@@ -114,7 +114,7 @@ func (l memberLabels) all() []string { return append(append([]string{}, l.pr...)
 // Run is `queue run`: it holds the base's lock and runs passes until the queue is
 // empty, a pass waits or blocks, or the drain's bound is reached. Every candidate
 // branch, worktree and lock of the call is removed on every way out, a cancelled
-// context included. The error is only ever the context's.
+// context included. Policy resolution errors are returned before taking locks.
 func (q *Queue) Run(ctx context.Context) (Result, error) {
 	s := q.session()
 	if mode, _ := q.Mode(); mode != ModeTalos {
@@ -130,11 +130,10 @@ func (q *Queue) Run(ctx context.Context) (Result, error) {
 		s.emit("retry_after_s", strconv.FormatInt(q.retrySeconds(text), 10))
 		return endWith("wait", "rate-limited")
 	}
-	err := r.prepare(ctx)
-	if err == nil {
-		err = r.serve(ctx)
+	if err := r.prepare(ctx); err != nil {
+		return s.conclude(ctx, err)
 	}
-	return r.close(ctx, err)
+	return r.close(ctx, r.serve(ctx))
 }
 
 // close ends the call: the cleanup, the last lines, then the locks.
@@ -817,7 +816,7 @@ func (r *runner) readLabels(ctx context.Context, m member) (bool, error) {
 	}
 	r.labels = memberLabels{pr: onPR, issue: onIssue}
 	for _, h := range []string{"pipeline:blocked", "pipeline:needs-owner"} {
-		if contains(r.labels.all(), h) {
+		if contains(onPR, h) || contains(onIssue, h) {
 			r.labels.hold = h
 			break
 		}
@@ -2068,8 +2067,7 @@ func (r *runner) approved(ctx context.Context, m member) error {
 		}
 		return endWith("wait", "approvals-unverified")
 	}
-	all := r.labels.all()
-	waived := contains(all, "skip-qa")
+	waived := contains(r.labels.pr, "skip-qa") || contains(r.labels.issue, "skip-qa")
 	proven := true
 	if !waived {
 		missing, known, err := r.missingApprovals(ctx, m)

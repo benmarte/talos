@@ -206,6 +206,30 @@ func TestKeeperNotificationTemplateCannotReadPrivateValues(t *testing.T) {
 	}
 }
 
+func TestNoticeSecretPrecedenceAndUnresolvedReferences(t *testing.T) {
+	const key = "notifications.slack.webhook"
+	e := executionFixture(t, `{"runner":"custom","runner_cmd":"/bin/cat"}`, `,"notifications":{"slack":{"webhook":"env:PROJECT_HOOK"},"discord":{"webhook":"env:GIT_ASKPASS"}}`)
+	engineFile(t, filepath.Dir(e.Config.Sources().SecretsPath), ".env", "SLACK_WEBHOOK_URL=https://other.invalid\nDISCORD_WEBHOOK_URL=https://user.invalid\n")
+	e.Env = append(e.Env, "GIT_ASKPASS=https://denied.invalid")
+	resolve := e.noticeSecrets(t.Context())
+	if resolve(key, "SLACK_WEBHOOK_URL") != "" || resolve("notifications.discord.webhook", "DISCORD_WEBHOOK_URL") != "" {
+		t.Fatal("unresolved reference fell through to a different credential")
+	}
+	engineFile(t, e.Dir, ".env", "export PROJECT_HOOK='https://project.invalid/$(ignored)'\nPROJECT_HOOK=https://second.invalid\n")
+	if resolve(key, "SLACK_WEBHOOK_URL") != "https://project.invalid/$(ignored)" {
+		t.Fatal("checkout reference did not use the literal first assignment")
+	}
+	engineFile(t, e.Dir, ".env", "SLACK_WEBHOOK_URL=https://local.invalid\n")
+	e.Env = append(e.Env, "PROJECT_HOOK=https://alias.invalid")
+	if resolve(key, "SLACK_WEBHOOK_URL") != "https://local.invalid" {
+		t.Fatal("reference overrode a direct checkout setting")
+	}
+	e.Env = append(e.Env, "SLACK_WEBHOOK_URL=https://env.invalid")
+	if resolve(key, "SLACK_WEBHOOK_URL") != "https://env.invalid" {
+		t.Fatal("checkout overrode the environment")
+	}
+}
+
 func TestKeeperObserverNeverAcceptsCheckoutOnlyReceipt(t *testing.T) {
 	e, _ := leaseEngine(t, `{"observers":[{"name":"alerts","stages":["qa"],"collect":"false","on_error":"fail"}]}`)
 	dir := ".git/talos/observers/7/qa/alerts"

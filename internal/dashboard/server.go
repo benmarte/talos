@@ -1,4 +1,4 @@
-// Package dashboard serves the local, read-only Talos event stream.
+// Package dashboard serves authenticated local Talos events and settings.
 package dashboard
 
 import (
@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/events"
 )
 
@@ -35,6 +37,12 @@ type dashboard struct {
 	session         string
 	logPath         string
 	fleet           fleetFeed
+	settings        http.Handler
+	projects        projectAccess
+	info            sessionInfo
+	runs            control.Store
+	owner           *uiOwner
+	cancel          context.CancelFunc
 }
 
 func token() string {
@@ -44,8 +52,8 @@ func token() string {
 }
 
 // Serve prints the local bootstrap URL once and serves until ctx is canceled.
-// Port zero selects an available port. Neither credential is persisted.
-func Serve(ctx context.Context, addr string, logPath string, out io.Writer) error {
+// A managed server publishes only its bootstrap token. Sessions are transient.
+func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt Options) error {
 	ap, err := netip.ParseAddrPort(addr)
 	if err != nil || ap.Addr() != netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
 		return errors.New("dashboard requires 127.0.0.1:port")
@@ -53,25 +61,76 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer) erro
 	if ctx.Err() != nil {
 		return nil
 	}
-	ln, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(ap))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	owner, err := opt.acquire(ctx, int(ap.Port()))
 	if err != nil {
 		return err
 	}
+	address := net.TCPAddrFromAddrPort(ap)
+	if owner != nil {
+		defer owner.close()
+		if owner.stopped {
+			return nil
+		}
+		if owner.reuse {
+			if opt.Service {
+				return nil
+			}
+			if owner.writable != opt.AllowWrites {
+				return errors.New("dashboard already running with different edit permissions; use talos ui --stop before changing mode")
+			}
+			return opt.announce(out, "127.0.0.1:"+strconv.Itoa(owner.port), owner.bootstrap)
+		}
+		address.Port = owner.port
+	}
+	ln, err := net.ListenTCP("tcp4", address)
+	if err != nil && ap.Port() == 0 && address.Port != 0 {
+		address.Port = 0
+		ln, err = net.ListenTCP("tcp4", address)
+	}
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	host := ln.Addr().String()
 	_, port, _ := net.SplitHostPort(host)
 	d := &dashboard{
 		host: host, localhost: "localhost:" + port, logPath: logPath,
-		bootstrap: token(), session: token(),
+		session: token(), owner: owner, cancel: cancel,
 	}
-	if _, err := fmt.Fprintf(out, "ui=http://%s/?t=%s\n", host, d.bootstrap); err != nil {
+	if err := d.initSettings(ctx, opt); err != nil {
 		ln.Close()
 		return err
 	}
-
+	if owner != nil {
+		owner.port, owner.writable = ln.Addr().(*net.TCPAddr).Port, opt.AllowWrites
+		remotePort, closeRemote, err := startRemote(ctx, opt, owner.port, http.HandlerFunc(d.readOnly))
+		if err != nil {
+			return err
+		}
+		if closeRemote != nil {
+			defer closeRemote()
+		}
+		if err := owner.publish(remotePort); err != nil {
+			return err
+		}
+		d.bootstrap = owner.bootstrap
+	} else {
+		d.bootstrap = token()
+	}
+	if err := opt.announce(out, host, d.bootstrap); err != nil {
+		return err
+	}
+	handler, stopIdle := d.withIdle(opt.variable("TALOS_SETTINGS_IDLE_S"))
+	if stopIdle != nil {
+		defer stopIdle()
+	}
 	srv := &http.Server{
-		Handler:           d,
+		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
@@ -98,19 +157,39 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer) erro
 	}
 }
 
-func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h := w.Header()
+func privacy(h http.Header) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
+}
+
+func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	privacy(h)
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	origins := r.Header.Values("Origin")
 	if err != nil || !peer.Addr().IsLoopback() || (r.Host != d.host && r.Host != d.localhost) ||
 		len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+r.Host) {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/shutdown" {
+		d.shutdown(w, r)
+		return
+	}
+	if r.URL.Path == "/api/projects/add" || r.URL.Path == "/api/projects/forget" || r.URL.Path == "/api/projects/choose" {
+		d.changeProjects(w, r)
+		return
+	}
+	if r.URL.Path == "/stop-lane" {
+		d.stopLane(w, r)
+		return
+	}
+	if d.settings != nil && strings.HasPrefix(r.URL.Path, "/api/settings/") {
+		d.settings.ServeHTTP(w, r)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -126,7 +205,9 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Accept exactly the printed query, never a token on the stream or
 		// mixed with other parameters. Do not reflect the request URL.
 		value, ok := strings.CutPrefix(r.URL.RawQuery, "t=")
-		if r.URL.Path != "/" || !ok || subtle.ConstantTimeCompare([]byte(value), []byte(d.bootstrap)) != 1 {
+		slug, isMap := strings.CutPrefix(r.URL.Path, "/maps/")
+		file, saved := strings.CutPrefix(r.URL.Path, "/map/")
+		if (r.URL.Path != "/" && r.URL.Path != "/settings" && !(isMap && projectName(slug)) && !(saved && mapFile(file))) || !ok || d.bootstrap == "" || subtle.ConstantTimeCompare([]byte(value), []byte(d.bootstrap)) != 1 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -134,12 +215,11 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Name: cookieName, Value: d.session, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		})
-		h.Set("Location", "/")
+		h.Set("Location", r.URL.EscapedPath())
 		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
-	cookie, err := r.Cookie(cookieName)
-	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(d.session)) != 1 {
+	if !d.authorized(r) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -147,9 +227,38 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/":
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
+	case "/settings":
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(settingsHTML)
+	case "/api/projects":
+		d.listProjects(w)
+	case "/api/runs":
+		d.visibleRuns(w)
+	case "/api/session":
+		h.Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(d.info)
 	case "/api/events", "/api/fleet":
 		d.stream(w, r)
 	default:
+		if slug, ok := strings.CutPrefix(r.URL.Path, "/api/events/"); ok {
+			path, err := d.projectLog(r.Context(), slug)
+			if err != nil {
+				w.WriteHeader(404)
+				return
+			}
+			d.streamFrom(w, r, path)
+			return
+		}
+		// Previously printed project bookmarks name a saved file, not a
+		// slug. Resolve through the private registry, never a path join.
+		if file, ok := strings.CutPrefix(r.URL.Path, "/map/"); ok && mapFile(file) {
+			d.savedProject(w, file)
+			return
+		}
+		if slug, ok := strings.CutPrefix(r.URL.Path, "/maps/"); ok {
+			d.projectPage(w, r, slug, false)
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
@@ -169,6 +278,10 @@ func validCursor(id string) bool {
 }
 
 func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
+	d.streamFrom(w, r, d.logPath)
+}
+
+func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path string) {
 	after := r.Header.Get("Last-Event-ID")
 	if len(r.Header.Values("Last-Event-ID")) > 1 || !validCursor(after) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -186,8 +299,8 @@ func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		defer unsubscribe()
 		fleet = snapshots
-	} else {
-		watch, err := events.Watch(ctx, d.logPath, after)
+	} else if path != "" {
+		watch, err := events.Watch(ctx, path, after)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

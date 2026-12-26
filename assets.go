@@ -16,6 +16,13 @@ import (
 //go:embed agents/*.md templates/prompts/*.md templates/comments/*.md templates/notifications/*.md templates/mcp/*.json
 var assets embed.FS
 
+//go:embed talos.pipeline.schema.json
+var settingsSchema []byte
+
+// SettingsSchema is the shipped settings schema, separate from the files
+// materialized for each agent. Callers must not modify the returned bytes.
+func SettingsSchema() []byte { return settingsSchema }
+
 // Assets returns the read-only shipped files, rooted at agents/ and templates/.
 func Assets() fs.FS { return assets }
 

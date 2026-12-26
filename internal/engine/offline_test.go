@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -51,27 +54,77 @@ reviewer)
 esac
 `
 
-func TestOfflineForegroundIssueToMerge(t *testing.T) {
+// Only the two restricted reviews rendezvous. A serial invocation, an
+// inherited write token or the wrong reviewed SHA fails the fixture.
+const offlineReviewCLI = `#!/bin/sh
+set -eu
+case "$TALOS_ROLE" in
+validator|developer)
+  answer=$(/bin/sh "$HOME/agent")
+  printf '{"result":"%s"}\n' "$answer"
+  exit
+  ;;
+reviewer|security) ;;
+*) exit 9 ;;
+esac
+case " $* " in *" --restricted --safe-mode "*" --tools Read,Grep,Glob "*) ;; *) exit 11 ;; esac
+test "$TALOS_RESULT_READONLY" = 1
+test -z "${GH_TOKEN:-}"
+test "$TALOS_DISPATCH_SHA" = "$(cat "$HOME/pr-19.head")"
+test "$(cat greeting.txt)" = hello
+cat > "$HOME/$TALOS_ROLE.prompt"
+grep -q 'The working directory holds the files of the reviewed head' "$HOME/$TALOS_ROLE.prompt"
+if test "$TALOS_ROLE" = reviewer; then
+  echo reviewer >> "$HOME/stages"
+  echo ready > "$HOME/barrier"
+  verdict=APPROVED
+else
+  read -r ready < "$HOME/barrier"
+  echo security >> "$HOME/stages"
+  verdict=CLEAR
+fi
+printf '{"result":"{\\"version\\":1,\\"role\\":\\"%s\\",\\"dispatch\\":\\"%s\\",\\"head\\":\\"%s\\",\\"verdict\\":\\"%s\\",\\"summary\\":\\"Greeting matches issue 7\\",\\"evidence\\":[\\"Coverage %s | behavior=greeting.txt:1 prints hello | callers=greeting.txt:1 plain text | boundary=greeting.txt:1 no input | edges=greeting.txt:1 newline terminated\\"]}"}\n' "$TALOS_ROLE" "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "$verdict" "$TALOS_DISPATCH_SHA"
+`
+
+func TestOfflineForegroundIssueToMerge(t *testing.T)       { offlineIssueToMerge(t, false, false) }
+func TestOfflineParallelReviewsSettleInOrder(t *testing.T) { offlineIssueToMerge(t, true, false) }
+func TestOfflineParallelReviewInvalidation(t *testing.T)   { offlineIssueToMerge(t, true, true) }
+
+func offlineIssueToMerge(t *testing.T, overlap, changeSpec bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	dir, env, git := processCheckout(t)
 	home := filepath.Dir(dir)
 	env = append(env, "TMPDIR="+home, "GH_TOKEN=offline-fixture", "TALOS_STAGE_RESULTS=1")
 	engineFile(t, home, "agent", offlineAgent)
-	engineFile(t, dir, "talos.pipeline.json", `{
+	policy := `{
 		"base_branch":"main", "vcs":{"provider":"github-api","repo":"example/project"},
 		"board":{"enabled":false}, "pr":{"draft":false}, "spend":{"comment":false},
 		"pipeline":{"stages":["validator","developer","reviewer"]},
 		"roles":{"pm":false,"qa":false,"docs":false,"security":false},
 		"agents":{"runner":"custom","runner_cmd":"/bin/sh ~/agent"},
 		"merge":{"method":"merge","required_checks":["greeting"]}
-	}`)
+	}`
+	if overlap {
+		policy = strings.NewReplacer(`"developer","reviewer"`, `"developer","reviewer","security"`, `"security":false`, `"security":true,"fix_on_first_findings":true`, `"runner":"custom","runner_cmd":"/bin/sh ~/agent"`, `"runner":"claude","model":"opus"`).Replace(policy)
+		env = append(env, "PATH="+home+"/bin:/usr/bin:/bin", "TALOS_PARALLEL_REVIEWS=1")
+		if err := syscall.Mkfifo(filepath.Join(home, "barrier"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		engineFile(t, home, "bin/claude", offlineReviewCLI)
+		if err := os.Chmod(filepath.Join(home, "bin", "claude"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engineFile(t, dir, "talos.pipeline.json", policy)
 	git("commit", "-qam", "Pin offline pipeline policy")
 	origin := filepath.Join(home, "origin.git")
 	git("init", "--bare", "-q", "--template=", "--initial-branch=main", origin)
 	git("remote", "add", "origin", origin)
 	git("push", "-qu", "origin", "main")
 	host := &offlineGitHub{home: home, origin: origin, env: env, base: git("rev-parse", "HEAD")}
+	host.parallel = overlap
+	host.changeSpec = changeSpec
 	previous := http.DefaultTransport
 	http.DefaultTransport = host
 	t.Cleanup(func() { http.DefaultTransport = previous })
@@ -98,6 +151,12 @@ func TestOfflineForegroundIssueToMerge(t *testing.T) {
 	if host.failure != nil {
 		t.Fatalf("%v; stages=%q run=%+v\n%s\n%s", host.failure, host.agentFile("stages"), got, &out, &diagnostics)
 	}
+	if changeSpec {
+		if ctx.Err() != nil || got.Exit == 0 || !strings.Contains(got.Line, "result-inputs") || host.agentFile("stages") != "validator\ndeveloper\nreviewer\nsecurity" || host.approved || host.secured || len(host.prNotes) != 1 || host.merge != "" {
+			t.Fatalf("changed input was not refused before approval: %+v stages=%q notes=%d\n%s\n%s", got, host.agentFile("stages"), len(host.prNotes), &out, &diagnostics)
+		}
+		return
+	}
 	if got.Exit != 0 || got.Line != "stop merged pr=19" || got.Issue != 7 || !host.closed || !host.deleted {
 		t.Fatalf("run=%+v merge=%q closed=%t branch deleted=%t\n%s\n%s", got, host.merge, host.closed, host.deleted, &out, &diagnostics)
 	}
@@ -118,10 +177,10 @@ func TestOfflineForegroundIssueToMerge(t *testing.T) {
 	var results []string
 	for _, row := range rows {
 		switch row.Kind() {
-		case "validator", "developer", "reviewer":
+		case "validator", "developer", "reviewer", "security":
 			verdict, _ := row.Text("verdict")
 			results = append(results, row.Kind()+":"+verdict)
-			if row.Kind() == "reviewer" && row["input_sha"] != host.head {
+			if (row.Kind() == "reviewer" || row.Kind() == "security") && row["input_sha"] != host.head {
 				t.Fatalf("unbound reviewer result: %v", row)
 			}
 		case "stage_effect":
@@ -141,6 +200,9 @@ func TestOfflineForegroundIssueToMerge(t *testing.T) {
 		}
 	}
 	want := []string{"validator:CONFIRMED", "developer:PR_OPENED", "reviewer:started", "reviewer:applied", "reviewer:APPROVED", "merged"}
+	if overlap {
+		want = append(want[:len(want)-1], "security:started", "security:applied", "security:CLEAR", "merged")
+	}
 	if !slices.Equal(results, want) {
 		t.Fatalf("recorded results %v, want %v", results, want)
 	}

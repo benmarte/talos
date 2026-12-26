@@ -23,7 +23,7 @@ func TestRejectNonLoopbackBind(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, addr := range []string{":0", "0.0.0.0:0", "[::1]:0", "localhost:0", "127.0.0.2:0", "127.0.0.1:http"} {
-		if err := Serve(ctx, addr, "", io.Discard); err == nil {
+		if err := Serve(ctx, addr, "", io.Discard, Options{}); err == nil {
 			t.Errorf("accepted bind address %q", addr)
 		}
 	}
@@ -134,10 +134,11 @@ func TestBootstrapReplayResumeAndShutdown(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	reader, writer := io.Pipe()
+	opt := Options{Dir: t.TempDir(), Env: []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}}
 	defer reader.Close()
 	done := make(chan error, 1)
 	go func() {
-		err := Serve(ctx, "127.0.0.1:0", logPath, writer)
+		err := Serve(ctx, "127.0.0.1:0", logPath, writer, opt)
 		writer.CloseWithError(err)
 		done <- err
 	}()

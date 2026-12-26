@@ -23,6 +23,10 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 		return 2
 	}
 	verb, rest := args[0], args[1:]
+	if (verb == "merge-pr" || verb == "enqueue-pr") && os.Getenv("TALOS_DISPATCH_ID") != "" {
+		fmt.Fprintln(stderr, "vcs: merge and queue admission belong to the driver")
+		return 2
+	}
 	env := os.Environ()
 	cfg, code := loadConfig(ctx, env, stderr, true)
 	if code != 0 {

@@ -680,6 +680,33 @@ func TestRefillOutcome(t *testing.T) {
 
 // ── Runs ────────────────────────────────────────────────────────────────────
 
+func TestLegacyDriverWithoutBirthMarkerKeepsCheckout(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	repo := f.open(f.l1)
+	// A v0.29 driver is identified by the live command line, not a Go
+	// birth marker. Use an inert shell with the same argv and group.
+	child := exec.Command("/bin/sh", "-c", `echo ready; read -r done`, "talos.sh", "run", "--issue", "19")
+	child.Dir = f.l1
+	startGroup(t, child, true)
+	record, err := repo.recordPath(ctx)
+	check(t, err)
+	pid := child.Process.Pid
+	original := fmt.Sprintf("%d %d\n", pid, pid)
+	check(t, os.MkdirAll(filepath.Dir(record), 0700))
+	write(t, record, original)
+	var busy *BusyError
+	if _, err := repo.TakeCheckout(ctx); !errors.As(err, &busy) {
+		t.Fatalf("Go driver replaced a live shell driver's record: %v", err)
+	}
+	data, err := os.ReadFile(record)
+	check(t, err)
+	equal(t, "preserved owner", string(data), original)
+	other, err := f.open(f.l2).TakeCheckout(ctx)
+	check(t, err)
+	check(t, other.Release(ctx))
+}
+
 func TestRunOwnsItsCheckout(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -1124,7 +1151,7 @@ func TestSweep(t *testing.T) {
 	write(t, f.l2+"/scratch", "s")
 	f.provider.open = []string{issueBranch}
 	result := sweep(SweepOptions{}, 30)
-	equal(t, "open and dirty", reasons(result.Preserved), "l1=open l2=dirty")
+	equal(t, "protected and unmanaged", reasons(result.Preserved), "l1=open l2=unmanaged")
 	equal(t, "an open pull request's branch", len(result.Branches), 0)
 	f.provider.open, f.provider.err = nil, errors.New("offline")
 	result = sweep(SweepOptions{}, 30)
@@ -1138,13 +1165,26 @@ func TestSweep(t *testing.T) {
 	squashed := f.commit(f.main, "squashed")
 	f.git(f.main, "checkout", "-q", "main")
 	f.provider.merged = []PullRequest{{Branch: "fix/issue-31-s", Head: f.base}}
-	equal(t, "merged at another commit", fmt.Sprint(sweep(SweepOptions{}, 30).Branches), "["+issueBranch+"]")
+	equal(t, "published or merged at another commit", fmt.Sprint(sweep(SweepOptions{}, 30).Branches), "[]")
 	f.provider.merged[0].Head = squashed
 	equal(t, "merged at its tip", fmt.Sprint(sweep(SweepOptions{}, 30).Branches), "[fix/issue-31-s]")
 
-	result = sweep(SweepOptions{DiscardUnsaved: true}, 30)
-	equal(t, "discarded", len(result.Removed), 1)
-	equal(t, "the directory", lexists(f.l2), false)
+	path, err := r.Create(ctx, 32, "feat/issue-32-local")
+	check(t, err)
+	write(t, path+"/scratch", "unpublished")
+	result = sweep(SweepOptions{})
+	equal(t, "dirty managed checkout", lexists(path+"/scratch"), true)
+	equal(t, "unrelated checkouts", lexists(f.l1) && lexists(f.l2), true)
+	equal(t, "no removals", len(result.Removed), 0)
+	check(t, os.Remove(path+"/scratch"))
+	f.provider.open = []string{"fix/issue-32-other"}
+	equal(t, "another PR for same issue", len(sweep(SweepOptions{}).Removed), 0)
+	f.provider.open = nil
+	f.provider.err = errors.New("unavailable")
+	equal(t, "unknown PRs", sweep(SweepOptions{}).BranchesUnread && lexists(path), true)
+	f.provider.err = nil
+	equal(t, "only the clean Talos checkout", len(sweep(SweepOptions{}).Removed), 1)
+	equal(t, "clean checkout removed", lexists(path), false)
 	f.home("one")
 	f.home("two")
 	equal(t, "several lanes", sweep(SweepOptions{}).LanesShared, true)

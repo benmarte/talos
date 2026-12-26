@@ -535,9 +535,16 @@ var plainProgram = regexp.MustCompile(`^/[A-Za-z0-9._/+@=:%-]+$`)
 
 func nativeCommands(program, scripts, assets string) *strings.Replacer {
 	if !plainProgram.MatchString(program) {
-		program = `"$TALOS_BIN"`
+		if assets == "" {
+			program = "'" + strings.ReplaceAll(program, "'", `'\''`) + "'"
+		} else {
+			program = `"$TALOS_BIN"`
+		}
 	}
 	templates := filepath.Join(assets, "templates", "comments")
+	if assets == "" {
+		templates = "read a shipped comment with `" + program + " template NAME.md`"
+	}
 	pairs := []string{
 		"`scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`)", "Use only the native Talos executable shown below",
 		"`scripts/` is the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`)", "Use only the native Talos executable shown below",
@@ -560,6 +567,13 @@ func nativeCommands(program, scripts, assets string) *strings.Replacer {
 // Execute runs a single driven dispatch. A result is retained on every exit,
 // including quota, refusal and cancellation; no message is promoted to a verdict.
 func (e *Engine) Execute(ctx context.Context, req prompt.Request, detached bool, stderr io.Writer) (x Execution, err error) {
+	return e.execute(ctx, req, detached, stderr, nil)
+}
+
+// A prepared review has passed the same policy, budget, profile and checkout
+// checks as the serial path. Defer both its receipt and inference until all
+// siblings are pinned. No checkout-writing stage takes this path.
+func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool, stderr io.Writer, prepared *preparedReview) (x Execution, err error) {
 	x.Request = req
 	if err := ctx.Err(); err != nil {
 		return x, err
@@ -669,6 +683,11 @@ func (e *Engine) Execute(ctx context.Context, req prompt.Request, detached bool,
 	if err != nil {
 		return x, err
 	}
+	if prepared != nil {
+		ask.Parallel = &runner.Parallel{ReadOnly: true, ResultContext: x.Request.ResultContext}
+		ask.ProfileText = profile
+		ask.Env = env
+	}
 	wait, err := r.Availability(ask, common)
 	if err != nil {
 		return x, err
@@ -716,6 +735,31 @@ func (e *Engine) Execute(ctx context.Context, req prompt.Request, detached bool,
 	rendered.Prompt = append(rendered.Prompt, tail...)
 	x.Request.ReviewKey = rendered.ReviewKey
 	env = x.stageEnv(e.Env, dir, program)
+	plan := stagePlan{runner: r, ask: ask, primary: primary, rendered: rendered, dir: dir, common: common, program: program, scripts: scripts, env: env, profile: profile}
+	if prepared != nil {
+		if !prompt.HoldsWholeChange(rendered.Prompt) {
+			return x, errors.New("review needs additional tools")
+		}
+		prepared.plan, prepared.x = plan, x
+		return x, nil
+	}
+	return e.launchStage(ctx, x, plan, true)
+}
+
+type stagePlan struct {
+	runner                        *runner.Runner
+	ask                           runner.Request
+	primary                       runner.Connection
+	rendered                      *prompt.Result
+	dir, common, program, scripts string
+	env                           []string
+	profile                       []byte
+}
+
+func (e *Engine) launchStage(ctx context.Context, x Execution, plan stagePlan, lead bool) (Execution, error) {
+	r, ask, primary, rendered := plan.runner, plan.ask, plan.primary, plan.rendered
+	dir, common, program, scripts := plan.dir, plan.common, plan.program, plan.scripts
+	env, profile, req, check := plan.env, plan.profile, x.Request, plan.ask.CheckPolicy
 	install, cleanup, err := talos.Materialize("")
 	if err != nil {
 		return x, err
@@ -738,10 +782,18 @@ func (e *Engine) Execute(ctx context.Context, req prompt.Request, detached bool,
 	if err := check(ctx); err != nil {
 		return x, err
 	}
-	if err := e.RecordDispatch(ctx, x.Request, rendered); err != nil {
-		return x, err
+	if ask.Parallel == nil {
+		if err := e.RecordDispatch(ctx, x.Request, rendered); err != nil {
+			return x, err
+		}
 	}
 	log := stageLog{e: e, req: x.Request, dir: dir, env: env, ctx: ctx}
+	if lead {
+		log.startLane(common, primary)
+	}
+	if log.fleet != nil {
+		defer log.fleet.ClearFleet(log.lane.Worktree)
+	}
 	r.Observe = log.observe
 	if r.Config.Agents.ClaudeAPICredits || hasCreditProfile(r.Config) {
 		r.CreditsKey = userSecret(e.Config.Sources().SecretsPath, "CLAUDE_API_CREDITS_KEY")
@@ -753,6 +805,10 @@ func (e *Engine) Execute(ctx context.Context, req prompt.Request, detached bool,
 		return x, err
 	}
 	defer log.stop()
+	ask.Env, err = e.stageGit(ctx, ask.Env, dir, program, install, ask.Parallel != nil)
+	if err != nil {
+		return x, err
+	}
 	x.Result, err = r.Run(ctx, ask)
 	x.Message = message.Bytes()
 	if x.Result.Canceled || ctx.Err() != nil {

@@ -20,8 +20,6 @@ import (
 func testFleet(t *testing.T) (string, FleetLane) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "fleet")
-	t.Setenv("TALOS_HOME", "")
-	t.Setenv("TALOS_FLEET_DIR", dir)
 	return dir, FleetLane{
 		Repo: "acme/team/project", Worktree: filepath.Join(t.TempDir(), "private <worktree>"),
 		Issue: 47, PR: 112, Stage: "qa", Runner: "codex", Profile: "borrowed",
@@ -38,18 +36,16 @@ func writeFleetFile(t *testing.T, path, body string) {
 
 func TestFleetWriterScopeAndOptIn(t *testing.T) {
 	dir, lane := testFleet(t)
-	t.Chdir(t.TempDir())
 	for _, off := range []string{"", "relative", dir + "/../other", dir + "/.", dir + "\n"} {
-		t.Setenv("TALOS_FLEET_DIR", off)
-		if err := PublishFleet(lane); err != nil {
+		if err := NewFleetWriter("", off).PublishFleet(lane); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if names, err := os.ReadDir(filepath.Dir(dir)); err != nil || len(names) != 0 {
 		t.Fatal("invalid opt-in created a directory")
 	}
-	t.Setenv("TALOS_FLEET_DIR", dir+"/")
-	if err := PublishFleet(lane); err != nil {
+	writer := NewFleetWriter("", dir+"/")
+	if err := writer.PublishFleet(lane); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, laneFilename(os.Getpid()))
@@ -60,17 +56,17 @@ func TestFleetWriterScopeAndOptIn(t *testing.T) {
 	}
 	other := lane
 	other.Worktree += "-different"
-	if err := PublishFleet(other); err == nil {
+	if err := writer.PublishFleet(other); err == nil {
 		t.Fatal("overwrote a different worktree")
 	}
-	if err := ClearFleet(other.Worktree); err != nil {
+	if err := writer.ClearFleet(other.Worktree); err != nil {
 		t.Fatal(err)
 	}
-	if rows := fleetSnapshot(t.Context(), dir, time.Now()); len(rows) != 1 || rows[0].Profile != "borrowed" {
+	if rows := (fleetSource{shared: dir}).snapshot(t.Context(), time.Now()); len(rows) != 1 || rows[0].Profile != "borrowed" {
 		t.Fatalf("wrong worktree cleared current lane: %+v", rows)
 	}
 	lane.Runner, lane.Profile = "claude", ""
-	if err := PublishFleet(lane); err != nil {
+	if err := writer.PublishFleet(lane); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(file)
@@ -84,7 +80,7 @@ func TestFleetWriterScopeAndOptIn(t *testing.T) {
 		record["worktree"] != lane.Worktree || record["runner"] != "claude" || record["profile"] != nil {
 		t.Fatalf("unexpected replacement: %s", data)
 	}
-	if err := ClearFleet(lane.Worktree); err != nil {
+	if err := writer.ClearFleet(lane.Worktree); err != nil {
 		t.Fatal(err)
 	}
 	if names, err := os.ReadDir(dir); err != nil || len(names) != 0 {
@@ -103,7 +99,7 @@ func TestFleetUntrustedRecords(t *testing.T) {
 	good := fmt.Sprintf(`{"slug":"a/b","worktree":%q,"pid":%d,"issue":4,"role":"qa","stage_start":%q,"ts":%q}`, lane.Worktree, os.Getpid(), ts, ts)
 	read := func(want int) {
 		t.Helper()
-		if got := fleetSnapshot(t.Context(), dir, now); len(got) != want {
+		if got := (fleetSource{shared: dir}).snapshot(t.Context(), now); len(got) != want {
 			t.Fatalf("want %d lanes, got %+v", want, got)
 		}
 	}
@@ -143,7 +139,7 @@ func TestFleetUntrustedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(0)
-	if err := PublishFleet(lane); err == nil {
+	if err := NewFleetWriter("", dir).PublishFleet(lane); err == nil {
 		t.Fatal("replaced a symlink")
 	}
 	if err := os.Remove(path); err != nil {
@@ -168,8 +164,7 @@ func TestFleetUntrustedRecords(t *testing.T) {
 	if err := os.Symlink(dir, alias); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TALOS_FLEET_DIR", alias)
-	if len(fleetSnapshot(t.Context(), alias, now)) != 0 || ClearFleet(lane.Worktree) == nil {
+	if len((fleetSource{shared: alias}).snapshot(t.Context(), now)) != 0 || NewFleetWriter("", alias).PublishFleet(lane) == nil {
 		t.Fatal("followed a directory symlink")
 	}
 	read(1)
@@ -177,7 +172,8 @@ func TestFleetUntrustedRecords(t *testing.T) {
 
 func TestFleetLiveOnlyNewestPerCheckout(t *testing.T) {
 	dir, lane := testFleet(t)
-	if err := PublishFleet(lane); err != nil {
+	source := fleetSource{shared: dir}
+	if err := NewFleetWriter("", dir).PublishFleet(lane); err != nil {
 		t.Fatal(err)
 	}
 	publish := func(pid int, repo, worktree string, issue int, ts time.Time) {
@@ -187,7 +183,7 @@ func TestFleetLiveOnlyNewestPerCheckout(t *testing.T) {
 	now := lane.StartedAt.Add(time.Minute)
 	publish(2147483647, lane.Repo, lane.Worktree, 11, now)
 	publish(os.Getppid(), lane.Repo, lane.Worktree, 12, now)
-	if got := fleetSnapshot(t.Context(), dir, now); len(got) != 1 || got[0].Issue != 12 {
+	if got := source.snapshot(t.Context(), now); len(got) != 1 || got[0].Issue != 12 {
 		t.Fatalf("expected newest live owner, got %+v", got)
 	}
 	publish(os.Getppid(), lane.Repo, lane.Worktree, 13, lane.StartedAt)
@@ -195,15 +191,15 @@ func TestFleetLiveOnlyNewestPerCheckout(t *testing.T) {
 	if os.Getppid() > os.Getpid() {
 		winner = 13
 	}
-	if got := fleetSnapshot(t.Context(), dir, now); len(got) != 1 || got[0].Issue != winner {
+	if got := source.snapshot(t.Context(), now); len(got) != 1 || got[0].Issue != winner {
 		t.Fatalf("equal timestamps did not choose higher pid: %+v", got)
 	}
 	publish(os.Getppid(), "a/other", lane.Worktree, 14, now)
-	if got := fleetSnapshot(t.Context(), dir, now); len(got) != 2 || got[0].Issue != 14 || got[1].Issue != lane.Issue {
+	if got := source.snapshot(t.Context(), now); len(got) != 2 || got[0].Issue != 14 || got[1].Issue != lane.Issue {
 		t.Fatalf("different slugs conflated: %+v", got)
 	}
 	publish(os.Getppid(), lane.Repo, lane.Worktree+"-clone", 15, now)
-	if got := fleetSnapshot(t.Context(), dir, now); len(got) != 2 || got[0].Issue != lane.Issue || got[1].Issue != 15 {
+	if got := source.snapshot(t.Context(), now); len(got) != 2 || got[0].Issue != lane.Issue || got[1].Issue != 15 {
 		t.Fatalf("different clones conflated: %+v", got)
 	}
 	if names, err := os.ReadDir(dir); err != nil || len(names) != 3 {
@@ -213,12 +209,13 @@ func TestFleetLiveOnlyNewestPerCheckout(t *testing.T) {
 
 func TestFleetStaleNeedsMatchingLockedDriver(t *testing.T) {
 	dir, lane := testFleet(t)
-	if err := PublishFleet(lane); err != nil {
+	source := fleetSource{shared: dir}
+	if err := NewFleetWriter("", dir).PublishFleet(lane); err != nil {
 		t.Fatal(err)
 	}
 	check := func(age time.Duration, want int) {
 		t.Helper()
-		if rows := fleetSnapshot(t.Context(), dir, lane.StartedAt.Add(age)); len(rows) != want {
+		if rows := source.snapshot(t.Context(), lane.StartedAt.Add(age)); len(rows) != want {
 			t.Fatalf("age %v: want %d lanes, got %+v", age, want, rows)
 		}
 	}
@@ -229,7 +226,7 @@ func TestFleetStaleNeedsMatchingLockedDriver(t *testing.T) {
 	if err := os.Chmod(home, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TALOS_HOME", home)
+	source.home = home
 	base := filepath.Join(home, "run-control")
 	id := strings.Repeat("a", 32)
 	folder := filepath.Join(base, id)
@@ -253,6 +250,10 @@ func TestFleetStaleNeedsMatchingLockedDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(late, 1)
+	lane.Worktree += "-replacement"
+	admit(lane.StartedAt, true)
+	check(late, 0)
+	lane.Worktree = strings.TrimSuffix(lane.Worktree, "-replacement")
 	admit(lane.StartedAt.Add(time.Second), true)
 	check(late, 0)
 	admit(lane.StartedAt, false)
@@ -267,14 +268,130 @@ func TestFleetStaleNeedsMatchingLockedDriver(t *testing.T) {
 	check(late, 0)
 }
 
-func TestFleetDisabledStream(t *testing.T) {
-	dir, lane := testFleet(t)
-	if err := PublishFleet(lane); err != nil {
+func TestFleetProjectScopeAndSuccessor(t *testing.T) {
+	shared, lane := testFleet(t)
+	repo := t.TempDir()
+	common := filepath.Join(repo, ".git")
+	if err := os.Mkdir(common, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TALOS_FLEET_DIR", "")
-	t.Setenv("TALOS_HOME", dir)
 	var feed fleetFeed
+	feed.configure(repo, map[string]string{"TALOS_FLEET_DIR": shared}, lane.Repo)
+	state := filepath.Join(common, "talos")
+	writer := NewFleetWriter(state, shared)
+	if err := writer.PublishFleet(lane); err != nil {
+		t.Fatal(err)
+	}
+	local := fleetSource{state: state, project: lane.Repo}
+	for _, s := range []fleetSource{local, feed.source} {
+		got := s.snapshot(t.Context(), time.Now())
+		if len(got) != 1 || got[0].Issue != lane.Issue || got[0].Profile != lane.Profile {
+			t.Fatalf("missing or duplicated local lane: %+v", got)
+		}
+	}
+	local.project = "other/project"
+	if got := local.snapshot(t.Context(), time.Now()); len(got) != 0 {
+		t.Fatalf("leaked into another project: %+v", got)
+	}
+
+	// Simulate a new checkout owner and a PID slot now bound to another
+	// checkout. Neither a retry nor a deferred clear may replace them.
+	project := filepath.Join(state, "lanes", projectFilename(lane.Worktree))
+	pidSlot := filepath.Join(shared, laneFilename(os.Getpid()))
+	var successor laneRecord
+	ts := lane.StartedAt.Format(time.RFC3339)
+	successor = laneRecord{FleetLane: lane, PID: os.Getppid(), Timestamp: ts, StageStart: ts}
+	replace := func(path string) string {
+		t.Helper()
+		data, err := json.Marshal(successor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFleetFile(t, path+".next", string(data))
+		if err := os.Rename(path+".next", path); err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	localData := replace(project)
+	successor.PID, successor.Worktree = os.Getpid(), lane.Worktree+"-next"
+	sharedData := replace(pidSlot)
+	lane.Profile = "retry"
+	if err := writer.PublishFleet(lane); err == nil {
+		t.Fatal("fallback took over a successor's lane")
+	}
+	if err := writer.ClearFleet(lane.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{project: localData, pidSlot: sharedData} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("successor changed: %v", err)
+		}
+	}
+}
+
+func TestFleetLegacyLocalLaneBoundToCheckout(t *testing.T) {
+	_, lane := testFleet(t)
+	repo := t.TempDir()
+	dir := filepath.Join(repo, ".git", "talos", "lanes")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, projectFilename(lane.Worktree))
+	ts := lane.StartedAt.Format(time.RFC3339)
+	writeFleetFile(t, path, fmt.Sprintf(`{"worktree":%q,"pid":%d,"role":"qa","issue":23,"ts":%q,"stage_start":%q}`, lane.Worktree, os.Getpid(), ts, ts))
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	var feed fleetFeed
+	feed.configure(repo, nil, lane.Repo)
+	if got := feed.source.snapshot(t.Context(), time.Now()); len(got) != 1 || got[0].Repo != lane.Repo || got[0].Issue != 23 {
+		t.Fatalf("legacy checkout lane missing: %+v", got)
+	}
+	if err := os.Chmod(path, 0664); err != nil {
+		t.Fatal(err)
+	}
+	if got := feed.source.snapshot(t.Context(), time.Now()); len(got) != 0 {
+		t.Fatal("accepted legacy record writable by another user")
+	}
+}
+
+func TestFleetFailedShareLeavesProjectVisible(t *testing.T) {
+	dir, lane := testFleet(t)
+	target := t.TempDir()
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(t.TempDir(), "talos")
+	writer := NewFleetWriter(state, dir)
+	if err := writer.PublishFleet(lane); err == nil {
+		t.Fatal("accepted linked share")
+	}
+	src := fleetSource{state: state, project: lane.Repo, shared: dir}
+	if rows := src.snapshot(t.Context(), time.Now()); len(rows) != 1 || rows[0].PR != lane.PR {
+		t.Fatalf("unsafe share suppressed the local lane: %+v", rows)
+	}
+	if err := writer.ClearFleet(lane.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	if rows := src.snapshot(t.Context(), time.Now()); len(rows) != 0 {
+		t.Fatal("partially published lane survived cleanup")
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatal("wrote through linked share")
+	}
+}
+
+func TestFleetDisabledStream(t *testing.T) {
+	dir, lane := testFleet(t)
+	if err := NewFleetWriter("", dir).PublishFleet(lane); err != nil {
+		t.Fatal(err)
+	}
+	var feed fleetFeed
+	feed.configure(t.TempDir(), map[string]string{"TALOS_HOME": dir}, "")
 	ch, stop := feed.subscribe()
 	defer stop()
 	select {
@@ -290,6 +407,7 @@ func TestFleetDisabledStream(t *testing.T) {
 func TestFleetStreamBoundaryAndChanges(t *testing.T) {
 	dir, lane := testFleet(t)
 	d := &dashboard{session: token(), bootstrap: token()}
+	d.fleet.configure(t.TempDir(), map[string]string{"TALOS_FLEET_DIR": dir}, "")
 	s := httptest.NewUnstartedServer(d)
 	d.host = s.Listener.Addr().String()
 	s.Start()
@@ -356,12 +474,13 @@ func TestFleetStreamBoundaryAndChanges(t *testing.T) {
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("reader created missing share")
 	}
-	if err := PublishFleet(lane); err != nil {
+	writer := NewFleetWriter("", dir)
+	if err := writer.PublishFleet(lane); err != nil {
 		t.Fatal(err)
 	}
 	ts := lane.StartedAt.Format(time.RFC3339)
 	read(fmt.Sprintf(`[{"repo":"acme/team/project","issue":47,"pr":112,"stage":"qa","runner":"codex","profile":"borrowed","started_at":%q,"updated_at":%q}]`, ts, ts))
-	if err := ClearFleet(lane.Worktree); err != nil {
+	if err := writer.ClearFleet(lane.Worktree); err != nil {
 		t.Fatal(err)
 	}
 	read("[]")

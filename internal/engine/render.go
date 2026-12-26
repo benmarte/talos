@@ -51,7 +51,22 @@ func (c promptClient) Do(ctx context.Context, verb string, args []string, stdin 
 // Render returns the stage task and its evidence. Recording a dispatch and
 // choosing a runner are separate driver operations, never effects of rendering.
 func (e *Engine) Render(ctx context.Context, request prompt.Request) (*prompt.Result, error) {
-	return e.render(ctx, request, nil)
+	rendered, err := e.render(ctx, request, nil)
+	if err != nil {
+		return nil, err
+	}
+	scripts, err := e.scriptsDir()
+	if err != nil {
+		return nil, err
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	// A manually consumed prompt outlives this process. Refer to embedded
+	// templates through the executable, not a deleted stage directory.
+	rendered.Prompt = []byte(nativeTask(nativeCommands(program, scripts, ""), rendered.Prompt))
+	return rendered, nil
 }
 
 // Capture the exact design input used by this render, not a later issue

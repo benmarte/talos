@@ -33,6 +33,7 @@ func TestDriverControlsAndUsageDoNotDependOnProjectConfig(t *testing.T) {
 		{"run", "--refill", "1,2"}, {"run", "--lane", "auto", "--refill", "2,3", "--issue", "9"},
 		{"run", "--status"}, {"run", "--stop", "not-an-id"}, {"run", "--list", "--now"},
 		{"next", "--issue"}, {"next", "7"}, {"claim", "+7"}, {"lease", "prune", "7"},
+		{"queue"}, {"queue", "status", "run"}, {"queue", "unknown"},
 		{"gate", "fix-round", "7", "developer", "--conflict"}, {"gate", "fix-round", "7", "qa", "--pr", "8", "--conflict"},
 		{"gate", "fix-round", "7", "developer", "--pr", "0"}, {"gate", "fix-round", "7", "orchestrator"},
 		{"done", "qa", "--issue", "7", "--verdict", "PASS", "--summary-file", "-"},
@@ -47,6 +48,14 @@ func TestDriverControlsAndUsageDoNotDependOnProjectConfig(t *testing.T) {
 	}
 }
 
+func TestAgentCannotLandThroughRawVCS(t *testing.T) {
+	offlineProject(t, `{"vcs":`)
+	t.Setenv("TALOS_DISPATCH_ID", "synthetic")
+	for _, verb := range []string{"enqueue-pr", "merge-pr"} {
+		invoke(t, 2, "vcs", verb, "9")
+	}
+}
+
 func TestResultReadonlyRefusesWritesBeforeReadingInput(t *testing.T) {
 	offlineProject(t, `{"vcs":`)
 	t.Setenv("TALOS_RESULT_READONLY", "1")
@@ -55,6 +64,8 @@ func TestResultReadonlyRefusesWritesBeforeReadingInput(t *testing.T) {
 		{"claim", "7"}, {"lease", "prune"}, {"next"}, {"gate", "fix-round", "1", "developer"},
 		{"done", "qa", "--issue", "7", "--pr", "8", "--verdict", "PASS", "--summary-file", "-"},
 		{"worktree", "remove", "1"}, {"sweep"}, {"post-merge", "19", "7"}, {"criteria", "qa-run", "1", "2"},
+		{"queue", "run"},
+		{"test-audit", "--file-issues"},
 		{"criteria", "test-audit", "--file-issues"}, {"criteria", "red-check", "7"},
 	} {
 		commandResult(t, 1, "stop reason=result-readonly\n", args...)

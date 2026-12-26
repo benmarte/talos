@@ -797,6 +797,39 @@ func holdsAny(entries []entry, pid int64) bool {
 	return false
 }
 
+// WithUnleased runs remove only while issue has no live lease, including
+// this run's own. The ledger stays locked through the local removal, so a
+// concurrent acquire cannot slip between the check and deletion. The callback
+// must not call the store or contact the provider. False means it did not run.
+func (s *Store) WithUnleased(ctx context.Context, issue int64, remove func() error) (bool, error) {
+	const op = "cleanup"
+	n, err := issueText(op, issue)
+	if err != nil {
+		return false, err
+	}
+	var ran bool
+	var removeErr error
+	err = s.locked(ctx, op, issue, func(t *txn) error {
+		best, _, err := s.scan(t.entries, n, s.unix())
+		if err != nil || best != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !t.lock.held() {
+			return errLockLost
+		}
+		ran = true
+		removeErr = remove()
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return ran, removeErr
+}
+
 // Check answers who holds issue. It takes no lock and writes nothing.
 func (s *Store) Check(issue int64) (Status, error) {
 	const op = "check"

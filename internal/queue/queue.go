@@ -254,7 +254,10 @@ type Notice struct {
 // Lander.
 type Options struct {
 	// Dir is the checkout Git runs in; empty is the current directory.
-	Dir    string
+	Dir string
+	// Env is the complete environment for Git, including its executable search
+	// path. Nil inherits the process environment.
+	Env    []string
 	Client Client
 	Lookup Lookup
 	Lander Lander
@@ -279,6 +282,9 @@ type Options struct {
 	// DraftPRs answers whether pull requests open as drafts here (the effective
 	// pr.draft). Without it the keys alone decide.
 	DraftPRs func(ctx context.Context) (bool, error)
+	// QueueCI supplies the caller's effective CI gate instead of probing it
+	// again. Protected asks the queue to print the base-protection note.
+	QueueCI func(ctx context.Context, base string) (mode string, protected bool, err error)
 	// RunPID is the pid the remote lock names; 0 is this process.
 	RunPID int
 	// Since is when the run started: a stop request written later ends the pass.
@@ -687,7 +693,7 @@ type session struct {
 }
 
 func (q *Queue) session() *session {
-	return &session{q: q, git: gitRepo{dir: q.opt.Dir}, counts: map[int]Entry{}}
+	return &session{q: q, git: newGitRepo(q.opt.Dir, q.opt.Env), counts: map[int]Entry{}}
 }
 
 func (s *session) emit(key, value string) { s.pairs = append(s.pairs, pair{key, value}) }
@@ -1537,6 +1543,11 @@ func (s *session) enqueueMarker(ctx context.Context, req EnqueueRequest) error {
 		}
 		state = fmt.Sprintf("queued, position %d.", n)
 	}
+	// A failed policy read must not leave behind a newly eligible marker.
+	ci, err := s.queueCI(ctx, base)
+	if err != nil {
+		return err
+	}
 	eligible := s.q.now().UTC().Format("2006-01-02T15:04:05Z")
 	rep, err := s.upsert(ctx, req.PR, queuedBody(base, req.Head, eligible, state, left, 0))
 	if err != nil {
@@ -1549,10 +1560,6 @@ func (s *session) enqueueMarker(ctx context.Context, req EnqueueRequest) error {
 	case rep.code != 0 || ack == nil:
 		return endWith("wait", "queue-state-unverified")
 	case ack[1] != "unchanged":
-		ci, err := s.queueCI(ctx, base)
-		if err != nil {
-			return err
-		}
 		s.stage(ctx, StageEvent{Event: "queue_enqueue", Issue: req.Issue, PR: req.PR, SHA: req.Head, CI: ci})
 	}
 	return endWith("wait", "queued")
@@ -1616,10 +1623,26 @@ func (s *session) enqueueProvider(ctx context.Context, req EnqueueRequest) error
 	return endWith("wait", "enqueue-failed")
 }
 
-// queueCI is the effective merge.queue_ci, `pr` or `candidate`. Anything that
-// cannot be resolved reads `pr`.
+// queueCI is the effective merge.queue_ci, `pr` or `candidate`. Only the
+// standalone resolver falls back to `pr` on an unknown setting.
 func (s *session) queueCI(ctx context.Context, base string) (string, error) {
 	q := s.q
+	if resolve := q.opt.QueueCI; resolve != nil {
+		mode, protected, err := resolve(ctx, base)
+		if err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if mode != "pr" && mode != "candidate" {
+			return "", errors.New("queue: invalid effective merge.queue_ci")
+		}
+		if protected {
+			s.emit("note", "reason=queue-ci-protected base="+base)
+		}
+		return mode, nil
+	}
 	switch key := strings.ToLower(q.cfg("merge.queue_ci")); key {
 	case "candidate":
 	case "", "pr":
@@ -1674,22 +1697,21 @@ func labelNames(object string) ([]string, bool) {
 	if json.Unmarshal([]byte(object), &doc) != nil || doc == nil {
 		return nil, false
 	}
-	if doc["labels"] == nil {
-		return nil, true
-	}
 	items, ok := doc["labels"].([]any)
 	if !ok {
 		return nil, false
 	}
-	var out []string
-	for _, it := range items {
+	// An explicit empty list proves absence. Nil means unread at landing.
+	out := make([]string, len(items))
+	for i, it := range items {
 		name, _ := it.(string)
 		if o, isObject := it.(map[string]any); isObject {
 			name, _ = o["name"].(string)
 		}
-		if name != "" && !strings.Contains(name, "\n") {
-			out = append(out, name)
+		if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n\x00") {
+			return nil, false
 		}
+		out[i] = name
 	}
 	return out, true
 }

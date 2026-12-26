@@ -201,6 +201,9 @@ var ErrLandingPending = errors.New("landing-pending")
 // the journal and keep it through removal, so a landing can't start in between.
 func (e *Engine) SweepWorktrees(ctx context.Context, open []int) (lanes.SweepResult, error) {
 	var empty lanes.SweepResult
+	if err := e.WorktreeAccess(ctx, "sweep", 0, 0, ""); err != nil {
+		return empty, err
+	}
 	if e.Landing != nil {
 		lock, err := e.Landing.AcquireBase(ctx, landing.LockRequest{})
 		if err != nil {
@@ -228,18 +231,10 @@ func (e *Engine) sweepWorktreesHeld(ctx context.Context, open []int) (lanes.Swee
 	if err != nil {
 		return empty, err
 	}
-	entries, err := store.Inspect()
-	if err != nil {
-		return empty, err
-	}
-	open = open[:len(open):len(open)]
-	for _, entry := range entries {
-		switch entry.State {
-		case leases.LineEffective, leases.LineMalformed:
-			open = append(open, int(entry.Lease.Issue))
-		}
-	}
-	return e.Lanes.Sweep(ctx, open, lanes.SweepOptions{AllLanes: envValue(e.Env, "TALOS_SWEEP_ALL_LANES") == "1"})
+	return e.Lanes.Sweep(ctx, open, lanes.SweepOptions{
+		AllLanes: envValue(e.Env, "TALOS_SWEEP_ALL_LANES") == "1",
+		Leases:   store,
+	})
 }
 
 func (e *Engine) WorktreeToBase(ctx context.Context, issue int) (lanes.BaseReturn, error) {

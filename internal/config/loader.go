@@ -47,6 +47,7 @@ type loader struct {
 
 	gitSeen     map[string]gitResult
 	dirResolved bool
+	globalOnly  bool
 	projDir     string
 	projDirOK   bool
 
@@ -1075,7 +1076,7 @@ func (l *loader) takeProjects(user *object, userPath, shown string) *object {
 	}
 	user = user.clone()
 	user.del("projects")
-	if section == nil {
+	if section == nil || l.globalOnly {
 		return user
 	}
 	projects := mapping(section)

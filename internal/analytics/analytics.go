@@ -4,9 +4,8 @@
 //
 // The package reads events its caller has already decoded and opens nothing by
 // itself: files, provider answers, Git state, model replies and the current
-// time all arrive through typed arguments or Env. It writes nothing but the
-// report. A verb that would also write, dispatch or judge computes its report
-// and refuses the rest.
+// time all arrive through typed arguments or Env. Live operations require
+// explicit capabilities from the caller; a snapshot alone cannot launch them.
 //
 // Decode events with json.Decoder.UseNumber: Talos tells 7 from 7.0, and an
 // integer above 2^53 loses digits as a float64. A plain float64 with no
@@ -108,10 +107,16 @@ type Env struct {
 	Score   *ScoreInput
 	// Bench answers with the recorded run of one configuration and task.
 	Bench func(configuration, task string) (BenchRun, bool)
+
+	// Optional operator capabilities, absent for offline snapshots.
+	Judge    func(args []string, stdout, stderr io.Writer) int
+	RunBench func(suite *Suite, measurements string, stdout, stderr io.Writer) int
+	RunRetro func(base Env, args []string, stdout, stderr io.Writer) int
 }
 
 // cli is one invocation of Run.
 type cli struct {
+	retroBackend *RetroBackend
 	Env
 	out io.Writer
 	err io.Writer
@@ -127,6 +132,10 @@ func Run(env Env, verb string, args []string, stdout, stderr io.Writer) int {
 	case "summary":
 		return c.summary(args)
 	case "retro":
+		if action := env.RunRetro; action != nil {
+			env.RunRetro = nil
+			return action(env, args, stdout, stderr)
+		}
 		return c.retro(args)
 	case "evidence":
 		return c.evidence(args)

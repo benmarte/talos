@@ -8,18 +8,22 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 
+	"github.com/benmarte/talos"
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/dashboard"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/lanes"
 )
 
 const version = "Talos Go development build (reference: v0.29.0)"
@@ -28,6 +32,8 @@ const usage = version + `
 
 Usage:
   talos version
+  talos status [--line]
+  talos template NAME.md
   talos config show [--origin-only] [--profiles] [KEY-PREFIX]  (also: config --show)
   talos config explain KEY
   talos config get KEY
@@ -36,6 +42,14 @@ Usage:
   talos config validate
   talos agents --resolve ROLE
   talos vcs VERB [ARGS...]
+  talos env
+  talos docs-gate PR --issue ISSUE
+  talos test-audit [--file-issues] [--max N]
+  talos map [--refresh | --forget SLUG]
+  talos doctor
+  talos tunnel VERB [ARGS...]
+  talos git-credential get | store | erase
+  talos github-app [ARGS...]
   talos state [--summary]
   talos run [--issue N] [--max-iterations N] [--lane auto|DIR] [--wait-retry]
   talos run --lane auto|DIR --refill N,N,... [--max-iterations N]
@@ -73,8 +87,16 @@ Usage:
   talos post-merge PR ISSUE [--ci-runs N] [--heal] | PR ISSUE --handoff [--details-file FILE]
   talos verify [--issue N] [--worktree DIR] [--role ROLE] [--base BRANCH]
                [--all | --guards] [-- COMMAND...]
+  talos queue list | status | run
+  talos summary [ISSUE...]
+  talos cost | scoreboard | retro | quality | score | bench | evidence [ARGS...]
+  talos replay | effectiveness [ARGS...]
   talos events summary FILE
-  talos ui [--events FILE] [--port N]
+  talos events path | list | tail | note | import-usage [ARGS...]
+  talos events cost | scoreboard | retro | replay | effectiveness [ARGS...]
+  talos ui [--repo DIR] [--events FILE] [--port N] [--edit] [--no-open] [--service]
+  talos ui --stop | --install-service | --uninstall-service
+  talos settings [--repo DIR] [--port N] [--no-open]
 
 --profiles appends profile names when no prefix is given. --has checks
 files only, without printing a value (0 present, 1 absent, 3 unreadable).
@@ -97,11 +119,15 @@ PR or enqueue it, but does not run merge-pr.
 
 The UI listens on 127.0.0.1 only. Without --events, run inside a Git
 checkout to use events.path in the Git common directory. The port defaults
-to dashboard.port or a free port. Stop with Ctrl+C.
+to dashboard.port or the last available port. ui is read-only unless --edit
+is specified. settings opens the editor. Stop with Ctrl+C or talos ui --stop.
 `
 
 func main() {
 	args := os.Args[1:]
+	if filepath.Base(os.Args[0]) == "commit-msg" && os.Getenv("TALOS_COAUTHOR") != "" {
+		os.Exit(commitMessage(args))
+	}
 	if len(args) == 1 && args[0] == "_watch" {
 		os.Exit(control.Watch())
 	}
@@ -122,7 +148,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch args[0] {
-	case "version", "--version", "config", "agents", "vcs", "events", "ui", "run",
+	case "version", "--version", "config", "agents", "vcs", "events", "ui", "settings", "run", "status", "template",
+		"summary", "cost", "scoreboard", "retro", "quality", "score", "bench", "evidence", "replay", "effectiveness", "queue",
+		"env", "docs-gate", "test-audit", "map", "doctor", "tunnel", "git-credential", "github-app",
 		"state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify":
 	default:
 		fmt.Fprintf(stderr, "talos: unknown command %q\n", args[0])
@@ -139,6 +167,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	switch args[0] {
+	case "template":
+		if len(args) == 2 && filepath.Base(args[1]) == args[1] && strings.HasSuffix(args[1], ".md") {
+			body, err := fs.ReadFile(talos.Assets(), "templates/comments/"+args[1])
+			if err != nil {
+				fmt.Fprintln(stderr, "talos: unknown comment template")
+				return 1
+			}
+			if _, err := stdout.Write(body); err != nil {
+				return 1
+			}
+			return 0
+		}
+	case "status":
+		if len(args) == 1 || len(args) == 2 && args[1] == "--line" {
+			runStatus(ctx, os.Stdin, stdout)
+			return 0
+		}
 	case "version", "--version":
 		if len(args) == 1 {
 			fmt.Fprintln(stdout, version)
@@ -150,11 +195,35 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runAgents(ctx, args[1:], stdout, stderr)
 	case "vcs":
 		return runVCS(ctx, args[1:], os.Stdin, stdout, stderr)
+	case "env", "docs-gate":
+		return runContextCommand(ctx, args, stdout, stderr)
+	case "map":
+		return runMap(ctx, args[1:], stdout, stderr)
+	case "tunnel", "doctor":
+		return runTunnel(ctx, args, stdout, stderr)
+	case "git-credential", "github-app":
+		return runCredentials(ctx, args, os.Stdin, stdout, stderr)
+	case "test-audit":
+		return runPipeline(ctx, append([]string{"criteria"}, args...), stdout, stderr)
 	case "run":
 		return runDriver(ctx, args[1:], stdout, stderr)
-	case "state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify":
+	case "state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify", "queue":
 		return runPipeline(ctx, args, stdout, stderr)
+	case "quality":
+		return runQuality(ctx, args[1:], stdout, stderr)
+	case "summary", "cost", "scoreboard", "retro", "score", "bench", "evidence", "replay", "effectiveness":
+		return runReport(ctx, args, stdout, stderr)
 	case "events":
+		if len(args) > 1 {
+			switch args[1] {
+			case "retro":
+				return runReport(ctx, args, stdout, stderr)
+			case "cost", "scoreboard", "replay", "effectiveness":
+				return runReport(ctx, args[1:], stdout, stderr)
+			case "path", "list", "tail", "note", "import-usage":
+				return runEventLog(ctx, args[1:], os.Stdin, stdout, stderr)
+			}
+		}
 		if len(args) == 3 && args[1] == "summary" && args[2] != "" && !strings.HasPrefix(args[2], "-") {
 			if err := summarize(args[2], stdout); err != nil {
 				fmt.Fprintln(stderr, "events:", err)
@@ -162,8 +231,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			return 0
 		}
-	case "ui":
-		return runUI(ctx, args[1:], stdout, stderr)
+	case "ui", "settings":
+		return runUI(ctx, args, stdout, stderr)
 	}
 	fmt.Fprint(stderr, usage)
 	return 2
@@ -351,9 +420,38 @@ func summarize(path string, out io.Writer) error {
 }
 
 func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
+	settingsPage := args[0] == "settings"
+	home := os.Getenv("TALOS_HOME")
+	if home == "" && os.Getenv("HOME") != "" {
+		home = filepath.Join(os.Getenv("HOME"), ".talos")
+	}
+	if !settingsPage && len(args) == 2 {
+		switch args[1] {
+		case "--stop", "--install-service", "--uninstall-service":
+			if !filepath.IsAbs(home) || os.Getenv("TALOS_RESULT_READONLY") == "1" || os.Getenv("TALOS_DISPATCH_ID") != "" || os.Getenv("TALOS_RUN_PID") != "" || os.Getenv("TALOS_ROLE") != "" {
+				fmt.Fprintln(stderr, "ui: operator context required")
+				return 1
+			}
+			if args[1] != "--stop" {
+				return runUIService(ctx, args[1] == "--install-service", stdout, stderr)
+			}
+			if err := dashboard.StopUI(ctx, home, stdout); err != nil {
+				fmt.Fprintln(stderr, "ui:", err)
+				return 1
+			}
+			return 0
+		}
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	repo := flags.String("repo", ".", "project checkout")
+	service := false
+	if !settingsPage {
+		flags.BoolVar(&service, "service", false, "run as the user's dashboard service")
+	}
 	flags.SetOutput(stderr)
 	var path, port string
+	edit := flags.Bool("edit", settingsPage, "allow authenticated settings saves and lane control")
+	noOpen := flags.Bool("no-open", false, "print the local URL without launching a browser")
 	flags.Func("events", "event log file", func(s string) error {
 		if s == "" || strings.HasPrefix(s, "-") {
 			return errors.New("expected a file path")
@@ -369,51 +467,74 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		port = strconv.FormatUint(n, 10)
 		return nil
 	})
-	if err := flags.Parse(args); err != nil {
+	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
 	if flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: talos ui [--events FILE] [--port N]")
+		fmt.Fprintln(stderr, "usage: talos ui [--events FILE] [--port N] [--edit] [--no-open]")
 		return 2
 	}
-	if path == "" || port == "" {
-		cfg, code := loadConfig(ctx, nil, stderr, true)
-		if code != 0 {
-			return code
+	dir, err := filepath.Abs(*repo)
+	if err != nil || *repo == "" || strings.HasPrefix(*repo, "-") {
+		return 2
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		fmt.Fprintln(stderr, "ui: expected a directory")
+		return 1
+	}
+	env := lanes.GitEnv(os.Environ())
+	if port == "" {
+		port = "0"
+		global, err := config.LoadGlobal(ctx, dir, env)
+		if err != nil {
+			return configLoadError(stderr, err)
 		}
-		if port == "" {
-			port = "0"
-			value, ok := cfg.Get("dashboard.port")
-			if ok && (cfg.Origin("dashboard.port") != "default" || value != nil && value != "") {
-				n, valid := count(value)
-				if !valid || n < 1024 || n > 65535 {
-					fmt.Fprintln(stderr, "ui: dashboard.port must be an integer 1024-65535")
-					return 3
-				}
-				port = strconv.FormatUint(n, 10)
+		if value, ok := global.Get("dashboard.port"); ok && (global.Origin("dashboard.port") != "default" || value != nil && value != "") {
+			n, valid := count(value)
+			if !valid || n < 1024 || n > 65535 {
+				fmt.Fprintln(stderr, "ui: dashboard.port must be an integer 1024-65535")
+				return 3
 			}
+			port = strconv.FormatUint(n, 10)
 		}
-		if path == "" {
-			value, _ := cfg.Get("events.path")
-			configured, _ := value.(string)
-			var err error
-			path, err = checkoutLog(ctx, configured)
-			if err != nil {
-				fmt.Fprintln(stderr, "ui:", err)
-				return 1
+	}
+	if path == "" {
+		cfg, err := config.Load(ctx, dir, env)
+		if err == nil {
+			configured, _ := cfg.Text("events.path")
+			path, err = checkoutLog(ctx, dir, env, configured)
+		}
+		if err != nil && !settingsPage && !service {
+			fmt.Fprintln(stderr, "ui:", err)
+			return 1
+		}
+	}
+	options := dashboard.Options{Dir: dir, Env: env, AllowWrites: *edit, SettingsPage: settingsPage, Managed: true, Service: service}
+	if !service && !*noOpen && os.Getenv("TALOS_SETTINGS_NO_OPEN") != "1" {
+		options.OpenURL = func(link string) {
+			opener := "/usr/bin/xdg-open"
+			if runtime.GOOS == "darwin" {
+				opener = "/usr/bin/open"
+			}
+			// Never resolve a program on a project-provided PATH with the
+			// bootstrap credential in its argv. Headless hosts get the URL too.
+			cmd := exec.CommandContext(ctx, opener, link)
+			if cmd.Start() == nil {
+				go cmd.Wait()
 			}
 		}
 	}
-	if err := dashboard.Serve(ctx, "127.0.0.1:"+port, path, stdout); err != nil && !errors.Is(err, context.Canceled) {
+	if err := dashboard.Serve(ctx, "127.0.0.1:"+port, path, stdout, options); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "ui:", err)
 		return 1
 	}
 	return 0
 }
 
-func checkoutLog(ctx context.Context, path string) (string, error) {
+func checkoutLog(ctx context.Context, dir string, env []string, path string) (string, error) {
 	// A bare repository also has a common directory, but is not a checkout.
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--is-inside-work-tree")
+	cmd.Dir, cmd.Env = dir, env
 	out, err := cmd.Output()
 	common, inside := strings.CutSuffix(string(out), "\ntrue\n")
 	if err != nil || !inside || !filepath.IsAbs(common) {

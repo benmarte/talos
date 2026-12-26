@@ -42,47 +42,86 @@ func (e *Engine) DispatchBudget(ctx context.Context, issue int) error {
 	return &prompt.Stop{Reason: reason, Code: 1}
 }
 
+type budgetLog struct {
+	path    string
+	rows    []events.Event
+	skipped int
+}
+
+type budgetVerdict struct {
+	code           int
+	status, reason string
+	used           *big.Int
+	limit          int64
+	effective, pct *big.Int
+	unrecorded     int
+}
+
 func (e *Engine) budget(ctx context.Context, issue int, before bool) (int, string, error) {
+	v, err := e.checkBudget(ctx, issue, before, nil)
+	if err != nil || v.status == "" {
+		return v.code, "", err
+	}
+	line := fmt.Sprintf("talos:budget %s issue=%d", v.status, issue)
+	if v.reason != "" {
+		line += " reason=" + v.reason
+	}
+	if v.used != nil {
+		line += fmt.Sprintf(" used=%s limit=%d effective=%s pct=%s unrecorded=%d", v.used, v.limit, v.effective, v.pct, v.unrecorded)
+	}
+	return v.code, line, nil
+}
+
+// Guards read the live ledger. Spend reports pass the same snapshot they
+// render, so a concurrent append cannot put the budget ahead of the totals.
+func (e *Engine) checkBudget(ctx context.Context, issue int, before bool, snapshot *budgetLog) (budgetVerdict, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, "", err
+		return budgetVerdict{}, err
 	}
 	if issue <= 0 {
-		return 2, "", nil
+		return budgetVerdict{code: 2}, nil
 	}
 	text, _ := e.Config.Text("limits.tokens_per_issue")
 	if text == "" {
-		return 0, "", nil
+		return budgetVerdict{}, nil
 	}
 	limit, err := strconv.ParseInt(text, 10, 64)
 	if err != nil || limit > 1_000_000_000_000_000 {
 		if e.Warn != nil {
 			e.Warn("pipeline-budget: limits.tokens_per_issue is out of range (above 10^15 tokens) -- treating the guard as off")
 		}
-		return 0, "", nil
+		return budgetVerdict{}, nil
 	}
 	if limit <= 0 {
-		return 0, "", nil
+		return budgetVerdict{}, nil
 	}
 	strict := envValue(e.Env, "TALOS_BUDGET_STRICT") == "1"
-	unknown := func(detail string, first bool) (int, string, error) {
-		code := 0
+	unknown := func(detail string, first bool) (budgetVerdict, error) {
+		v := budgetVerdict{status: "unknown", reason: detail}
 		if strict && !first {
-			code = 1
+			v.code = 1
 		}
-		return code, fmt.Sprintf("talos:budget unknown issue=%d reason=%s", issue, detail), nil
+		return v, nil
 	}
-	path, err := e.eventLogPath()
-	if err != nil || strict && (decisionKey(e.Config, "events.enabled") == "false" || !budgetWritable(path)) {
+	var log budgetLog
+	if snapshot != nil {
+		log = *snapshot
+	} else {
+		log.path, err = e.eventLogPath()
+	}
+	if err != nil || strict && (decisionKey(e.Config, "events.enabled") == "false" || !budgetWritable(log.path)) {
 		return unknown("events-unavailable", false)
 	}
-	rows, skipped, err := events.Read(path)
-	if err != nil || strict && skipped != 0 {
+	if snapshot == nil {
+		log.rows, log.skipped, err = events.Read(log.path)
+	}
+	if err != nil || strict && log.skipped != 0 {
 		return unknown("events-unavailable", false)
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, "", err
+		return budgetVerdict{}, err
 	}
-	b := issueUsage(rows, issue, strict)
+	b := issueUsage(log.rows, issue, strict)
 	if !b.known {
 		if b.unrecorded > 0 {
 			return unknown(fmt.Sprintf("usage-unrecorded unrecorded=%d", b.unrecorded), false)
@@ -94,14 +133,15 @@ func (e *Engine) budget(ctx context.Context, issue int, before bool) (int, strin
 	effective := new(big.Int).Mul(big.NewInt(limit), big.NewInt(1+b.grants))
 	pct := new(big.Int).Mul(&b.used, big.NewInt(100))
 	pct.Quo(pct, effective)
-	fields := fmt.Sprintf("used=%s limit=%d effective=%s pct=%s unrecorded=%d", &b.used, limit, effective, pct, b.unrecorded)
+	v := budgetVerdict{status: "ok", used: &b.used, limit: limit, effective: effective, pct: pct, unrecorded: b.unrecorded}
 	if b.used.Cmp(effective) >= 0 {
-		return 1, fmt.Sprintf("talos:budget exceeded issue=%d %s", issue, fields), nil
+		v.code, v.status = 1, "exceeded"
+		return v, nil
 	}
 	if strict && b.unrecorded != 0 {
-		return unknown("usage-unrecorded "+fields, false)
+		v.code, v.status, v.reason = 1, "unknown", "usage-unrecorded"
+		return v, nil
 	}
-	status := "ok"
 	// Use the configured decimal, not a rounded binary product at the boundary.
 	warn, _ := e.Config.Text("limits.warn_at")
 	threshold, ok := new(big.Rat).SetString(warn)
@@ -110,9 +150,9 @@ func (e *Engine) budget(ctx context.Context, issue int, before bool) (int, strin
 	}
 	threshold.Mul(threshold, new(big.Rat).SetInt(effective))
 	if new(big.Rat).SetInt(&b.used).Cmp(threshold) >= 0 {
-		status = "warn"
+		v.status = "warn"
 	}
-	return 0, fmt.Sprintf("talos:budget %s issue=%d %s", status, issue, fields), nil
+	return v, nil
 }
 
 // Strict mode requires a target the writer can use, without creating a log

@@ -30,6 +30,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/benmarte/talos/internal/control"
 )
 
 const (
@@ -677,6 +679,13 @@ func (s *Store) Link(slug, file string) error {
 	return nil
 }
 
+// Unlink drops a session-only association when a registry binding is removed.
+func (s *Store) Unlink(slug string) {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	delete(s.links, slug)
+}
+
 // FindProject is the project of the checkout that holds dir. Its slug is the
 // registry's, where a linked worktree counts as the checkout it was cut from;
 // fallbackSlug serves a checkout no entry names. pointer is the PIPELINE_CONFIG
@@ -844,8 +853,8 @@ func (s *Store) liveRun(slug, root string) (*Run, error) {
 			continue
 		}
 		path := filepath.Join(folder, name.Name())
-		data, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		data, info, err := readOwn(path)
+		if info == nil && err == nil {
 			continue // the lane ended meanwhile
 		}
 		var value any
@@ -883,6 +892,14 @@ func alive(value any) bool {
 // checkNoRun refuses while a run holds a repository the write touches: the
 // project's own, and for the user file every registered one.
 func (s *Store) checkNoRun(project *Project, userFile bool) error {
+	// An admitted driver also holds its config between dispatches, while
+	// waiting for CI or quota. Its watcher lock, not a saved PID, proves life.
+	store := control.Store{Home: filepath.Dir(s.globalPath)}
+	for _, rec := range store.List("", false) {
+		if rec.Live() && (userFile || project != nil && (project.Slug == rec.Slug || realPath(project.Root) == realPath(rec.Worktree))) {
+			return refuse(409, "run-going", fmt.Sprintf("run going: issue #%d", rec.Issue))
+		}
+	}
 	type repo struct{ slug, root string }
 	var repos []repo
 	if project != nil {
@@ -890,6 +907,9 @@ func (s *Store) checkNoRun(project *Project, userFile bool) error {
 	}
 	if userFile {
 		entries, problem := s.registry()
+		if s.own != nil && (project == nil || project.Root != s.own.Root) {
+			repos = append(repos, repo{s.own.Slug, s.own.Root})
+		}
 		if problem != "" {
 			return runUnknown(problem)
 		}
@@ -2124,7 +2144,7 @@ func (s *Store) View(ctx context.Context, slug string) (*View, error) {
 		}
 	}
 	var lookup Lookup
-	if s.effective != nil {
+	if s.effective != nil && ok && len(out.Problems) == 0 && out.Files["global"].Path != "" {
 		found, err := s.effective(ctx, project)
 		if err != nil {
 			out.Problems = append(out.Problems, "the values in effect are unavailable")

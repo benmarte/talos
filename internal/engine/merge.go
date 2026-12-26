@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/benmarte/talos/internal/bookkeeping"
 	"github.com/benmarte/talos/internal/landing"
+	"github.com/benmarte/talos/internal/queue"
 	"github.com/benmarte/talos/internal/review"
 	"github.com/benmarte/talos/internal/router"
 )
@@ -120,6 +120,9 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 			return f.queueRound(ctx, gate)
 		}
 	case landing.VerdictWait:
+		if gate.Reason == "queued" {
+			return f.drainQueue(ctx, gate)
+		}
 		if gate.Reason == "ci-pending" || gate.Reason == "ci-rerun" {
 			ci, err := f.e.ciRun(ctx, "pr")
 			if err != nil || ci == nil {
@@ -136,7 +139,7 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 		}
 		// The queue or a stamp recovery may have made a write. In particular,
 		// an enqueue failure must not be treated as permission to merge.
-		if f.opt.WaitRetry && len(gate.Warnings) == 0 {
+		if f.opt.WaitRetry && gate.Queue == "" && len(gate.Warnings) == 0 {
 			switch gate.Reason {
 			case "ci-pending", "ci-rerun", "base-synced", "rate-limited", "conflict-check-unverified":
 				return f.wait(ctx, router.Action{Kind: router.Wait, Reason: gate.Reason, PR: a.PR, Issue: a.Issue, RetryAfter: int(gate.RetryAfter / time.Second)})
@@ -149,49 +152,25 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 	return loopStop(gateLine(gate))
 }
 
-var candidateLine = regexp.MustCompile(`^Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?$`)
-
-// Only a single ejection marker for this base and head can select candidate
-// logs. Never read a check name, link or command from a quoted failure excerpt.
+// Re-read the same trusted marker before selecting a developer round. An
+// ejection at a superseded head or an ordinary queue leave is not a red CI.
 func (f *foreground) queueRound(ctx context.Context, gate landing.GateResult) bookkeeping.Step {
-	data, err := f.e.Gate.Do(ctx, "read-comments", []string{strconv.Itoa(gate.PR)}, nil)
+	trust := review.Trust{Verify: len(gate.QueueAuthors) > 0, Authors: gate.QueueAuthors}
+	mark, err := f.e.queueMark(ctx, strconv.Itoa(gate.PR), trust)
 	if err != nil {
+		var stop *landing.StopError
+		if errors.As(err, &stop) {
+			return loopError(stop.Reason)
+		}
 		return f.providerReadFailure(ctx, err)
 	}
-	comments, err := review.ParseComments(data)
-	if err != nil {
-		return loopError("comments-unreadable")
-	}
-	trust := review.Trust{Verify: len(gate.QueueAuthors) > 0, Authors: gate.QueueAuthors}
-	var row, why, candidate string
-	count := 0
-	for _, line := range review.NewestQueueMarker(comments, trust) {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "queue:"):
-			if row != "" {
-				return loopError("queue-state-unverified")
-			}
-			row = line
-		case leaveLine.MatchString(line):
-			return loopError("queue-state-unverified")
-		case strings.HasPrefix(line, "Failing check: merge.queue_precheck (exit "):
-			why = "precheck"
-		case strings.HasPrefix(line, "Failing check: candidate timeout:"):
-			why = "timeout"
-		default:
-			if m := candidateLine.FindStringSubmatch(line); m != nil {
-				count++
-				candidate = m[1]
-			}
-		}
-	}
-	m := ejectedLine.FindStringSubmatch(row)
-	if m == nil || m[1] != gate.Base || m[2] != gate.Head {
+	if mark.Kind != queue.MarkerEjected || mark.Base != gate.Base || mark.Head != gate.Head || mark.LeaveReason != "" {
 		return loopError("queue-state-unverified")
 	}
-	if count == 1 {
-		f.candidate, why = candidate, ""
+	f.candidate = mark.FailedSHA
+	why := mark.Failure
+	if f.candidate != "" {
+		why = ""
 	}
 	return roundStep(bookkeeping.QueueRound(gate.PR, gate.Issue, why))
 }
@@ -221,15 +200,27 @@ func gateLine(r landing.GateResult) string {
 	return strings.Join(parts, " ")
 }
 
-// Check the snapshot before Grant makes its copy: converting a missing label
-// set to an empty slice must not make an incomplete gate authoritative.
-func authorizeRoute(a router.Action, head, base string, gate landing.GateResult) (landing.Authorization, error) {
-	if gate.Reason != "" || len(gate.Conflicts) != 0 {
-		return landing.Authorization{}, landing.ErrUnauthorized
+// A queue handoff needs the same complete review as a direct merge. Check
+// before Grant copies the labels: an absent set is not an empty one.
+func gateSnapshot(gate landing.GateResult, pr, issue int, head, base string) bool {
+	for _, labels := range [][]string{gate.PRLabels, gate.IssueLabels} {
+		if labels == nil {
+			return false
+		}
+		for _, label := range labels {
+			if label == "" || label == bookkeeping.LabelBlocked || label == bookkeeping.LabelNeedsOwner || strings.ContainsAny(label, "\x00\r\n") {
+				return false
+			}
+		}
 	}
-	if a.Kind != router.Merge || gate.PR != a.PR || gate.Issue != a.Issue || gate.Head != head || gate.Base != base ||
-		gate.PRLabels == nil || gate.IssueLabels == nil || gate.Queue != "" || len(gate.Writes) != 0 ||
-		len(gate.Missing) != 0 || len(gate.Stale) != 0 || len(gate.NeverApproved) != 0 {
+	return gate.PR == pr && gate.Issue == issue && gate.Base == base && landing.ValidHead(gate.Head) &&
+		(head == "" || gate.Head == head) &&
+		gate.Reason == "" && len(gate.Writes) == 0 && len(gate.Conflicts) == 0 &&
+		len(gate.Missing) == 0 && len(gate.Stale) == 0 && len(gate.NeverApproved) == 0
+}
+
+func authorizeRoute(a router.Action, head, base string, gate landing.GateResult) (landing.Authorization, error) {
+	if a.Kind != router.Merge || head == "" || gate.Queue != "" || !gateSnapshot(gate, a.PR, a.Issue, head, base) {
 		return landing.Authorization{}, landing.ErrUnauthorized
 	}
 	grant, err := gate.Grant()

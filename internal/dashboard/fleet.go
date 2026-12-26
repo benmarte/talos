@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,10 +31,11 @@ const (
 )
 
 var (
-	laneFile = regexp.MustCompile(`^lane-[1-9][0-9]{0,9}\.json$`)
-	laneName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
-	laneSlug = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`)
-	runID    = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	laneFile    = regexp.MustCompile(`^lane-[1-9][0-9]{0,9}\.json$`)
+	projectFile = regexp.MustCompile(`^[0-9a-f]{12}\.json$`)
+	laneName    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
+	laneSlug    = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`)
+	runID       = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
 // FleetLane is one dispatch. Repo is a provider slug, not a URL. Worktree is
@@ -67,8 +70,8 @@ type fleetRow struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-func fleetPath(key string) string {
-	path := strings.TrimRight(os.Getenv(key), "/")
+func fleetPath(path string) string {
+	path = strings.TrimRight(path, "/")
 	if !filepath.IsAbs(path) || !printable(path) {
 		return ""
 	}
@@ -112,7 +115,9 @@ func (r *laneRecord) valid() bool {
 }
 
 // Pin the directory inspected, including when opening a run-control child.
-func privateDir(parent *os.Root, name string) (*os.Root, error) {
+// Only git-local state can have legacy read/search bits from the user's
+// umask. Run-control and the opt-in share must always be private.
+func ownedDir(parent *os.Root, name string, project bool) (*os.Root, error) {
 	lstat, open := os.Lstat, os.OpenRoot
 	if parent != nil {
 		lstat, open = parent.Lstat, parent.OpenRoot
@@ -129,11 +134,19 @@ func privateDir(parent *os.Root, name string) (*os.Root, error) {
 		return nil, err
 	}
 	info, err := root.Stat(".")
-	if err != nil || !os.SameFile(before, info) || info.Mode() != os.ModeDir|0700 || !sameUser(info) {
+	if err != nil || !os.SameFile(before, info) || !laneDirMode(info, project) || !sameUser(info) {
 		root.Close()
 		return nil, os.ErrPermission
 	}
 	return root, nil
+}
+
+func laneDirMode(info os.FileInfo, project bool) bool {
+	mode := info.Mode()
+	if project {
+		mode &^= 0055
+	}
+	return mode == os.ModeDir|0700
 }
 
 func sameUser(info os.FileInfo) bool {
@@ -141,7 +154,7 @@ func sameUser(info os.FileInfo) bool {
 	return ok && int(st.Uid) == os.Getuid() && (info.IsDir() || st.Nlink == 1)
 }
 
-func privateFile(root *os.Root, name string) (*os.File, int64, error) {
+func ownedFile(root *os.Root, name string, project bool) (*os.File, int64, error) {
 	before, err := root.Lstat(name)
 	if err != nil {
 		return nil, 0, err
@@ -154,15 +167,19 @@ func privateFile(root *os.Root, name string) (*os.File, int64, error) {
 		return nil, 0, err
 	}
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(before, info) || info.Mode() != 0600 || !sameUser(info) || info.Size() > fleetFileLimit {
+	allowed := os.FileMode(0)
+	if project {
+		allowed = 0044
+	}
+	if err != nil || !os.SameFile(before, info) || info.Mode()&^allowed != 0600 || !sameUser(info) || info.Size() > fleetFileLimit {
 		f.Close()
 		return nil, 0, os.ErrPermission
 	}
 	return f, info.Size(), nil
 }
 
-func privateBytes(root *os.Root, name string) ([]byte, error) {
-	f, size, err := privateFile(root, name)
+func ownedBytes(root *os.Root, name string, project bool) ([]byte, error) {
+	f, size, err := ownedFile(root, name, project)
 	if err != nil {
 		return nil, err
 	}
@@ -200,8 +217,14 @@ func decodeFields(data []byte, fields map[string]any) bool {
 
 func laneFilename(pid int) string { return "lane-" + strconv.Itoa(pid) + ".json" }
 
-func readLane(root *os.Root, name string) (laneRecord, error) {
-	data, err := privateBytes(root, name)
+func projectFilename(worktree string) string {
+	sum := sha1.Sum([]byte(worktree))
+	return hex.EncodeToString(sum[:6]) + ".json"
+}
+
+func readLane(root *os.Root, name, project string) (laneRecord, error) {
+	local := projectFile.MatchString(name)
+	data, err := ownedBytes(root, name, local)
 	if err != nil {
 		return laneRecord{}, err
 	}
@@ -211,7 +234,20 @@ func readLane(root *os.Root, name string) (laneRecord, error) {
 		"issue": &r.Issue, "pr": &r.PR, "runner": &r.Runner, "profile": &r.Profile,
 		"ts": &r.Timestamp, "stage_start": &r.StageStart,
 	}
-	if !decodeFields(data, missing) || !r.valid() || name != laneFilename(r.PID) ||
+	if !decodeFields(data, missing) {
+		return laneRecord{}, os.ErrInvalid
+	}
+	if local {
+		if missing["slug"] != nil {
+			r.Repo = project // v0.29 project records predate the slug field
+		}
+		if name != projectFilename(r.Worktree) || project != "" && r.Repo != project {
+			return laneRecord{}, os.ErrInvalid
+		}
+	} else if name != laneFilename(r.PID) {
+		return laneRecord{}, os.ErrInvalid
+	}
+	if !r.valid() ||
 		(missing["pr"] == nil && r.PR == 0) || (missing["profile"] == nil && r.Profile == "") ||
 		(missing["runner"] == nil && r.Runner == "") {
 		return laneRecord{}, os.ErrInvalid
@@ -219,16 +255,37 @@ func readLane(root *os.Root, name string) (laneRecord, error) {
 	return r, nil
 }
 
-// The disk protocol has one slot per process, not per goroutine. A delayed
-// clear must not race a publication for a different worktree.
-var fleetWriter sync.Mutex
+// A FleetWriter owns one dispatch. The checkout slot and the opt-in PID
+// slot are independent: a missing or unsafe share never disables local lanes.
+type FleetWriter struct {
+	mu              sync.Mutex
+	project, shared laneTarget
+	last            laneRecord
+}
 
-// PublishFleet replaces only this process's lane. To publish a connection
-// change, pass the original StartedAt and the newly selected runner/profile.
-// Without an absolute TALOS_FLEET_DIR, publication and cleanup are disabled.
-func PublishFleet(lane FleetLane) error {
-	path := fleetPath("TALOS_FLEET_DIR")
-	if path == "" {
+type laneTarget struct {
+	path   string
+	owned  os.FileInfo
+	record laneRecord
+}
+
+// NewFleetWriter binds the driver to its git-common talos state and to the
+// explicit TALOS_FLEET_DIR of that run, never the ambient process environment.
+func NewFleetWriter(state, shared string) *FleetWriter {
+	w := &FleetWriter{}
+	if state = fleetPath(state); state != "" {
+		w.project.path = filepath.Join(state, "lanes")
+	}
+	w.shared.path = fleetPath(shared)
+	return w
+}
+
+// PublishFleet updates the connection without changing the stage identity.
+// Never retry a failed claim on a fallback: a successor may have taken over.
+func (w *FleetWriter) PublishFleet(lane FleetLane) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.project.path == "" && w.shared.path == "" {
 		return nil
 	}
 	now := time.Now()
@@ -240,26 +297,106 @@ func PublishFleet(lane FleetLane) error {
 	if !r.valid() || r.StartedAt.After(now) {
 		return os.ErrInvalid
 	}
+	if w.last.PID != 0 {
+		updated := w.last
+		updated.Runner, updated.Profile = r.Runner, r.Profile
+		if updated != r {
+			return os.ErrExist
+		}
+		if w.last == r {
+			return nil
+		}
+	}
 	data, err := json.Marshal(r)
 	if err != nil || len(data) > fleetFileLimit {
 		return os.ErrInvalid
 	}
-	fleetWriter.Lock()
-	defer fleetWriter.Unlock()
-	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+	err = errors.Join(
+		w.project.write(projectFilename(r.Worktree), r, data, w.last.PID == 0),
+		w.shared.write(laneFilename(r.PID), r, data, w.last.PID == 0),
+	)
+	w.last = r
+	return err
+}
+
+func laneDirectory(path string, project, create bool) (*os.Root, error) {
+	var parent *os.Root
+	mkdir := os.Mkdir
+	if project {
+		state := filepath.Dir(path)
+		if create {
+			if err := os.Mkdir(state, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
+		}
+		var err error
+		parent, err = ownedDir(nil, state, true)
+		if err != nil {
+			return nil, err
+		}
+		defer parent.Close()
+		path, mkdir = "lanes", parent.Mkdir
 	}
-	root, err := privateDir(nil, path)
+	if create {
+		if err := mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	return ownedDir(parent, path, project)
+}
+
+// The watcher and other processes use the same directory lock. Wait for
+// simultaneous publications, but never let a wedged display stall a stage.
+func (t *laneTarget) lock(create bool, project bool) (*os.Root, *os.File, error) {
+	root, err := laneDirectory(t.path, project, create)
+	if err != nil {
+		return nil, nil, err
+	}
+	lock, err := root.Open(".")
+	if err != nil {
+		root.Close()
+		return nil, nil, err
+	}
+	until := time.Now().Add(250 * time.Millisecond)
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return root, lock, nil
+		}
+		if (err != syscall.EINTR && err != syscall.EWOULDBLOCK) || time.Now().After(until) {
+			lock.Close()
+			root.Close()
+			return nil, nil, err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (t *laneTarget) write(name string, r laneRecord, data []byte, first bool) error {
+	if t.path == "" || !first && t.owned == nil {
+		return nil
+	}
+	project := projectFile.MatchString(name)
+	root, lock, err := t.lock(first, project)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	name := laneFilename(r.PID)
-	previous, err := readLane(root, name)
-	if err == nil && previous.Worktree != lane.Worktree {
-		return os.ErrExist
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	defer lock.Close()
+	before, err := root.Lstat(name)
+	if err == nil {
+		previous, err := readLane(root, name, r.Repo)
+		if err != nil || previous.Worktree != r.Worktree || previous.Repo != r.Repo {
+			return os.ErrExist
+		}
+		if first {
+			if !errors.Is(syscall.Kill(previous.PID, 0), syscall.ESRCH) {
+				return os.ErrExist
+			}
+		} else if !os.SameFile(before, t.owned) || previous != t.record {
+			return os.ErrExist
+		}
+	} else if !first || !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	tmp := "." + name + "." + token()
@@ -273,8 +410,9 @@ func PublishFleet(lane FleetLane) error {
 		}
 	}()
 	_, err = f.Write(data)
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return errors.Join(err, closeErr)
+	info, statErr := f.Stat()
+	if err := errors.Join(err, statErr, f.Close()); err != nil {
+		return err
 	}
 	// Go 1.24 has no Root.Rename. Check that the private directory still
 	// names the pinned directory immediately before the atomic replacement.
@@ -282,26 +420,36 @@ func PublishFleet(lane FleetLane) error {
 	if err != nil {
 		return err
 	}
-	if current, err := os.Lstat(path); err != nil || !os.SameFile(pinned, current) || current.Mode() != os.ModeDir|0700 || !sameUser(current) {
+	if current, err := os.Lstat(t.path); err != nil || !os.SameFile(pinned, current) || !laneDirMode(current, project) || !sameUser(current) {
 		return os.ErrPermission
 	}
-	if err := os.Rename(filepath.Join(path, tmp), filepath.Join(path, name)); err != nil {
+	if current, err := root.Lstat(name); before == nil && !errors.Is(err, os.ErrNotExist) || before != nil && (err != nil || !os.SameFile(before, current)) {
+		return os.ErrExist
+	}
+	if err := os.Rename(filepath.Join(t.path, tmp), filepath.Join(t.path, name)); err != nil {
 		return err
 	}
+	t.owned, t.record = info, r
 	tmp = ""
 	return nil
 }
 
-// ClearFleet removes the current process's valid record only if it still
-// identifies worktree. Reading a fleet never removes even a dead lane.
-func ClearFleet(worktree string) error {
-	path := fleetPath("TALOS_FLEET_DIR")
-	if path == "" {
+// ClearFleet removes only the files this writer successfully published.
+func (w *FleetWriter) ClearFleet(worktree string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.last
+	if r.PID != os.Getpid() || r.Worktree != worktree {
 		return nil
 	}
-	fleetWriter.Lock()
-	defer fleetWriter.Unlock()
-	root, err := privateDir(nil, path)
+	return errors.Join(w.project.clear(projectFilename(worktree)), w.shared.clear(laneFilename(r.PID)))
+}
+
+func (t *laneTarget) clear(name string) error {
+	if t.owned == nil {
+		return nil
+	}
+	root, lock, err := t.lock(false, projectFile.MatchString(name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -309,15 +457,23 @@ func ClearFleet(worktree string) error {
 		return err
 	}
 	defer root.Close()
-	name := laneFilename(os.Getpid())
-	r, err := readLane(root, name)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && r.Worktree != worktree) {
+	defer lock.Close()
+	r, err := readLane(root, name, t.record.Repo)
+	if errors.Is(err, os.ErrNotExist) || err == nil && r != t.record {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return root.Remove(name)
+	current, err := root.Lstat(name)
+	if err != nil || !os.SameFile(current, t.owned) {
+		return err
+	}
+	if err := root.Remove(name); err != nil {
+		return err
+	}
+	t.owned = nil
+	return nil
 }
 
 func fleetNames(root *os.Root) ([]string, error) {
@@ -334,14 +490,13 @@ func fleetNames(root *os.Root) ([]string, error) {
 }
 
 type runIdentity struct {
-	pid, issue int
-	repo       string
+	pid, issue     int
+	repo, worktree string
 }
 
 // A live PID can have been reused. Only an explicitly configured home's
 // visible, unfinished driver with a held lifetime lock can extend six hours.
-func drivenRuns(ctx context.Context) map[runIdentity]int64 {
-	home := fleetPath("TALOS_HOME")
+func drivenRuns(ctx context.Context, home string) map[runIdentity]int64 {
 	if home == "" {
 		return nil
 	}
@@ -349,12 +504,12 @@ func drivenRuns(ctx context.Context) map[runIdentity]int64 {
 	if err != nil || !info.IsDir() || !sameUser(info) || info.Mode().Perm()&0022 != 0 {
 		return nil
 	}
-	base, err := privateDir(nil, filepath.Join(home, "run-control"))
+	base, err := ownedDir(nil, filepath.Join(home, "run-control"), false)
 	if err != nil {
 		return nil
 	}
 	defer base.Close()
-	active, err := privateDir(base, "active")
+	active, err := ownedDir(base, "active", false)
 	if err != nil {
 		return nil
 	}
@@ -363,7 +518,7 @@ func drivenRuns(ctx context.Context) map[runIdentity]int64 {
 	if err != nil {
 		return nil
 	}
-	if data, err := privateBytes(base, "recent"); err == nil {
+	if data, err := ownedBytes(base, "recent", false); err == nil {
 		names = append(names, strings.Split(string(data), "\n")...)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -386,20 +541,20 @@ func drivenRuns(ctx context.Context) map[runIdentity]int64 {
 
 func drivenRun(base *os.Root, name string) (runIdentity, int64, bool) {
 	var key runIdentity
-	folder, err := privateDir(base, name)
+	folder, err := ownedDir(base, name, false)
 	if err != nil {
 		return key, 0, false
 	}
 	defer folder.Close()
-	var id, owner, worktree string
+	var id, owner string
 	var visible, detached bool
 	var started int64
 	var watcher int
 	missing := map[string]any{
 		"id": &id, "slug": &key.repo, "pid": &key.pid, "issue": &key.issue, "visible": &visible,
-		"worktree": &worktree, "owner": &owner, "started": &started, "detached": &detached, "watcher": &watcher,
+		"worktree": &key.worktree, "owner": &owner, "started": &started, "detached": &detached, "watcher": &watcher,
 	}
-	data, err := privateBytes(folder, "info")
+	data, err := ownedBytes(folder, "info", false)
 	if err != nil || !decodeFields(data, missing) || id != name || !visible || key.pid <= 1 || key.pid >= 1<<31 || started <= 0 {
 		return key, 0, false
 	}
@@ -407,7 +562,7 @@ func drivenRun(base *os.Root, name string) (runIdentity, int64, bool) {
 	if len(missing) != 0 {
 		return key, 0, false
 	}
-	if stage, err := privateBytes(folder, "stage"); err == nil {
+	if stage, err := ownedBytes(folder, "stage", false); err == nil {
 		fields := strings.Fields(string(stage))
 		if len(fields) != 2 {
 			return key, 0, false
@@ -423,10 +578,10 @@ func drivenRun(base *os.Root, name string) (runIdentity, int64, bool) {
 			return key, 0, false
 		}
 	}
-	if result, err := privateBytes(folder, "result"); (err != nil && !errors.Is(err, os.ErrNotExist)) || len(bytes.TrimSpace(result)) != 0 {
+	if result, err := ownedBytes(folder, "result", false); (err != nil && !errors.Is(err, os.ErrNotExist)) || len(bytes.TrimSpace(result)) != 0 {
 		return key, 0, false
 	}
-	lock, _, err := privateFile(folder, "live")
+	lock, _, err := ownedFile(folder, "live", false)
 	if err != nil {
 		return key, 0, false
 	}
@@ -435,28 +590,40 @@ func drivenRun(base *os.Root, name string) (runIdentity, int64, bool) {
 	return key, started / 1e9, err == syscall.EWOULDBLOCK
 }
 
-func fleetSnapshot(ctx context.Context, path string, now time.Time) []fleetRow {
-	root, err := privateDir(nil, path)
+type fleetSource struct {
+	state, project, shared, home string
+}
+
+type checkout struct{ repo, worktree string }
+
+func (s fleetSource) scan(ctx context.Context, now time.Time, newest map[checkout]laneRecord, runs func() map[runIdentity]int64, local bool) {
+	path, pattern, project := s.shared, laneFile, ""
+	if local {
+		if s.state == "" {
+			return
+		}
+		path, pattern, project = filepath.Join(s.state, "lanes"), projectFile, s.project
+	}
+	if path == "" {
+		return
+	}
+	root, err := laneDirectory(path, local, false)
 	if err != nil {
-		return []fleetRow{}
+		return
 	}
 	defer root.Close()
 	names, err := fleetNames(root)
 	if err != nil {
-		return []fleetRow{}
+		return
 	}
-	type checkout struct{ repo, worktree string }
-	newest := make(map[checkout]laneRecord)
-	keys := make([]checkout, 0)
-	runs := sync.OnceValue(func() map[runIdentity]int64 { return drivenRuns(ctx) })
 	for _, name := range names {
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
-		if !laneFile.MatchString(name) {
+		if !pattern.MatchString(name) {
 			continue
 		}
-		r, err := readLane(root, name)
+		r, err := readLane(root, name, project)
 		if err != nil || r.StartedAt.After(now) {
 			continue
 		}
@@ -464,19 +631,27 @@ func fleetSnapshot(ctx context.Context, path string, now time.Time) []fleetRow {
 			continue
 		}
 		if now.Sub(r.StartedAt) > fleetStale {
-			started, found := runs()[runIdentity{r.PID, r.Issue, r.Repo}]
+			started, found := runs()[runIdentity{r.PID, r.Issue, r.Repo, r.Worktree}]
 			if !found || started > r.StartedAt.Unix() {
 				continue
 			}
 		}
 		key := checkout{r.Repo, r.Worktree}
-		old, found := newest[key]
-		if !found {
-			keys = append(keys, key)
-		} else if r.Timestamp < old.Timestamp || (r.Timestamp == old.Timestamp && r.PID <= old.PID) {
+		if old, found := newest[key]; found && (r.Timestamp < old.Timestamp || r.Timestamp == old.Timestamp && r.PID <= old.PID) {
 			continue
 		}
 		newest[key] = r
+	}
+}
+
+func (s fleetSource) snapshot(ctx context.Context, now time.Time) []fleetRow {
+	newest := make(map[checkout]laneRecord)
+	runs := sync.OnceValue(func() map[runIdentity]int64 { return drivenRuns(ctx, s.home) })
+	s.scan(ctx, now, newest, runs, true)
+	s.scan(ctx, now, newest, runs, false)
+	keys := make([]checkout, 0, len(newest))
+	for key := range newest {
+		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b checkout) int {
 		return cmp.Or(strings.Compare(a.repo, b.repo), strings.Compare(a.worktree, b.worktree))
@@ -493,10 +668,25 @@ func fleetSnapshot(ctx context.Context, path string, now time.Time) []fleetRow {
 // One poller per dashboard, only while in use. Slow streams hold at most the
 // latest snapshot and never delay the poller or other subscribers.
 type fleetFeed struct {
+	source  fleetSource
 	mu      sync.Mutex
 	clients map[chan []byte]struct{}
 	current []byte
 	stop    context.CancelFunc
+}
+
+// Bind once at server initialization. Never rediscover a checkout, home or
+// share from a subscriber, record, or a later process environment change.
+func (f *fleetFeed) configure(dir string, vars map[string]string, project string) {
+	f.source = fleetSource{project: project, shared: fleetPath(vars["TALOS_FLEET_DIR"]), home: fleetPath(vars["TALOS_HOME"])}
+	if vars["TALOS_HOME"] == "" {
+		if home := fleetPath(vars["HOME"]); home != "" {
+			f.source.home = filepath.Join(home, ".talos")
+		}
+	}
+	if common, err := events.CommonDir(dir); err == nil {
+		f.source.state = filepath.Join(common, "talos")
+	}
 }
 
 func (f *fleetFeed) subscribe() (<-chan []byte, func()) {
@@ -509,8 +699,8 @@ func (f *fleetFeed) subscribe() (<-chan []byte, func()) {
 		f.clients = make(map[chan []byte]struct{})
 		ctx, stop := context.WithCancel(context.Background())
 		f.stop = stop
-		if path := fleetPath("TALOS_FLEET_DIR"); path != "" {
-			go f.poll(ctx, path)
+		if f.source.shared != "" || f.source.state != "" {
+			go f.poll(ctx)
 		} else {
 			f.current = []byte("event: fleet\ndata: []\n\n")
 		}
@@ -531,12 +721,12 @@ func (f *fleetFeed) subscribe() (<-chan []byte, func()) {
 	}
 }
 
-func (f *fleetFeed) poll(ctx context.Context, path string) {
+func (f *fleetFeed) poll(ctx context.Context) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var previous []fleetRow
 	for ctx.Err() == nil {
-		rows := fleetSnapshot(ctx, path, time.Now())
+		rows := f.source.snapshot(ctx, time.Now())
 		if previous == nil || !slices.Equal(previous, rows) {
 			var frame bytes.Buffer
 			frame.WriteString("event: fleet\ndata: ")

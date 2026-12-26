@@ -83,6 +83,13 @@ func TestPromptLocalDataAndDeveloperCleanup(t *testing.T) {
 			t.Errorf("missing %q from developer prompt", want)
 		}
 	}
+	if !strings.Contains(text, "Talos executable: ") || !strings.Contains(text, " template NAME.md") || strings.Contains(text, "pipeline-verify.sh") {
+		t.Fatalf("manual prompt needs a legacy installation: %s", text)
+	}
+	if template := invoke(t, 0, "template", "pr-opened.md"); !strings.Contains(template, "**PR opened:** ${PR}") {
+		t.Fatal("missing embedded verdict template")
+	}
+	invoke(t, 2, "template", "../agents/developer.md")
 	for _, path := range []string{body, filepath.Join(e.Dir, ".git/talos/events.jsonl")} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("unexpected %s after prompt-only render: %v", path, err)

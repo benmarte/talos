@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/benmarte/talos/internal/mergetable"
 )
 
 type git struct {
@@ -45,6 +47,7 @@ func (g git) line(ctx context.Context, args ...string) (string, error) {
 var oid = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type request struct {
+	pr     int
 	Branch string `json:"headRefName"`
 	Base   string `json:"baseRefName"`
 	Head   string `json:"headRefOid"`
@@ -82,6 +85,7 @@ func (w *Workspace) SyncBase(ctx context.Context, pr int) error {
 		}
 		r.Head = strings.TrimSpace(string(out))
 	}
+	r.pr = pr
 	return w.sync(ctx, r)
 }
 
@@ -147,6 +151,15 @@ func (w *Workspace) sync(ctx context.Context, r request) error {
 	if err != nil {
 		return err
 	}
+	if len(policy.pending) > 0 {
+		tree, err = w.Regenerate(ctx, r.pr, head, tree, policy.pending)
+		if err != nil {
+			return err
+		}
+		if !oid.MatchString(tree) {
+			return errors.New("sync: invalid regenerated tree")
+		}
+	}
 	commit, err := g.line(ctx, "-c", "user.name=talos-mergebase", "-c", "user.email=talos@local", "commit-tree", tree,
 		"-p", head, "-p", tip, "-m", "chore: merge "+base+" into "+r.Branch+" (mechanical union)")
 	if err != nil {
@@ -169,7 +182,7 @@ func (w *Workspace) sync(ctx context.Context, r request) error {
 // merge-tree and a private index never materialize PR paths, even symlinks.
 // Only objects are shared. In particular no repository merge drivers, hooks,
 // filters, generators or rerere resolutions can run in the scratch repository.
-func (p policy) merge(ctx context.Context, objects, head, tip string, queue bool) (string, error) {
+func (p *policy) merge(ctx context.Context, objects, head, tip string, queue bool) (string, error) {
 	dir, err := os.MkdirTemp("", "talos-mergebase-*")
 	if err != nil {
 		return "", err
@@ -201,7 +214,7 @@ func (p policy) merge(ctx context.Context, objects, head, tip string, queue bool
 		return "", errors.New("sync: missing merge tree")
 	}
 	if err == nil && len(records) == 0 {
-		return string(tree), nil
+		return g.refreshTable(ctx, string(tree), tip)
 	}
 	if _, err := g.line(ctx, "read-tree", string(tree)); err != nil {
 		return "", err
@@ -241,10 +254,19 @@ func (p policy) merge(ctx context.Context, objects, head, tip string, queue bool
 			}
 		}
 		var resolved []byte
-		if name == "tests/timings.txt" {
-			if s.ids[1] == "" || s.ids[2] == "" {
-				return "", errors.New("sync: timing file deleted on one side")
+		if !p.isUnion(name) && (s.ids[1] == "" || s.ids[2] == "") {
+			return "", errors.New("sync: non-union file deleted on one side")
+		}
+		if !p.isUnion(name) && p.generated && slices.ContainsFunc(p.outputs, func(pat string) bool { return matches(pat, name) }) {
+			p.pending = append(p.pending, name)
+			resolved = data[2]
+		} else if name == "docs/reference.md" && !p.isUnion(name) {
+			defaults, ok := g.tableInputs(ctx, string(tree), tip)
+			if !ok {
+				return "", errors.New("sync: untrusted config table inputs")
 			}
+			resolved, err = mergetable.Merge(ctx, data, defaults)
+		} else if name == "tests/timings.txt" {
 			resolved, err = timings(data)
 		} else {
 			if queue {
@@ -271,7 +293,11 @@ func (p policy) merge(ctx context.Context, objects, head, tip string, queue bool
 			return "", err
 		}
 	}
-	return g.line(ctx, "write-tree")
+	merged, err := g.line(ctx, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	return g.refreshTable(ctx, merged, tip)
 }
 
 var markers = regexp.MustCompile(`(?m)^(<<<<<<<|=======|>>>>>>>)`)
@@ -281,7 +307,10 @@ var markers = regexp.MustCompile(`(?m)^(<<<<<<<|=======|>>>>>>>)`)
 // permission to synthesize secret-shaped content.
 const forbidden = `.env .env.* *.pem *.key *.p12 *.pfx *.secrets secrets.* *id_rsa* *id_ecdsa* *id_ed25519* *id_dsa* *.ppk *.jks *.keystore *.pkcs12 *.kdbx *.ovpn .netrc _netrc .npmrc .pypirc .git-credentials credentials.json *-credentials.json *_credentials.json .aws/credentials */.aws/credentials .docker/config.json */.docker/config.json`
 
-type policy struct{ union, deny []string }
+type policy struct {
+	union, deny, outputs, pending []string
+	generated                     bool
+}
 
 // Like fnmatch, a star spans directory boundaries. NUL cannot occur in a
 // Git pathname; substitute it for slash before using path.Match.
@@ -299,6 +328,11 @@ var class = regexp.MustCompile(`\[[^]]*\]`)
 
 func (w *Workspace) policy() (policy, error) {
 	var p policy
+	if w.Regenerate != nil {
+		raw, _ := w.cfg.Text("merge.generated_paths")
+		p.outputs = strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == ',' })
+		p.generated = len(p.outputs) > 0
+	}
 	extra, _ := w.cfg.Text("merge.forbidden_files")
 	replace, _ := w.cfg.Text("merge.forbidden_files_replace")
 	if replace != "true" || strings.TrimSpace(extra) == "" {
@@ -358,9 +392,10 @@ func (p policy) allowed(name string) bool {
 			return false
 		}
 	}
-	if name == "tests/timings.txt" {
-		return true
-	}
+	return name == "tests/timings.txt" || name == "docs/reference.md" || p.isUnion(name) || p.generated && slices.ContainsFunc(p.outputs, func(pat string) bool { return matches(pat, name) })
+}
+
+func (p policy) isUnion(name string) bool {
 	return !structural(name) && slices.ContainsFunc(p.union, func(pat string) bool { return matches(pat, name) })
 }
 

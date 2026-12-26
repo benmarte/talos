@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/benmarte/talos/internal/projectmap"
 	"github.com/benmarte/talos/internal/provider"
 	"github.com/benmarte/talos/internal/router"
 )
@@ -111,6 +112,9 @@ func (e *Engine) Collect(ctx context.Context, issue int) (*router.State, error) 
 	o, err := router.CollectOptionsFromLookup(e.routeLookup, router.Resolved{BaseBranch: e.Base, Issue: issue, Summary: summary})
 	if err != nil {
 		return nil, err
+	}
+	if (decisionKey(e.Config, "map.enabled") == "true" || envValue(e.Env, "TALOS_MAP_REFRESH") == "1") && envValue(e.Env, "TALOS_RESULT_READONLY") != "1" {
+		o.Titles = func(rows []router.IssueTitle) { projectmap.CacheTitles(ctx, e.Dir, e.Env, e.Config, rows) }
 	}
 	o.Me, err = e.operator(ctx)
 	if err != nil {

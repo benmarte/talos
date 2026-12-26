@@ -19,7 +19,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/benmarte/talos/internal/config"
+	"github.com/benmarte/talos/internal/control"
+	"github.com/benmarte/talos/internal/dashboard"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/landing"
+	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/runner"
 )
@@ -36,6 +40,8 @@ type stageLog struct {
 	observers []*stageObserver
 	state     string
 	envFile   bool
+	fleet     *dashboard.FleetWriter
+	lane      dashboard.FleetLane
 }
 
 func (l *stageLog) pr() *int64 {
@@ -101,6 +107,55 @@ func (l *stageLog) attempt(a runner.Attempt, final *runner.Result) {
 	l.post(s, final == nil || final.Mutated == "" && !a.GroupAlive)
 }
 
+// A lane belongs to the driver's checkout, not a temporary stage directory
+// (notably docs). Recovery and run-control use this same checkout identity.
+func (l *stageLog) startLane(common string, primary runner.Connection) {
+	if decisionKey(l.e.Config, "map.enabled") != "true" || envValue(l.env, "TALOS_RUN_PID") != strconv.Itoa(os.Getpid()) {
+		return
+	}
+	worktree := l.e.Lanes.Dir()
+	state := filepath.Join(common, "talos")
+	if p, ok := l.ctx.Value(checkpointKey{}).(*runProcess); ok {
+		if p.park != nil || p.hold == nil || !p.hold.Owns() {
+			return
+		}
+		worktree, state = p.hold.Path, p.page.Dir
+	}
+	text := func(key string) string { value, _ := l.e.Config.Text(key); return value }
+	provider, repo := text("vcs.provider"), text("vcs.repo")
+	var remote string
+	if !strings.Contains(repo, "/") || provider == "azure" {
+		remote, _ = (landing.GitCLI{Dir: l.e.Dir, Env: lanes.GitEnv(l.e.Env)}).OriginURL(l.ctx)
+	}
+	slug := control.ProjectSlug(provider, repo, remote, text("vcs.azure.org_url"), text("vcs.azure.project"), worktree)
+	if l.laneSecret(slug) || l.laneSecret(worktree) {
+		return
+	}
+	l.lane = dashboard.FleetLane{Repo: slug, Worktree: worktree, Stage: l.req.Role, Issue: l.req.Issue, PR: l.req.PR, StartedAt: time.Now()}
+	l.fleet = dashboard.NewFleetWriter(state, envValue(l.env, "TALOS_FLEET_DIR"))
+	l.connection(primary.Runner, primary.Profile)
+}
+
+// In addition to the dashboard's shape checks, keep even a syntactically
+// legal identifier private if it contains a credential from the driver.
+func (l *stageLog) laneSecret(value string) bool {
+	for _, entry := range l.env {
+		key, secret, _ := strings.Cut(entry, "=")
+		if len(secret) >= 8 && len(secret) <= len(value) && secretEnvName.MatchString(key) && strings.Contains(value, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *stageLog) connection(id runner.ID, profile string) {
+	l.lane.Runner, l.lane.Profile = string(id), profile
+	if l.laneSecret(profile) {
+		l.lane.Profile = ""
+	}
+	_ = l.fleet.PublishFleet(l.lane)
+}
+
 func (l *stageLog) observe(event runner.Event) {
 	switch event.Kind {
 	case runner.EventFailover:
@@ -110,6 +165,16 @@ func (l *stageLog) observe(event runner.Event) {
 		if l.pending.Launched {
 			l.attempt(l.pending, nil)
 			l.pending = runner.Attempt{}
+		}
+		if l.fleet != nil {
+			a := event.Attempt
+			profile := ""
+			if account, ok := strings.CutPrefix(a.Account, "profile:"); ok {
+				profile, _, _ = strings.Cut(account, ":")
+			}
+			if l.lane.Runner != string(a.Runner) || l.lane.Profile != profile {
+				l.connection(a.Runner, profile)
+			}
 		}
 	case runner.EventAttempt:
 		a := event.Attempt
