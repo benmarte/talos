@@ -130,6 +130,7 @@ type Client struct {
 	opts                                 options
 	env                                  []string
 	tokenEnv, tokenCommand, boardCommand string
+	writeLog                             string
 	checks                               []string
 	connect                              func(string, options) (adapter, error)
 }
@@ -202,6 +203,15 @@ func Open(ctx context.Context, dir string, env []string, cfg *config.Config) (*C
 	if !c.settings(cfg) {
 		return nil, unreadable
 	}
+	// The client owns the journal. In particular, don't also let GitLab's
+	// standalone adapter append to it (or open it through a symlink).
+	c.opts.Env = slices.DeleteFunc(c.opts.Env, func(entry string) bool {
+		path, ok := strings.CutPrefix(entry, "TALOS_WRITE_LOG=")
+		if ok {
+			c.writeLog = path
+		}
+		return ok
+	})
 	return c, nil
 }
 
@@ -319,9 +329,12 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 	}
 	a, err := c.adapter(ctx, name, verb)
 	if err != nil {
-		return nil, c.setupError(verb, args, err)
+		return nil, c.setupError(ctx, verb, args, err)
 	}
-	out, err := a.Do(ctx, verb, args, stdin)
+	out, err := dispatch(ctx, a, verb, args, stdin)
+	if c.writeLog != "" {
+		c.journal(verb, out, err)
+	}
 	if ExitCode(err) == 7 {
 		return out, err
 	}
@@ -344,14 +357,12 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 	return out, err
 }
 
-func (c *Client) setupError(verb string, args []string, err error) error {
+func (c *Client) setupError(ctx context.Context, verb string, args []string, err error) error {
 	// Only pre-dispatch failures can prove that no guarded merge was sent.
 	switch verb {
 	case "merge-pr":
-		for _, k := range []string{"TALOS_MERGE_ISSUE", "TALOS_MERGE_PR_LABELS", "TALOS_MERGE_ISSUE_LABELS", "TALOS_MERGE_BASE_SHA", "TALOS_MERGE_TREE"} {
-			if _, set := c.lookup(k); set {
-				return failure{5, "guarded merge not sent: " + err.Error()}
-			}
+		if c.guardedMerge(ctx) {
+			return failure{5, "guarded merge not sent: " + err.Error()}
 		}
 	case "ref-checks-required":
 		return failure{3, "nothing judged: " + err.Error()}
@@ -437,6 +448,33 @@ func (c *Client) credential(ctx context.Context, name, endpoint string) (string,
 	return token, nil
 }
 
+// BoardToken resolves a credential for the configured board's HTTP requests.
+// A configured GitHub board identity is independent of the repository login.
+func (c *Client) BoardToken(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if c.getenv("TALOS_RESULT_READONLY") == "1" {
+		return "", failure{2, "reason=result-readonly"}
+	}
+	if !c.plan.Compatible {
+		return "", failure{2, "reason=" + c.plan.Reason}
+	}
+	host := c.plan.Host
+	if github(host) {
+		if c.boardCommand != "" {
+			return c.commandToken(ctx, c.boardCommand, "board-token-command-failed")
+		}
+	} else if host != "azure" {
+		return "", failure{2, "reason=unsupported-board"}
+	}
+	token, err := c.credential(ctx, host, c.opts.Endpoint)
+	if err == nil && token == "" {
+		return "", failure{1, "reason=missing-board-credential"}
+	}
+	return token, err
+}
+
 func hostedAzure(org string) bool {
 	if !strings.Contains(org, "://") {
 		return org != "" && !strings.ContainsAny(org, "/\\")
@@ -451,6 +489,9 @@ func hostedAzure(org string) bool {
 
 func (c *Client) adapter(ctx context.Context, name, verb string) (adapter, error) {
 	o := c.opts
+	if verb == "merge-pr" {
+		o.Env = mergeEnv(ctx, o.Env)
+	}
 	if name == "file" {
 		return c.connect(name, o)
 	}
