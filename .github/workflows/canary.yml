@@ -42,9 +42,9 @@ jobs:
       # Let every shard finish: a red shard should still report its own failures.
       fail-fast: false
       matrix:
-        # 10, not the 8 of tests.yml: the macOS runner is slower, and at 6 shards
-        # four of them passed the 30 minutes below (#1125).
-        shard: ['1/10', '2/10', '3/10', '4/10', '5/10', '6/10', '7/10', '8/10', '9/10', '10/10']
+        # The 10-way split hit the 30-minute limit on two hosted runners.
+        # Keep that limit and the full suite; reduce the load per Mac.
+        shard: ['1/20', '2/20', '3/20', '4/20', '5/20', '6/20', '7/20', '8/20', '9/20', '10/20', '11/20', '12/20', '13/20', '14/20', '15/20', '16/20', '17/20', '18/20', '19/20', '20/20']
     # A hung test must cost half an hour, not GitHub's 6-hour default.
     timeout-minutes: 30
     runs-on: macos-latest
