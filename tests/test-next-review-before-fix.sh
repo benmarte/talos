@@ -33,7 +33,7 @@ jc() { journal | grep -c -E "$1"; }
 # stub in the driver's checkout, with the same trusted-author policy.
 LEG="$SANDBOX/leg"; mkdir -p "$LEG"
 cat > "$STUB_DIR/hook.check-approval-sha" <<TALOS_hookQ7xK2mWn9R
-PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON="\$(cat "$LEG/labels.json" 2>/dev/null || printf '[]')" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
 exit \$?
 TALOS_hookQ7xK2mWn9R
 
@@ -84,6 +84,63 @@ PROMPT="$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)"
 assert_contains "$PROMPT" "security findings:" "AC1 the fix round's briefing holds security's finding" "$(cat "$ERR")"
 assert_contains "$PROMPT" "the-late-adversarial-finding" "AC1 and the finding of the review that ran late"
 assert_eq "action=wait reason=blocked issue=9 pr=12 on=both" "$(nx)" "AC1 next routes the blocked PR as it always did"
+
+# ── reviewer and security both blocked A, then B was pushed by hand: security's new
+# verdict replaces its report on A in the developer's prompt; the reviewer's stays ──
+old() { cm "$1" findings "$HEAD_A" | sed "s/blocking: x/blocking\\\\n- [Important] $1.sh:1 — the-old-$1-finding/"; }
+frames() { grep -c "^$1 findings:\$" <<<"$PROMPT"; }
+for CASE in findings clear unstamped; do
+  fixture ""
+  { old reviewer; old security; cm adversarial ok "$HEAD_B"; cm security ok "$HEAD_B"; } | thread
+  cp "$LEG/comments.json" "$LEG/stamped.json"
+  { old reviewer; old security; cm adversarial ok "$HEAD_B"; } | thread
+  if [ "$CASE" = findings ]; then
+    printf 'FINDINGS: 1\n- [Important] security.sh:2 — the-new-security-finding\n' > "$STUB_DIR/message.security"
+  else
+    printf 'CLEAR: nothing exploitable\n' > "$STUB_DIR/message.security"
+    printf '[{"name": "security:approved"}]' > "$LEG/labels.json"
+    sed 's/"labels": \[/&{"name": "security:approved"}, /' "$STUB_DIR/view-pr.12" > "$STUB_DIR/view-pr.new"
+    printf 'cp "$d/view-pr.new" "$d/view-pr.12"\n' > "$STUB_DIR/hook.security.1"
+    [ "$CASE" = unstamped ] || printf 'cp "%s" "%s"\n' "$LEG/stamped.json" "$LEG/comments.json" >> "$STUB_DIR/hook.security.1"
+  fi
+  run_issue
+  rm -f "$LEG/labels.json"
+  PROMPT="$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)"
+  assert_eq "agent security>record-attempt 9 reviewer --pr 12>agent developer" "$(order)" "resume on B, $CASE: security reviews B, then one attempt and the developer" "$(cat "$ERR")"
+  assert_contains "$PROMPT" "the-old-reviewer-finding" "resume on B, $CASE: the reviewer's finding stays"
+  case "$CASE" in
+    findings)
+      assert_eq "1" "$(frames security)" "resume on B, findings: one security report"
+      assert_not_contains "$PROMPT" "the-old-security-finding" "resume on B, findings: the report on A is gone"
+      assert_contains "$PROMPT" "Task 2 independent: security security.sh:2" "resume on B, findings: the new finding is the second task"
+      assert_not_contains "$PROMPT" "Task 3 " "resume on B, findings: and no task is listed twice" ;;
+    clear)
+      assert_eq "0" "$(frames security)" "resume on B, clear: no security report is left"
+      assert_not_contains "$PROMPT" "the-old-security-finding" "resume on B, clear: the cleared finding is no task" ;;
+    unstamped)
+      assert_contains "$PROMPT" "the-old-security-finding" "resume on B, a CLEAR with no stamp at B: the finding stays" ;;
+  esac
+done
+# What the replacement must not touch: quoted frames, the owner reply, a cut-off file.
+python3 -I -B - "$TALOS_ROOT/scripts" "$LEG/frames" > "$LEG/frames.out" 2>&1 <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from talos_review import _supersede
+path = Path(sys.argv[2])
+def frame(role, body, token):
+    return f'{role} findings:\nBEGIN_DATA_{token}\n{body}\nEND_DATA_{token}\n\n'
+a, b = 'a' * 24, 'b' * 24
+other = frame('reviewer', 'quotes\n' + frame('security', 'x', b), a)
+stale = frame('security', 'old', a)
+reply = 'The owner answered the design question:\n' + frame('security', 'quoted', b)
+for text, want in ((other + stale + reply, other + reply), (stale + other, other), (other + stale[:-20], other + stale[:-20])):
+    path.write_bytes(text.encode() + b'\xff')
+    _supersede(path, 'security')
+    assert path.read_bytes() == want.encode() + b'\xff', (text, path.read_bytes())
+print('ok')
+PY
+assert_eq "ok" "$(cat "$LEG/frames.out")" "only the role's own outer reports are dropped"
 
 # ── AC2: adversarial has no verdict at all ──────────────────────────────────────
 fixture ""

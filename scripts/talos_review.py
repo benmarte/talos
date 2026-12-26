@@ -27,6 +27,7 @@ ATTEMPT = re.compile(r'\s*(?:(?:[-*+]|\d+\.)\s+)?\**\[Important\]')  # meant as 
 UNSURE = {'unknown', 'uncertain', 'none'}  # such a slug groups nothing
 REPORTED = ('unresolved', 'duplicate')  # what a stage itself said at a head
 RESOLUTION = re.compile(rf'Resolved ({SLUG}) (fixed|rejected) ({SHA}) {SITE} \S.+')
+JUDGED = re.compile(rf'(?:^Coverage |talos:reviewed\s+sha=)({SHA})\b', re.M)  # the head a report is about
 VERDICT = re.compile(r'\s*(APPROVED|CLEAR|CHANGES|FINDINGS):')
 BLOCK = re.compile(r'(reviewer|security|adversarial) findings:\nBEGIN_DATA_([A-Za-z0-9]{24})\n')
 FORMAT = ('Coverage {} | behavior=file:line result | callers=file:line result'
@@ -201,10 +202,41 @@ def blocking(lines):
     return any(line.startswith('**Blocked**') for line in lines)
 
 
-def brief(data):
+def same_site(tasks, loose):
+    """{site: its 'role cause/fix/test' reports} where one inspection can serve
+    several roles' differently tagged findings. Any doubt leaves a site out: an
+    untagged finding, two from one role, or a cause also cited at another site,
+    with another fix or by a partly tagged finding (`loose`)."""
+    at, sites, fixes = defaultdict(list), defaultdict(set), defaultdict(set)
+    for key, reports in tasks.items():
+        for role, site in reports:
+            at[site].append((role, key))
+            if isinstance(key, tuple):
+                sites[key[0]].add(site)
+                fixes[key[0]].add(key[1])
+    return {site: [f'{role} {"/".join(key)}' for role, key in reports]
+            for site, reports in at.items()
+            if len({key for _, key in reports}) > 1
+            and len({role for role, _ in reports}) == len(reports)
+            and all(isinstance(key, tuple) and len(sites[key[0]]) == len(fixes[key[0]]) == 1
+                    and key[0] not in loose for _, key in reports)}
+
+
+def unlisted(lines, found):
+    """Whether a line outside the finding shape may still name a finding. Only
+    evidence and a `Blocked by:` that repeats a line of the report do not."""
+    known, whole = {line for _, line, _ in found}, {line.rstrip() for line in lines}
+    return any('[important]' in line.lower() and line not in known and not line.startswith(EVIDENCE)
+               and not (line.startswith('Blocked by: ') and line[12:] in whole) for line in whole)
+
+
+def brief(data, consolidate=False):
+    """The developer's task index above the untouched reports. `consolidate`
+    (only a real True) also puts same_site findings in one inspection task."""
     # Only parse outer driver-created frames. Never interpret a role label or
     # delimiter inside a report, or the owner's answer following the batch.
-    tasks, closed = {}, defaultdict(set)
+    # `loose`: causes named by findings whose tags are not all known.
+    tasks, closed, loose = {}, defaultdict(set), set()
     pos = 0
     while match := BLOCK.match(data, pos):
         role, token = match.groups()
@@ -215,13 +247,21 @@ def brief(data):
         lines = data[match.end():stop].splitlines()
         found, unread = findings(lines)
         # One unreadable report and the batch goes on whole: an index would hide it.
-        if unread or not found:
+        if unread or not found or unlisted(lines, found):
             return data
-        for site, _, key in found:
-            tasks.setdefault(key or len(tasks), []).append(f'{role} {site}')
+        for site, line, key in found:
+            tasks.setdefault(key or len(tasks), []).append((role, site))
+            if not key:
+                loose.update(re.findall(rf'\bcause=({SLUG})', line))
+        answers = defaultdict(list)
         for line in lines:
             if resolved := RESOLUTION.fullmatch(line):
-                closed[resolved[1]].add(resolved[2])
+                answers[resolved[1]].append((resolved[2], resolved[3]))
+        heads = JUDGED.findall(data[match.end():stop])
+        for cause, said in answers.items():
+            # The head under review cannot hold a fix of what it raised. None: no clear answer.
+            clear = len(said) == 1 and not (said[0][0] == 'fixed' and said[0][1] in heads)
+            closed[cause].add(said[0] if clear else None)
         pos = stop + len(end)
         while data[pos:pos+1] == '\n':
             pos += 1
@@ -229,13 +269,26 @@ def brief(data):
     # the batch goes on whole. A reply that only quotes a header does too.
     if not tasks or BLOCK.search(data, pos):
         return data
-    index = []
-    for n, (key, sites) in enumerate(tasks.items(), 1):
-        title = '/'.join(key) if isinstance(key, tuple) else 'independent'
-        index.append(f'Task {n} {title}: ' + ', '.join(sites))
-    # What a review closed is no task, unless a report still names it.
-    done = sorted(f'{cause} {answers.pop()}' for cause, answers in closed.items()
-                  if len(answers) == 1 and not any(isinstance(key, tuple) and key[0] == cause for key in tasks))
+    index, shown = [], set()
+    packets = same_site(tasks, loose) if consolidate is True else {}
+    for key, reports in tasks.items():
+        site = reports[0][1]
+        if site in shown:
+            continue
+        if site in packets:
+            shown.add(site)
+            title, cited = 'same-site ' + site, packets[site]
+        else:
+            title = '/'.join(key) if isinstance(key, tuple) else 'independent'
+            cited = [' '.join(report) for report in reports]
+        index.append(f'Task {len(index) + 1} {title}: ' + ', '.join(cited))
+    if packets:
+        index.append('A same-site Task is one inspection, not one cause: verify every listed obligation and all its cited'
+                     ' expectations. Only causes you confirm identical share one repair; fix and answer the others separately.')
+    # What the reviews closed with one clear answer is no task, unless a finding still names it.
+    loose.update(key[0] for key in tasks if isinstance(key, tuple))
+    done = sorted(f'{cause} {answer[0]}' for cause, said in closed.items() for answer in said
+                  if len(said) == 1 and answer and cause not in loose)
     if done:
         index.append('Closed by review, not to be reworked or broken again: ' + ', '.join(done))
     return '\n'.join(index) + '\nOriginal reports (all repros and expectations apply):\n' + data
@@ -384,6 +437,27 @@ def record(path, repo, issue, pr, role, head, lines, replies, replied=0.0):
         yield answered(row)
     if not (found or previous or unreadable):
         yield dict(base, task=digest(scope, role, head, 'reviewed'), outcome='reviewed')
+
+
+def _supersede(path, role):
+    """Drop `role`'s reports from a fix round's summary file: it has a newer
+    verdict. Only the outer frames `brief` reads count. Other roles' reports and
+    the text after the frames (an owner reply) stay byte for byte, and a frame
+    that is cut off leaves the whole file as it is."""
+    data = Path(path).read_bytes().decode('utf-8', 'surrogateescape')
+    kept, pos = [], 0
+    while match := BLOCK.match(data, pos):
+        end = f'\nEND_DATA_{match[2]}\n'
+        stop = data.find(end, match.end())
+        if stop < 0:
+            return
+        start, pos = pos, stop + len(end)
+        while data[pos:pos+1] == '\n':
+            pos += 1
+        if match[1] != role:
+            kept.append(data[start:pos])
+    kept.append(data[pos:])
+    Path(path).write_bytes(''.join(kept).encode('utf-8', 'surrogateescape'))
 
 
 if __name__ == '__main__':

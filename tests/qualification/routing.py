@@ -119,6 +119,8 @@ class Arm:
         roles['pm_skip_when_spec_present'] = kind != 'ambiguous'
         if pilot:
             roles['independent_risk'] = True
+            # This comparison measures explicit nominations, not automatic selection.
+            fx.POLICY['pipeline']['consolidate_roles'] = False
             fx.POLICY['pipeline']['role_pilot_issues'] = [42]
         Path('talos.pipeline.json').write_text(json.dumps(fx.POLICY))
         Path('state.json').write_text('{"queued":[42],"prs":[]}')

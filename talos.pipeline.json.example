@@ -182,6 +182,7 @@
   },
 
   "_note_role_pilot": "For a trial, set pipeline.role_pilot_issues to a list of distinct positive issue numbers or pipeline.role_pilot_issue to one number in the repository. Start a fresh run. Keep both unset for normal routing. Independent reviews and QA still apply.",
+  "_note_consolidate_roles": "pipeline.consolidate_roles (repo-only) is automatic for complete independent risk policies. Set false for the previous routing. Keep QA and reviewer enabled, specify risk_areas and required_when, and enable independent_risk. Mandatory reviews apply immediately; after two blocked revisions all enabled specialists review subsequent revisions.",
   "pipeline": {
     "risk_areas": [],
     "stages": [],

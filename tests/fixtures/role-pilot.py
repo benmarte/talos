@@ -57,9 +57,9 @@ def profile(role):
     return Path(script('pipeline-agent.sh', '--resolve-profile', role)).resolve(strict=True)
 
 
-def prompt(stage, number=42):
+def prompt(stage, number=42, *extra):
     args = ('--pr', '9') if stage in ('reviewer', 'qa') else ()
-    result = script('talos.sh', 'prompt', stage, '--issue', str(number), *args)
+    result = script('talos.sh', 'prompt', stage, '--issue', str(number), *args, *extra)
     path = Path(next(line.split('=', 1)[1] for line in result.splitlines() if line.startswith('prompt_file=')))
     text = path.read_text()
     path.unlink()
@@ -168,8 +168,10 @@ def pr(router, files, head=HEAD, *, after_labels=(), reviewer=None):
     log = Path(os.environ['GH_LOG'])
     log.write_text('')
     labels = json.dumps([{'name': label} for label in after_labels])
+    # A pinned PR object would hide that read-back state from the gate.
+    gate_env = {k: v for k, v in os.environ.items() if k != 'STUB_GH_PR_RAW'}
     docs = script('talos.sh', 'docs-gate', '9', '--issue', '42',
-                  env=dict(os.environ, STUB_PR_LABELS_JSON=labels)).split()
+                  env=dict(gate_env, STUB_PR_LABELS_JSON=labels)).split()
     if docs[:2] == ['docs=skip', 'reason=no-docs-paths']:
         if not any(' -X POST ' in line and '/issues/9/labels payload=' in line
                    and 'docs:done' in json.loads(line.split(' payload=', 1)[1])['labels']
@@ -237,6 +239,98 @@ def reviewer_boundary():
                                        TALOS_RESULT_CONTEXT='fixture'), capture_output=True)
         if not proc.returncode:
             print('reviewer judgment accepted as', role)
+
+
+def auto_pr(router, name, files, **kwargs):
+    # A whole PR object: automatic mode also judges its title, labels and count.
+    # The reason is asserted too: config-invalid would keep every role as well.
+    changed = files.splitlines()
+    repo = {'full_name': 'acme/widget'}
+    os.environ.update(
+        STUB_GH_PR_RAW=json.dumps({
+            'number': 9, 'state': 'open', 'merged_at': None, 'title': 'fix: empty cart display', 'body': 'Closes #42',
+            'html_url': 'https://github.com/acme/widget/pull/9', 'node_id': 'PR_node_9', 'draft': True,
+            'labels': [], 'mergeable': True, 'changed_files': len(changed),
+            'head': {'ref': 'fix/issue-42-empty-cart', 'sha': HEAD, 'repo': repo},
+            'base': {'ref': 'main', 'repo': repo}}),
+        STUB_GH_PR_FILES_RAW=json.dumps([{'filename': p, 'status': 'modified'} for p in changed]))
+    answer = pr(router, files, **kwargs)
+    decision = script('pipeline-vcs.sh', 'required-roles', '9').split(' matched=')[0]
+    print('auto', name, answer)
+    print('auto decision', name, decision.split(' ', 2)[2])
+    return answer.split('pending=')[1].split(',')
+
+
+def handoff():
+    # Two roles, two tags, one site, framed as the driver frames a findings batch.
+    token = 'b' * 24
+    found = ['- [Important] app.py:3 — fires twice [cause=timer; fix=cancel; test=once]',
+             '- [Important] app.py:3 — lock leaks [cause=lock-leak; fix=release; test=lock-freed]']
+    Path('findings').write_text('\n\n'.join(
+        '%s findings:\nBEGIN_DATA_%s\n%s\nEND_DATA_%s' % (role, token, line, token)
+        for role, line in zip(('reviewer', 'security'), found)) + '\n', encoding='utf-8')
+    text = prompt('developer', 42, '--pr', '9', '--shape', 'fix-round', '--prior-file', 'findings')
+    lines = text.splitlines()
+    if 'PR #9 is already open' not in text or not all(lines.count(line) == 1 for line in found):
+        raise ValueError('not a fix round that carries each original finding once')
+    return [line for line in lines if line.startswith('Task ')]
+
+
+def automatic(router, store):
+    # No issue number anywhere: pipeline.consolidate_roles alone selects.
+    pipeline = POLICY['pipeline']
+    areas = pipeline['risk_areas']
+    POLICY['roles']['independent_risk'] = True
+
+    def triage_with(name, risk_areas=areas, enabled=True):
+        pipeline.update(consolidate_roles=enabled, risk_areas=risk_areas)
+        Path('talos.pipeline.json').write_text(json.dumps(POLICY))
+        print('auto', name, issue('pipeline:ready'))
+
+    def briefed():
+        return 'Inspect each shared site once' in prompt('developer', 42, '--prior-file', 'prior')
+
+    token = 'a' * 24
+    Path('prior').write_text('reviewer findings:\nBEGIN_DATA_%s\n- [Important] app.py:3 — fires twice '
+                             '[cause=timer; fix=cancel; test=once]\nEND_DATA_%s\n' % (token, token), encoding='utf-8')
+    triage_with('off', enabled=False)
+    off = briefed()
+    for task in handoff():
+        print('auto handoff off', task)
+    triage_with('string', enabled='true')
+    for name, value in [('no-areas', []), ('blank-area', ['', 'auth']), ('glob-area', ['**/auth/**']),
+                        ('null-area', ['None']), ('mapped-areas', {'auth': True}),
+                        ('string-area', 'auth'), ('newline-area', ['billing\nauth'])]:
+        triage_with(name, value)
+    triage_with('routine')
+    del pipeline['consolidate_roles']
+    Path('talos.pipeline.json').write_text(json.dumps(POLICY))
+    print('auto inferred', issue('pipeline:ready'))
+    print('auto brief off=%s on=%s' % (off, briefed()))
+    for task in handoff():
+        print('auto handoff on', task)
+    print('auto selects', ','.join(r for r in ('developer', 'reviewer', 'qa') if 'Role pilot:' in prompt(r, 43)))
+    for label in ('epic', 'design', 'area:auth'):
+        print('auto', label, issue('pipeline:ready', label))
+    for name, body in [('risky-path', BODY + '\nSee `internal/auth/session.js`.'),
+                       ('migration', BODY + '\nSee `db/migrations/7.sql`.'),
+                       ('ambiguous', 'Which item should we count?')]:
+        os.environ['STUB_ISSUE_BODY'] = body
+        print('auto', name, issue('pipeline:ready'))
+    os.environ['STUB_ISSUE_BODY'] = BODY
+    router._FLOW = None
+    store.write_text('[]')
+    stages = [issue('pipeline:ready'), triage('CONFIRMED', SPEC)]
+    stages += auto_pr(router, 'routine-pr', ROUTINE, after_labels=('docs:done',))
+    print('auto schedule dispatches=%d roles=%s' % (len(stages), ','.join(stages)))
+    auto_pr(router, 'unknown-pr', '')
+    auto_pr(router, 'risk-pr', 'internal/auth/session.js\ndocs/guide.md')
+    store.write_text('[]')
+    for name in ('STUB_GH_PR_RAW', 'STUB_GH_PR_FILES_RAW'):
+        del os.environ[name]
+    del POLICY['roles']['independent_risk']
+    Path('talos.pipeline.json').write_text(json.dumps(POLICY))
+    router._FLOW = None
 
 
 def compare(show_profiles):
@@ -342,6 +436,8 @@ def compare(show_profiles):
     del POLICY['pipeline']['role_pilot_issues']
     Path('talos.pipeline.json').write_text(json.dumps(POLICY))
     print('restored', issue('pipeline:ready'))
+    automatic(router, store)
+    store.write_text('[]')
     print('epic', issue('pipeline:confirmed', 'epic'))
     print('design', issue('pipeline:dev', 'design'))
     os.environ['STUB_ISSUE_TITLE'] = 'Correct auth session expiry'

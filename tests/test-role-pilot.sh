@@ -33,6 +33,61 @@ developer first 0 - 0
 developer fix-round 0 - 1
 CELLS
 assert_contains "$(pilot_text reviewer first 1 delta)" 'validation, injection, authorization' 'a re-review keeps the security trace'
+# Automatic selection names no issue; an unset or false key selects nothing.
+auto_text() (
+  _issue=42 _role="$1" _shape="$2" _embed=0 _RR='' _on="$3"
+  . "$TALOS_ROOT/scripts/talos.sh" help >/dev/null
+  cfg() { [ "$1" != pipeline.consolidate_roles ] || printf '%s' "$_on"; }
+  _talos_prompt_pilot
+)
+for role in developer reviewer; do
+  assert_eq '' "$(auto_text "$role" first false)$(auto_text "$role" first '')" "$role: automatic mode is off unless it is true"
+done
+for shape in first fix-round; do
+  text="$(auto_text developer "$shape" true)"
+  assert_contains "$text" 'update affected README, docs' "automatic developer $shape covers docs"
+  assert_contains "$text" 'absent vs inherited fields, failures, equality and retries' "automatic developer $shape checks boundaries"
+done
+text="$(auto_text reviewer first true)"
+assert_contains "$text" 'try to break the change' 'the automatic reviewer covers adversarial duties'
+assert_contains "$text" 'validation, injection, authorization' 'the automatic reviewer covers security duties'
+assert_contains "$text" 'Return only reviewer judgments, never security,' 'the automatic reviewer earns no other approval'
+assert_not_contains "$(pilot_text developer first 0 -)$(pilot_text reviewer first 0 -)" 'break the change' 'a nomination keeps its own text'
+assert_not_contains "$(pilot_text developer first 0 -)" 'absent vs inherited' 'a nominated developer keeps its own text'
+while read -r line; do
+  assert_eq "$line" "$(printf '%s\n' "$report" | grep -Fx -- "$line")" "automatic selection: $line"
+done <<'CELLS'
+auto off validator
+auto string validator
+auto brief off=False on=True
+auto no-areas validator
+auto blank-area validator
+auto glob-area validator
+auto null-area validator
+auto mapped-areas validator
+auto string-area validator
+auto newline-area validator
+auto handoff off Task 1 timer/cancel/once: reviewer app.py:3
+auto handoff off Task 2 lock-leak/release/lock-freed: security app.py:3
+auto handoff on Task 1 same-site app.py:3: reviewer timer/cancel/once, security lock-leak/release/lock-freed
+auto routine validator[pilot]
+auto inferred validator[pilot]
+auto selects developer,reviewer
+auto epic validator
+auto design validator
+auto area:auth validator
+auto risky-path validator
+auto migration validator
+auto ambiguous validator
+auto risk-pr reason=docs-paths pending=qa,docs,reviewer[pilot],security,adversarial
+auto unknown-pr reason=fetch-failed pending=qa,docs,reviewer[pilot],security,adversarial
+auto routine-pr reason=no-docs-paths pending=qa,reviewer[pilot]
+auto schedule dispatches=4 roles=validator[pilot],developer[pilot],qa,reviewer[pilot]
+auto decision routine-pr roles=reviewer skipped=security,adversarial reason=no-match
+auto decision risk-pr roles=reviewer,security,adversarial skipped=- reason=unclassified
+auto decision unknown-pr roles=reviewer,security,adversarial skipped=- reason=files-unreadable
+CELLS
+assert_eq 1 "$(printf '%s\n' "$report" | grep -c '^auto handoff on ')" 'one site is one inspection task in the real fix-round prompt'
 assert_eq 'restored validator' "$(printf '%s\n' "$report" | grep '^restored ')" 'removing nomination restores normal triage'
 assert_contains "$report" 'pilot routine validator[pilot] developer[pilot]' 'one validator handoff supplies the usable PM spec'
 assert_contains "$report" 'baseline routine-pr reason=no-docs-paths pending=qa,reviewer' 'the baseline retains QA and review'
@@ -100,6 +155,29 @@ group risk-pr reason=docs-paths pending=qa,docs,reviewer[pilot],security,adversa
 CELLS
 # The list itself: typed, refused whole, repo-only and pinned for a run.
 make_sandbox || exit 1
+# How the prior reports ask for a brief: a stand-in shows the options it was given.
+eval "$(sed -n "/^_TALOS_DATA_PY='/,/^'\$/p; /^_TALOS_PRIOR_PY=/,/^'\$/p" "$TALOS_ROOT/scripts/talos.sh")"
+mkdir "$SANDBOX/stand-in" || exit 1
+cat > "$SANDBOX/stand-in/talos_review.py" <<'PY'
+def brief(data, **options):
+    return data if 'plain' in data else 'options=%s\n%s' % (sorted(options.items()), data)
+PY
+prior() {  # <report> <role> [consolidate]
+  printf '%s\n' "$1" > "$SANDBOX/prior.in"; shift
+  python3 -I -B -c "$_TALOS_PRIOR_PY" "$SANDBOX/prior.in" "$SANDBOX/prior.out" "$SANDBOX/stand-in" "$@" && cat "$SANDBOX/prior.out"
+}
+text="$(prior 'original repro' developer true)"
+assert_contains "$text" "options=[('consolidate', True)]" 'an automatic developer asks for a consolidated brief'
+for duty in 'Inspect each shared site once' 'verify every independent requirement' 'identical cause only once' 'split distinct causes' 'original repro'; do
+  assert_contains "$text" "$duty" "the automatic brief says: $duty"
+done
+for off in '' false; do
+  text="$(prior 'original repro' developer "$off")"
+  assert_contains "$text" 'options=[]' "consolidate='$off' asks for the legacy brief"
+  assert_contains "$text" 'Work each Task once' "consolidate='$off' keeps the legacy instruction"
+done
+assert_not_contains "$(prior 'plain report' developer true)" 'Inspect each' 'reports with no index get no task instruction'
+assert_not_contains "$(prior 'original repro' qa true)" 'options=' 'only the developer gets a brief'
 CFG_SH="$TALOS_ROOT/scripts/pipeline-config.sh"
 export TALOS_HOME="$SANDBOX/user" PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
 mkdir -p "$TALOS_HOME" || exit 1

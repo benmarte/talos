@@ -147,7 +147,7 @@ assert_eq 1 "$?" 'AC33 one unreadable finding beside a readable one is refused t
 # The body names a finding as what blocks, never an evidence line that cites files.
 structured reviewer CHANGES "Coverage $TALOS_DISPATCH_SHA | behavior=src/main.py:10 saves" "$ONE"
 assert_eq "Blocked by: $ONE" "$(grep '^Blocked by:' "$SANDBOX/body")" 'AC35 Blocked by names a finding'
-reads_brief() { python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from talos_review import brief; sys.stdout.write(brief(open(sys.argv[2], encoding="utf-8").read()))' "$s" "$SANDBOX/reports" > "$SANDBOX/brief"; }
+reads_brief() { python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from talos_review import brief; sys.stdout.write(brief(open(sys.argv[2], encoding="utf-8").read(), *map(eval, sys.argv[3:])))' "$s" "$SANDBOX/reports" "$@" > "$SANDBOX/brief"; }
 printf '**Blocked** — 1 finding\n\n%s\n' "$ONE" > "$SANDBOX/good"
 printf '**Blocked** — 1 finding\n\n- [Important] app.py — the timer fires twice\n' > "$SANDBOX/bad"
 { frame reviewer "$SANDBOX/good"; frame security "$SANDBOX/bad"; } > "$SANDBOX/reports"
@@ -176,6 +176,82 @@ printf '%s\n' '- [Important] app.py:4 — the cache is stale [cause=stale-cache;
 frame security "$SANDBOX/open" >> "$SANDBOX/reports"
 reads_brief
 assert_eq '2 0' "$(grep -c '^Task ' "$SANDBOX/brief") $(grep -c '^Closed by review' "$SANDBOX/brief")" '#1714 a finding another role still reports is a task, not closed'
+printf '%s\n' '- [Important] app.py:4 — the cache is stale [cause=stale-cache; fix=unknown; test=unknown]' > "$SANDBOX/open"
+{ frame reviewer "$SANDBOX/closed"; frame security "$SANDBOX/open"; } > "$SANDBOX/reports"
+reads_brief
+assert_eq '2 0' "$(grep -c '^Task ' "$SANDBOX/brief") $(grep -c '^Closed by review' "$SANDBOX/brief")" 'a partly tagged finding keeps its cause open too'
+
+# Only one clear answer closes a cause, and never a fix at the head under review.
+closes() {  # <report line>...: what the brief of one finding plus these lines calls closed
+  { cat "$SANDBOX/good"; printf '%s\n' "$@"; } > "$SANDBOX/closed"
+  frame reviewer "$SANDBOX/closed" > "$SANDBOX/reports"
+  reads_brief
+  sed -n 's/^Closed by review.*: //p' "$SANDBOX/brief"
+}
+A="$TALOS_DISPATCH_SHA"
+AT_A="Coverage $A | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload"
+FIXED_A="Resolved stale-cache fixed $A app.py:4 cleared"
+FIXED_B="Resolved stale-cache fixed $B app.py:4 cleared"
+assert_eq 'stale-cache fixed' "$(closes "$AT_A" "$FIXED_B")" 'a fix of an earlier head is closed'
+assert_eq 'stale-cache rejected' "$(closes "$AT_A" "Resolved stale-cache rejected $A app.py:4 no defect")" 'a rejection needs no new head'
+assert_eq '' "$(closes "$AT_A" "$FIXED_A")" 'a fix citing the covered head is not closed'
+assert_eq '' "$(closes "$FIXED_A" "<!-- talos:reviewed sha=$A -->")" 'a fix citing the reviewed head is not closed'
+assert_eq '' "$(closes "$FIXED_A" "$FIXED_B")" 'two fixes with different sources are not one answer'
+assert_eq '' "$(closes "$FIXED_B" "$FIXED_B")" 'a cause answered twice in one report is not closed'
+closes "$FIXED_B" > /dev/null; cp "$SANDBOX/reports" "$SANDBOX/first"
+closes "$AT_A" "$FIXED_A" > /dev/null; sed 's/^reviewer findings/security findings/' "$SANDBOX/reports" >> "$SANDBOX/first"
+cp "$SANDBOX/first" "$SANDBOX/reports"; reads_brief
+assert_eq '1 0' "$(grep -c '^Task ' "$SANDBOX/brief") $(grep -c '^Closed by review' "$SANDBOX/brief")" 'one report'\''s unclear answer leaves the cause unclosed'
+
+# The index never leaves out a line that may be a finding: the batch goes on whole.
+for line in '### [Important] b.py:2 — lost' '> - [Important] b.py:2 — lost' '1) [Important] b.py:2 — lost' \
+            '- [IMPORTANT] b.py:2 — lost' 'Blocked by: - [Important] b.py:2 — lost'; do
+  closes "$line" > /dev/null
+  assert_eq "$(cat "$SANDBOX/reports")" "$(cat "$SANDBOX/brief")" "passed on whole: $line"
+done
+closes "Blocked by: $ONE" "Policy cites [Important] lines" > /dev/null
+assert_eq 1 "$(grep -c '^Task ' "$SANDBOX/brief")" 'a repeated finding and an evidence line keep the index'
+
+# Consolidation: one inspection per exact site, with every role's own obligation.
+batch() {  # <role|site|cause fix test>...: one frame each; no slugs, no suffix
+  local r role site c f t
+  : > "$SANDBOX/reports"
+  for r in "$@"; do
+    IFS='|' read -r role site t <<< "$r"
+    read -r c f t <<< "$t"
+    printf '%s\n' "- [Important] $site — repro by $role${c:+ [cause=$c; fix=$f; test=$t]}" > "$SANDBOX/one"
+    frame "$role" "$SANDBOX/one" >> "$SANDBOX/reports"
+  done
+}
+R='reviewer|app.py:10-20|timer-expiry cancel reload-once'
+S='security|app.py:10-20|lock-leak release lock-freed'
+batch "$R" "$S" 'adversarial|app.py:10-20|late-timer clear reload-twice' 'security|b.py:3|open-path deny path-denied'
+for off in False '"true"' 1; do
+  reads_brief "$off"
+  assert_eq 4 "$(grep -c '^Task ' "$SANDBOX/brief")" "consolidate=$off keeps a task per tag"
+done
+reads_brief True
+assert_eq 'Task 1 same-site app.py:10-20: reviewer timer-expiry/cancel/reload-once, security lock-leak/release/lock-freed, adversarial late-timer/clear/reload-twice|Task 2 open-path/deny/path-denied: security b.py:3|' \
+  "$(grep '^Task ' "$SANDBOX/brief" | tr '\n' '|')" 'one site is one packet with every role and tag; another site is its own task'
+assert_contains "$(cat "$SANDBOX/brief")" 'one inspection, not one cause: verify every listed obligation' 'a packet claims no common cause'
+assert_eq "$(cat "$SANDBOX/reports")" "$(sed '1,/^Original reports/d' "$SANDBOX/brief")" 'a packet keeps the reports verbatim'
+
+unchanged() {  # <label>: consolidation leaves the brief of $SANDBOX/reports as it was
+  reads_brief; cp "$SANDBOX/brief" "$SANDBOX/default"
+  reads_brief True
+  assert_eq "$(cat "$SANDBOX/default")" "$(cat "$SANDBOX/brief")" "not consolidated: $1"
+}
+batch "$R" 'security|app.py:10|lock-leak release lock-freed'; unchanged 'an overlapping range'
+batch "$R" "$S" 'security|app.py:10-20|open-path deny path-denied'; unchanged 'two findings of one role'
+batch "$R" "$S" 'adversarial|app.py:10-20|'; unchanged 'an untagged finding at the site'
+batch "$R" "$S" 'adversarial|app.py:10-20|unknown clear reload-twice'; unchanged 'an unsure cause at the site'
+batch "$R" 'security|app.py:10-20|timer-expiry restart reload-once'; unchanged 'one cause with two fixes'
+batch "$R" "$S" 'adversarial|b.py:3|timer-expiry cancel reload-once'; unchanged 'a cause at two sites'
+assert_contains "$(cat "$SANDBOX/brief")" 'Task 1 timer-expiry/cancel/reload-once: reviewer app.py:10-20, adversarial b.py:3' 'exact tags still group across sites'
+batch "$R" "$S" 'adversarial|b.py:3|timer-expiry unknown unknown'; unchanged 'a cause partly tagged at another site'
+batch "$R" "$S"; frame adversarial "$SANDBOX/bad" >> "$SANDBOX/reports"; unchanged 'an unreadable report'
+batch "$R" "$S"; printf 'adversarial findings:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\ncut off\n' >> "$SANDBOX/reports"; unchanged 'a frame with no end'
+batch "$R" "$S"; { printf 'The owner answered:\nUse one lock.\n\n'; frame adversarial "$SANDBOX/good"; } >> "$SANDBOX/reports"; unchanged 'a report after an owner reply'
 
 # A disabled role adds no requirement: only the enabled review is asked for.
 use_stubs

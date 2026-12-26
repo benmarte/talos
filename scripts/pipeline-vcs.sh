@@ -452,7 +452,8 @@
 #                                             head=<sha> roles=<csv> skipped=<csv|->
 #                                             reason=<config-absent|no-match|matched|
 #                                             partial|unclassified|unsupported-provider|
-#                                             config-invalid|files-unreadable>
+#                                             config-invalid|files-unreadable|
+#                                             repeat-findings|history-unreadable>
 #                                             matched=<up to 20 paths|-> matched_count=<n>`.
 #                                             roles= is every enabled review role
 #                                             unless the key is set and no changed
@@ -465,6 +466,24 @@
 #                                             the reviewer is never skipped, and a head
 #                                             that moved or a file count that differs
 #                                             from the PR's requires every role.
+#                                             In automatic mode
+#                                             (pipeline.consolidate_roles true, or not
+#                                             set with independent_risk true) no
+#                                             role is skipped unless independent_risk is
+#                                             true, the reviewer is enabled with no
+#                                             pipeline.stage_when condition,
+#                                             pipeline.risk_areas is a valid non-empty
+#                                             list, and no path, previous path, title or
+#                                             label names an area (nor a path a
+#                                             migration). Talos's own stage and approval
+#                                             labels, by exact name, are not judged.
+#                                             A key that is not set also needs QA
+#                                             enabled and a valid required_when. From
+#                                             the third round on nothing is skipped:
+#                                             trusted findings on two earlier heads
+#                                             (`repeat-findings`), or a review history
+#                                             that cannot be read
+#                                             (`history-unreadable`, head=-).
 #                                             Fails closed: an unreadable or
 #                                             empty file list, a path that is absolute
 #                                             or has `..`, a backslash or a control
@@ -16292,7 +16311,13 @@ fi
 # RR_HEAD, RR_CONFIG (roles.required_when as JSON, empty when unset), RR_PROVIDER_OK
 # and RR_FILES_OK (1 when the provider is github / the files were read),
 # RR_INDEPENDENT (roles.independent_risk as JSON) and, for that mode, RR_CHANGED (the
-# PR's own changed_files, read after the list).
+# PR's own changed_files, read after the list). In automatic mode (see the usage header)
+# a waiver also needs RR_POLICY (pipeline-config.sh --stage-policy: its auto_areas is
+# the one verdict on the key and the risk policy, null when off) and RR_META ([title,
+# label names] as JSON, from that same later read) to show no risk. RR_OWN_LABELS
+# holds the exact names of the labels Talos itself sets, one per line. RR_HISTORY is
+# `ask` first: the answer is then the one word `history` when only the PR's review
+# history can still forbid the skip; the second call passes what that history says.
 _VCS_REQUIRED_ROLES_PY='
 import fnmatch, itertools, json, os, re, sys, unicodedata
 
@@ -16352,6 +16377,22 @@ if entries is None or independent not in ("true", "false"):
     every("config-invalid")
 independent = independent == "true"
 
+try:
+    policy = json.loads(os.environ.get("RR_POLICY", ""))
+    areas, conditional = policy["auto_areas"], "reviewer" in policy["when"]
+except (ValueError, KeyError, TypeError):
+    every("config-invalid")
+auto = areas is not None
+# A caller judges a conditional reviewer on its own later read, and could drop
+# it after the specialists were skipped here: then nobody would review.
+if auto and (not areas or not independent or "reviewer" not in enabled or conditional):
+    every("config-invalid")
+
+def risky(text, path=True):
+    # Only automatic mode judges risk here: literal areas, and any migration path.
+    low = text.casefold()
+    return auto and (path and "migrat" in low or any(a in low for a in areas))
+
 def segments_ok(p):
     # Git has no empty or `.` segment: such a path is malformed, such a glob never matches.
     return not independent or {"", "."}.isdisjoint(p.split("/"))
@@ -16375,14 +16416,25 @@ if not isinstance(files, list) or not files or len(files) >= 3000:
     every("files-unreadable")
 if independent and (head == "-" or os.environ.get("RR_CHANGED") != str(len(files))):
     every("files-unreadable")
+if auto:
+    try:
+        title, labels = json.loads(os.environ.get("RR_META", ""))
+        texts = [title] + labels
+    except (ValueError, TypeError):
+        every("unclassified")
+    if not all(isinstance(t, str) and t.strip() for t in texts):
+        every("unclassified")
+    own = os.environ.get("RR_OWN_LABELS", "").split("\n")
+    if any(risky(t, False) for t in [title] + [l for l in labels if l not in own]):
+        every("unclassified")
 hit = {}
 for f in files:
     p = f.get("filename") if isinstance(f, dict) else None
-    if not clean(p) or not segments_ok(p):
+    if not clean(p) or not segments_ok(p) or risky(p):
         every("unclassified")
     prev = f.get("previous_filename")
     if f.get("status") in ("renamed", "copied") or prev is not None:
-        if not clean(prev) or not segments_ok(prev) or hits(prev):
+        if not clean(prev) or not segments_ok(prev) or risky(prev) or hits(prev):
             every("unclassified")
     if independent and f.get("status") not in (
             "added", "removed", "modified", "renamed", "copied", "changed", "unchanged"):
@@ -16396,6 +16448,15 @@ if independent:
 else:
     keep = set(REVIEW if matched else ())
 skipped = [r for r in enabled if r in entries and r not in keep]
+history = os.environ.get("RR_HISTORY", "")
+if auto and skipped and history != "clear":
+    if history == "ask":
+        print("history")
+        sys.exit(0)
+    if history != "repeat-findings":
+        # No decision about this head: like a failed read, it replaces no record.
+        head, history = "-", "history-unreadable"
+    every(history, matched)
 if matched and not skipped:
     every("matched", matched)
 say([r for r in enabled if r not in skipped], skipped, "partial" if matched else "no-match", matched)
@@ -16465,7 +16526,7 @@ _vcs_approval_roles() {
 # required-roles <n>: see the usage header. Handled before the provider dispatch,
 # so gitlab, azure and file answer too (every role, reason unsupported-provider).
 _vcs_required_roles() {
-  local _n="${ARGS[0]-}" _rt _en="" _head="" _files="[]" _pok=0 _fok=0 _role _ind="" _pull _changed=""
+  local _n="${ARGS[0]-}" _rt _en="" _head="" _files="[]" _pok=0 _fok=0 _role _ind="" _pull _changed="" _policy="" _meta="" _own="" _dec
   local _VCS_ACTIVE="${1:-}"
   case "$_n" in
     '' | *[!0-9]*) echo "pipeline-vcs: required-roles: PR number must be numeric (got '$_n')" >&2; exit 1 ;;
@@ -16486,26 +16547,97 @@ _vcs_required_roles() {
       github | github-api)
         _pok=1
         _ind="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.independent_risk 2>/dev/null)" || _ind=""
+        # A failed read leaves no JSON, so config-invalid.
+        _policy="$(bash "$SCRIPT_DIR/pipeline-config.sh" --stage-policy 2>/dev/null)" || _policy=""
+        _own="$(printf '%s\n' ${TALOS_STAGE_LABELS[@]+"${TALOS_STAGE_LABELS[@]%%|*}"} \
+          ${TALOS_APPROVAL_LABELS[@]+"${TALOS_APPROVAL_LABELS[@]%%|*}"})"
         _head="$(_gh_pull_cached "$_n" 2>/dev/null | _gh_field head.sha 2>/dev/null)" || _head=""
         if _files="$(_gh_pages "$_GH_API/pulls/$_n/files?per_page=100" 2>/dev/null)"; then _fok=1; else _files="[]"; fi
+        # A transport failure is not a new decision about this head. Keep all
+        # reviews required, but do not replace a recorded waiver or block on drift.
+        if [ "$_fok" != 1 ] || [ -z "$_policy" ] || [ -z "$_ind" ] || [ "$_rt" = '"unreadable"' ]; then _head=""; fi
         # Read the PR again, uncached: the list must be whole and of this head.
         # Any other answer leaves no head, so callers cannot use or record it.
         if [ "$_ind:$_fok" = true:1 ]; then
           _pull="$(_gh_try GET "$_GH_API/pulls/$_n" 2>/dev/null)" || _pull=""
           # `<count> <sha>`. Only a JSON integer is a count: not true, not "2".
+          # Then one line of JSON: [title, label names], null for what is malformed.
           _pull="$(python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 n = d.get("changed_files")
-print(n if type(n) is int else "", d["head"]["sha"])' <<< "$_pull" 2>/dev/null)" || _pull=""
+print(n if type(n) is int else "", d["head"]["sha"])
+labels = d.get("labels")
+if isinstance(labels, list):
+    labels = [l.get("name") if isinstance(l, dict) else None for l in labels]
+else:
+    labels = None
+print(json.dumps([d.get("title"), labels]))' <<< "$_pull" 2>/dev/null)" || _pull=""
+          _meta="${_pull#*$'\n'}"
+          _pull="${_pull%%$'\n'*}"
           [ "${_pull#* }" = "$_head" ] || _head=""
           _changed="${_pull%% *}"
         fi ;;
     esac ;;
   esac
+  _dec="$(_vcs_roles_judge ask)" || return 1
+  if [ "$_dec" = history ]; then
+    _dec="$(_vcs_review_history "$_n" "$_head")" || _dec=""
+    _dec="$(_vcs_roles_judge "$_dec")" || return 1
+  fi
+  printf '%s\n' "$_dec"
+}
+
+# _vcs_roles_judge <RR_HISTORY>: the resolver over _vcs_required_roles's locals.
+_vcs_roles_judge() {
   printf '%s' "$_files" | RR_ENABLED="$_en" RR_HEAD="$_head" RR_CONFIG="$_rt" RR_PROVIDER_OK="$_pok" RR_FILES_OK="$_fok" \
-    RR_INDEPENDENT="$_ind" RR_CHANGED="$_changed" \
-    python3 -I -c "$_VCS_REQUIRED_ROLES_PY"
+    RR_INDEPENDENT="$_ind" RR_CHANGED="$_changed" RR_POLICY="$_policy" RR_META="$_meta" RR_OWN_LABELS="$_own" \
+    RR_HISTORY="$1" python3 -I -c "$_VCS_REQUIRED_ROLES_PY"
+}
+
+# _vcs_review_history <pr> <head>: `repeat-findings` when trusted review comments
+# signed with a last-line talos:reviewed marker (a role's findings) name two or
+# more distinct heads other than <head>, else `clear`. The heads are counted from
+# the PR itself, so a resumed run sees the same. Non-zero, nothing printed, when
+# the comments or the trust set cannot be read, or a review comment holds findings
+# that no marker ties to one head. Read uncached: a finding may be seconds old.
+_vcs_review_history() {
+  local _raw
+  [ "$(cfg comments.enabled)" = true ] || return 1
+  _raw="$(_gh_comments "$1" 2>/dev/null)" && [ -n "$_raw" ] || return 1
+  _raw="$(printf '%s' "$_raw" | _vcs_shared_normalize_comments 2>/dev/null)" || return 1
+  (
+    _vi_trust_load _gh_user_login
+    printf '%s' "$_raw" | RH_HEAD="$2" RH_HEADER="$(cfg comments.header)" python3 -I -c "$(_vcs_shared_trust_py)"'
+import re
+header = os.environ["RH_HEADER"].strip()
+verify, trusted = load_trust()
+# An unresolved login could hide the findings it posted.
+if "{role}" not in header or verify and (not trusted or os.environ.get("CURRENT_USER_REFUSED") == "failed"
+                                         or not (os.environ.get("CURRENT_USER") or identity_refused())):
+    sys.exit(1)
+titles = {header.replace("{role}", r) + end for r in ("reviewer", "security", "adversarial")
+          for end in ("", " — re-stamp")}
+SIGNED = re.compile(r"<!--\s*talos:reviewed\s+sha=([0-9a-f]{40}|[0-9a-f]{64})\s*-->")
+FOUND = re.compile(r"talos:reviewed|\*\*Blocked\*\*|\b(?:CHANGES|FINDINGS)\b")
+heads = set()
+for c in json.load(sys.stdin)["comments"]:
+    if verify and c["author"]["login"] not in trusted:
+        continue
+    body = c.get("body")
+    if not isinstance(body, str):
+        sys.exit(1)
+    if body.lstrip().split("\n", 1)[0].strip() not in titles:
+        continue
+    last = body_last_line(body)
+    signed = SIGNED.fullmatch(last)
+    if signed and len(SIGNED.findall(body)) == 1:
+        heads.add(signed.group(1))
+    elif not last.startswith("<!-- talos:approval ") and FOUND.search(body):
+        sys.exit(1)
+heads.discard(os.environ["RH_HEAD"])
+print("repeat-findings" if len(heads) > 1 else "clear")' 2>/dev/null
+  )
 }
 
 # These APIs can condition a merge on the source commit, not on mutable labels

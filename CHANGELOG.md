@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(review): [combine routine work by default](docs/reference.md#automatic-selection-pipelineconsolidate_roles) in repositories with complete independent risk policies. Required reviews stay independent from round one. After two blocked revisions of a PR, all enabled specialists review subsequent revisions. Set `pipeline.consolidate_roles` to `false` to keep the previous routing.
 - fix(qa): a newer QA failure supersedes the earlier pass on the same commit, including after a spec correction. Retrying the failure no longer posts it twice.
 - fix(run): keep other lanes' live observers and registered checkouts intact. An untargeted run that encounters a live merge in progress can wait and recheck before merging.
 - fix(run): identify Linux lane owners by boot and process start ticks so a clock change cannot strand a new claim or make it look abandoned. A failed release now names the claim it kept.

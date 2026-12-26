@@ -414,6 +414,31 @@ def _vcs_policy(cfg, runners=None):
              "inherited" if agents.get("model_from") else "runner-default")
     return " ".join(safe + ["checks" if has_checks else "none", runner, model])
 
+def _risk_areas(pipeline):
+    # [] when risk_areas is missing or holds an entry that no text could match.
+    areas = pipeline.get("risk_areas")
+    ok = isinstance(areas, list) and all(
+        isinstance(a, str) and re.fullmatch(r"[\w ./:@+-]+", a) and re.search(r"[^\W\d_]", a)
+        and a.strip().lower() not in ("none", "null", "true", "false") for a in areas)
+    return [a.strip().casefold() for a in areas] if ok else []
+
+def _risk_policy(cfg):
+    # The complete risk policy that turns an unset pipeline.consolidate_roles on.
+    pipeline, roles = cfg.get("pipeline"), cfg.get("roles")
+    if _LOAD_ERRORS or not isinstance(pipeline, dict) or not isinstance(roles, dict) or roles.get("independent_risk") is not True:
+        return False
+    stages, when, globs = pipeline.get("stages", []), pipeline.get("stage_when", {}), roles.get("required_when")
+    vcs = _vcs_policy(cfg).split()
+    return (len(vcs) > 4 and all(vcs[i] in ("github", "github-api") for i in (0, 2, 3))
+            and all(roles.get(r) is None or roles[r] is True for r in ("reviewer", "qa"))
+            and isinstance(stages, list) and (not stages or "reviewer" in stages and "qa" in stages)
+            and isinstance(when, dict) and "reviewer" not in when and "qa" not in when and _risk_areas(pipeline)
+            and isinstance(globs, dict) and globs != {} and all(
+                r in ("reviewer", "security", "adversarial") and isinstance(gs, list) and gs != [] and all(
+                    isinstance(g, str) and g == g.strip() and g.isprintable() and "\\" not in g
+                    and g.count("**/") <= 6 and {"", ".", ".."}.isdisjoint(g.split("/")) for g in gs)
+                for r, gs in globs.items()))
+
 def _is_note(leaf):
     # Prose, never config: a leaf named _note or _note_<key> (#853), or exactly
     # $schema (the JSON Schema opt-in), is skipped by the unknown-key warning
@@ -1293,6 +1318,8 @@ def load_layers(project_path, user_path, env=True):
     merged = _apply_profile_max_parallel(merged)
     if _PROFILE.get("active"):
         merged["agents"]["profile"] = _PROFILE["active"]
+    if _risk_policy(merged) and merged["pipeline"].get("consolidate_roles") is None:
+        merged["pipeline"] = dict(merged["pipeline"], consolidate_roles=True)
     return project, user, merged
 PYLOADER
 
@@ -1708,7 +1735,8 @@ def _qa_mode(value):
 # per-issue spend guard. Same fail-closed-to-absent shape as _validate_int_key
 # (an invalid value warns once and returns None, so the caller's default
 # applies), but none fits it: 0 is the silent "guard off" value for
-# tokens_per_issue, warn_at is a decimal in (0, 1], spend.comment a strict bool.
+# tokens_per_issue, warn_at is a decimal in (0, 1], spend.comment a strict bool,
+# as is pipeline.consolidate_roles: the string "true" or [true] never turns it on.
 def _validate_spend_key(key, value):
     if value is None:
         return value
@@ -1746,7 +1774,7 @@ def _validate_spend_key(key, value):
                 "most 1 -- got: %r -- using default\n" % (key, value)
             )
             return None
-    if key == "spend.comment":
+    if key in ("spend.comment", "pipeline.consolidate_roles"):
         if not isinstance(value, bool):
             if _running:
                 _reject()
@@ -1858,14 +1886,11 @@ def _validate_budget(key, value):
     if not key.startswith("tests.budget.") or value is None:
         return value
     name = key.rsplit(".", 1)[-1]
-    if name == "max_test_to_prod_ratio":
+    if name in ("max_test_to_prod_ratio", "free_test_lines"):
         ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
               and 0 <= value < float("inf"))
-        want = "a number (0 turns the ratio rule off)"
-    elif name == "free_test_lines":
-        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
-              and 0 <= value < float("inf"))
-        want = "a number of lines (0 judges from the first test line)"
+        want = ("a number (0 turns the ratio rule off)" if name == "max_test_to_prod_ratio"
+                else "a number of lines (0 judges from the first test line)")
     elif name == "override_label":
         ok = (isinstance(value, str) and value != "" and value.strip() == value
               and "," not in value and "\n" not in value)
@@ -1976,26 +2001,15 @@ def _lookup(key, default, no_default):
                 "security-relevant key\n" % key)
             sys.exit(3)
         print(default, end="")
-    elif key in ("roles.required_when", "roles.independent_risk"):
-        # As JSON (#835): `required-roles` judges the shape itself, and can tell
-        # the boolean true from the string "true".
-        import json
-        print(json.dumps(value, separators=(",", ":")), end="")
-    elif key == "pipeline.stage_when":
-        # The whole map as JSON (#1354): the flow resolver judges its shape itself.
-        import json
+    elif key in ("roles.required_when", "roles.independent_risk", "pipeline.stage_when"):
+        # As JSON (#835, #1354): the resolvers judge the shape, and can tell true from "true".
         print(json.dumps(value, separators=(",", ":")), end="")
     elif isinstance(value, bool):
         # Python True/False to "true"/"false", so callers can do
         # [ "$(pipeline-config.sh board.enabled true)" = "true" ]
         print(str(value).lower(), end="")
-    elif key == "verify.targeted_commands" and isinstance(value, list):
-        # A list of objects (#716): JSON, never a Python repr, for the shell to parse.
-        import json
-        print(json.dumps(value), end="")
-    elif key == "observers" and isinstance(value, list):
-        # A list of objects (#1341): JSON, for pipeline-observers.sh to parse.
-        import json
+    elif key in ("verify.targeted_commands", "observers") and isinstance(value, list):
+        # Lists of objects (#716, #1341): JSON, never a Python repr, for the shell to parse.
         print(json.dumps(value), end="")
     elif isinstance(value, list):
         # Lists come back newline-separated for easy shell iteration.
@@ -2020,10 +2034,8 @@ def _dump(env_keys, secrets_path):
         flat["verify"] = _raw_verify.get("commands", [])
     flat["verify.qa_mode"] = _qa_mode(walk(cfg, ["verify", "qa_mode"]))
     if isinstance(flat.get("verify.targeted_commands"), list):
-        import json
         flat["verify.targeted_commands"] = json.dumps(flat["verify.targeted_commands"])
     if "observers" in flat:
-        import json
         validated = _validate_observers("observers", flat["observers"]) or []
         if _running and validated != flat["observers"]:
             _reject()
@@ -2033,13 +2045,16 @@ def _dump(env_keys, secrets_path):
         del flat["verify.dev_tests"]
 
     # Judged on the unflattened value: a refused mapping was flattened into
-    # <key>.<k> pairs, and those go too.
+    # <key>.<k> pairs, and those go too. So does a literal "a.b" top-level key,
+    # which neither the scope check nor a single-key read sees as this key.
     for _lkey, _lcheck in (("tests.e2e_journeys", _validate_journeys),
+                           ("pipeline.consolidate_roles", _validate_spend_key),
                            ("pipeline.role_pilot_issues", _validate_pilot_issues)):
-        _listed = walk(cfg, _lkey.split("."))
-        if _listed is not None and _lcheck(_lkey, _listed) is None:
-            for _gone in [k for k in flat if (k + ".").startswith(_lkey + ".")]:
-                del flat[_gone]
+        _listed = _lcheck(_lkey, walk(cfg, _lkey.split(".")))
+        for _gone in [k for k in flat if (k + ".").startswith(_lkey + ".")]:
+            del flat[_gone]
+        if _listed is not None:
+            flat[_lkey] = _listed
 
     for _bname in ("max_test_to_prod_ratio", "free_test_lines", "forbid_ticket_named_files",
                    "forbid_ticket_named_funcs", "browser_specs_only_for_journeys",
@@ -2309,7 +2324,7 @@ fi
 # must see the role defaults from the same table as cfg().
 if [ "${1:-}" = "--stage-policy" ]; then
   python3 -I -c '
-import json, sys
+import json, re, sys
 exec(sys.argv[4])
 _, _, cfg = load_layers(sys.argv[1], sys.argv[2])
 if _LOAD_ERRORS or not sys.argv[3]:
@@ -2325,8 +2340,12 @@ for row in sys.argv[3].splitlines():
         role = cols[0][6:]
         value = roles.get(role)
         switches[role] = cols[2] == "true" if value is None else value
-print(json.dumps({"stages": pipeline.get("stages", []),
-                  "when": pipeline.get("stage_when", {}),
+# Automatic selection, judged once for issues and PRs (load_layers set an unset key):
+# null is off, [] is on with no usable policy. Under independent_risk only false is off.
+auto = pipeline.get("consolidate_roles")
+off = auto is not True and (auto is False or roles.get("independent_risk") is not True)
+print(json.dumps({"stages": pipeline.get("stages", []), "when": pipeline.get("stage_when", {}),
+                  "auto_areas": None if off else _risk_areas(pipeline) if auto is True and _risk_policy(cfg) else [],
                   "roles": switches,
                   "required_when": roles.get("required_when") not in (None, {})}))
 ' "$(_locate_project_cfg)" "$(_locate_user_cfg)" "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)"
@@ -2381,12 +2400,8 @@ if [ "${1:-}" = "--dump" ]; then
   _DUSER="$(_locate_user_cfg)"
   _DENV_KEYS="$(_cfg_env_keys_set)"
   _DSECRETS="$(_cfg_secrets_path)"
-  # No config present (or unreadable) — nothing to dump; every lookup falls
-  # back to its caller's default, same as "no config found" below.
-  # Env overrides still apply (pure shell, no python3 spawn). The SOURCES
-  # header still answers "where is talos configured": both file paths empty,
-  # the set env-override variables named, the secrets store named even when
-  # absent.
+  # No config present: every lookup falls back to its caller's default. Env
+  # overrides and the SOURCES header still apply (pure shell, no python3 spawn).
   if [ "$_CFG_RUNNING" = False ] && [ -z "$_DCFG" ] && [ -z "$_DUSER" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
     printf 'sources.project\0%s\0' ""
     printf 'sources.global\0%s\0' ""
@@ -2413,13 +2428,9 @@ fi
 
 # ── --has KEY (#439, #440) ────────────────────────────────────────────────────
 # Exit 0 when KEY is set (a non-null value, a subtree counts) in any file layer,
-# exit 1 when it is absent -- for the "is it configured at all" probes that used
-# to pass a sentinel default (`unset` as the default argument). Never
-# consults the table: a key that only has a table default is NOT set. No config
-# file means exit 1 with no python3 spawn. Exit 3 when KEY was not found AND a
-# config file could not be parsed (malformed), or when the config set is dirty
-# (the #526 gate: reason=config-shadowed / config-legacy-file prints the
-# specific line and every read verb exits 3 before python3 runs):
+# exit 1 when it is absent. A table default or an inferred value is NOT set. No
+# config file means exit 1 with no python3 spawn. Exit 3 when KEY was not found AND
+# a config file could not be parsed, or when the config set is dirty (#526 gate):
 # the answer is unknown, and "absent" would send a caller to write a block over
 # a config it could not read. A key found in the layer that did parse is still 0.
 if [ "${1:-}" = "--has" ]; then

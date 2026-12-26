@@ -253,16 +253,17 @@ Exit 1 means a gap, failed run or missing/uncommitted test file; 3 means no
 runner, 4 a spec problem, 5 an environment failure and 76 a slot wait.
 This check does not replace other required verification or independent QA.
 
-### Consolidated-role trial (off by default)
+### Consolidated roles
 
-In the trial repository's base configuration, set
+For a trial limited to nominated issues, disable [automatic selection](#automatic-selection-pipelineconsolidate_roles) with `pipeline.consolidate_roles: false`. In the trial repository's base configuration, set
 `{"pipeline":{"role_pilot_issues":[42,57,61]}}` for a fixed group of routine
 issues, or `{"pipeline":{"role_pilot_issue":42}}` for one. The two selections
 combine. Use distinct positive integers, not ranges, strings or wildcards.
 An invalid list is ignored by standalone reads and refused at run startup.
 Record the selected issue numbers with the trial results. Nomination is not
 proof that the validator wrote a spec: check the actual dispatches and posts.
-Start fresh for each arm; remove both keys for the baseline. Keep independent QA,
+Start fresh for each arm; remove both nominations and set `pipeline.consolidate_roles`
+to `false` for the baseline. Keep independent QA,
 review, PM and validator enabled. The validator can post a separate checked
 spec after confirmation if PM skipping is enabled and the issue already passes
 `has-spec` but the test mapping is missing, refused, open-ended or assigns
@@ -287,6 +288,34 @@ failures, cache usage, spend, elapsed time, provider calls, corrections,
 duplicate findings, unique confirmed defects by role and escapes. Reject a
 trial that misses a critical seed or weakens verification. Keep the original
 route pending live qualification, conclusive results and owner approval.
+
+#### Automatic selection (`pipeline.consolidate_roles`)
+
+With a complete independent risk policy, Talos combines routine work by default. No issue numbers or extra switch are needed. The fallback in the defaults table is `false` for repositories without that policy.
+
+```json
+{"pipeline": {"risk_areas": ["auth", "billing", "tenant data"]},
+ "roles": {"adversarial": true, "independent_risk": true, "required_when": {
+   "security": ["internal/auth/**", "**/*secret*"],
+   "adversarial": ["internal/auth/**", "**/migrations/**"]}}}
+```
+
+Replace the areas and globs with your own. `risk_areas` also turns on the [threat stage](#threat-model-before-the-build) for issues that name an area.
+
+- **Eligibility.** Use GitHub or GitHub API, unconditional QA and reviewer stages, [`roles.independent_risk`](#independent-risk-roles-rolesindependent_risk), a nonempty `roles.required_when` map and nonempty, literal `pipeline.risk_areas`. Talos does not infer what is sensitive in your project. An enabled specialist without a path rule is always required.
+- **Ordinary issues.** The validator may also write the spec when the issue has acceptance criteria but its `Tests:` mapping is missing or refused. This needs `roles.pm_skip_when_spec_present` and the validator, PM, developer, QA and reviewer enabled in their usual order. PM is skipped only if the posted spec passes the normal checks.
+- **Risky or unclear issues.** The PM writes the spec when the issue names a risk area or a migration path, is an epic, design or batch issue, or cannot be read. The same applies when `risk_areas` is empty or has an entry that is not plain text, such as a glob.
+- **Developer and reviewer.** On every issue, the developer also covers affected docs and boundary cases, and the first full review adds security analysis and attempts to break the change. Re-stamps are unchanged.
+- **PR routing.** A specialist can be skipped only when `independent_risk` is `true`, the reviewer is enabled and unconditional, `risk_areas` is a valid non-empty list, the specialist has a `required_when` entry and no changed path matches it. A risk area in the PR title, a project label or a current or previous path, or `migrat` in a path, requires every enabled review role. Areas are literal, case-insensitive text, not globs. If a title or label change makes a previously skipped role mandatory on the same head, the merge gate can block with `roles-decision-mismatch`.
+- **Round three.** After blocking reviews on two distinct previous commits of the same PR, all enabled specialists are required on the next revision and later revisions. Two reviewers on one commit count once. Retries, approvals and re-stamps are not new failed rounds. Existing retry limits and owner stops still apply. Required reviews never wait until round three.
+- **Review history.** Before skipping a specialist, Talos reads PR comments to check for blocking reviewer, security or adversarial findings tied to earlier commits (`repeat-findings`). Keep comments enabled and `{role}` in `comments.header`. If Talos cannot establish that history, it keeps all reviews (`history-unreadable`).
+- **Fallback.** Unreadable PR history or metadata, invalid risk settings, an unsupported provider and every other [fail-closed case](#risk-based-review-rolesrequired_when) require every enabled review role. `pipeline.consolidate_roles` is a repository-only boolean, not an issue selector.
+- **No cross approvals.** The reviewer's extra analysis is not a security or adversarial approval. Each required role, QA and docs still needs its own result for the current head.
+- **Shared inspections.** In `talos.sh run`, when different roles report differently tagged findings at exactly the same `path:line`, the developer's fix brief can list them as one inspection task. Each finding stays a separate obligation with its own expected result and answer. Only causes confirmed identical share a fix. Ambiguous findings stay separate. The brief includes the original reports.
+
+**Upgrading.** Repositories already using independent risk rules can change behavior on upgrade. Review the areas and globs first. Finish PRs between review and merge before changing policy, update every install and start a fresh run. A newly mandatory role can block an open PR (`roles-decision-mismatch`).
+
+**Opting out.** Set `pipeline.consolidate_roles` to `false` on the base branch and restart. This restores the previous routing for your `independent_risk`, `required_when` and explicit issue nominations. It does not undo posts or merges. Remove the override to resume automatic selection.
 
 ### What a run costs
 
@@ -1314,6 +1343,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
+| `pipeline.consolidate_roles` | bool | `false` | - | repo |
 | `pipeline.role_pilot_issue` | int | - | - | repo |
 | `pipeline.role_pilot_issues` | list | - | - | repo |
 | `pipeline.risk_areas` | list | - | - | repo |
@@ -2603,10 +2633,11 @@ By default every PR gets every enabled review role. `roles.required_when.<role>`
 
 #### Independent risk roles (`roles.independent_risk`)
 
-Opt-in, repo-only, default `false`. With `true`, `security` and `adversarial` are each required only when a changed path matches that role's own `required_when` globs:
+Opt-in, repo-only, default `false`. With `true`, `security` and `adversarial` each follow their own `required_when` globs. [Automatic selection](#automatic-selection-pipelineconsolidate_roles) adds risk and review-history checks by default. To use only the earlier path-based rule:
 
 ```json
-{"roles": {"adversarial": true, "independent_risk": true, "required_when": {
+{"pipeline": {"consolidate_roles": false},
+ "roles": {"adversarial": true, "independent_risk": true, "required_when": {
   "security": ["internal/auth/**", "**/*secret*", "docker/**"],
   "adversarial": ["internal/auth/**", "**/migrations/**"]}}}
 ```

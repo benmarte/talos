@@ -88,6 +88,7 @@ merge.queue_precheck
 merge.required_checks
 merge.union_paths
 observers
+pipeline.consolidate_roles
 pipeline.risk_areas
 pipeline.role_pilot_issue
 pipeline.role_pilot_issues
@@ -194,7 +195,7 @@ assert_not_contains "$(bash "$CFG_SH" --has board.owner 2>/dev/null && echo yes)
 
 # Every repo-only group, one key each, one note each
 reset_cfg
-glob_json '{"base_branch":"b1","repo":"o/r","vcs":{"provider":"azure","repo":"o/r2","azure":{"org_url":"u","project":"p"},"file":{"source":{"path":"x.md"}}},"board":{"enabled":false,"project_number":4,"statuses":{"ready":"R"},"status_map":{"a":"b"}},"verify":{"commands":["make"],"qa_mode":"ci"},"merge":{"required_checks":["ci"],"forbidden_files":["f"],"forbidden_files_allow":["g"],"approval_waiver_paths":["w"],"union_paths":["u"],"generated_paths":["g"],"generate_command":"c"},"markers":{"trusted_authors":["t"],"verify_authors":false},"issues":{"label_filter":"l","skip_labels":["s"]},"roles":{"independent_risk":true}}'
+glob_json '{"base_branch":"b1","repo":"o/r","vcs":{"provider":"azure","repo":"o/r2","azure":{"org_url":"u","project":"p"},"file":{"source":{"path":"x.md"}}},"board":{"enabled":false,"project_number":4,"statuses":{"ready":"R"},"status_map":{"a":"b"}},"verify":{"commands":["make"],"qa_mode":"ci"},"merge":{"required_checks":["ci"],"forbidden_files":["f"],"forbidden_files_allow":["g"],"approval_waiver_paths":["w"],"union_paths":["u"],"generated_paths":["g"],"generate_command":"c"},"markers":{"trusted_authors":["t"],"verify_authors":false},"issues":{"label_filter":"l","skip_labels":["s"]},"pipeline":{"consolidate_roles":true},"roles":{"independent_risk":true}}'
 get base_branch >/dev/null
 DROPPED_KEYS="base_branch
 repo
@@ -220,6 +221,7 @@ markers.trusted_authors
 markers.verify_authors
 issues.label_filter
 issues.skip_labels
+pipeline.consolidate_roles
 roles.independent_risk"
 _dropped_n="$(printf '%s\n' "$DROPPED_KEYS" | grep -c .)"
 assert_eq "$_dropped_n" "$(errlines)" "(b) one note per dropped repo-only key ($_dropped_n keys across every group)"
@@ -229,6 +231,7 @@ for _k in $DROPPED_KEYS; do
 done
 assert_eq "" "$(bash "$CFG_SH" repo 2>/dev/null)" "(b) a dropped repo-only key falls back to the table default"
 assert_eq "false" "$(bash "$CFG_SH" roles.independent_risk 2>/dev/null)" "(b) a user-level roles.independent_risk: true never turns the mode on"
+assert_eq "false" "$(bash "$CFG_SH" pipeline.consolidate_roles 2>/dev/null)" "(b) a user-level pipeline.consolidate_roles: true never turns selection on"
 _all_dropped="$(dump)"
 glob_json '{}'
 assert_eq "$(dump)" "$_all_dropped" "(b) --dump of a global file of only repo-only keys equals the dump of an empty global file"

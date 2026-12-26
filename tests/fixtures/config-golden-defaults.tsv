@@ -143,6 +143,7 @@ roles.designer	false	table	talos.sh
 roles.docs	true	table	pipeline-status-file.sh:_sf_role_on
 roles.docs_mode	auto	table	docs
 roles.fix_on_first_findings	false	table	pipeline-status-file.sh:_sf_role_on,talos.sh
+pipeline.consolidate_roles	false	table	pipeline-vcs.sh,talos.sh (new)
 roles.independent_risk	false	table	pipeline-vcs.sh,talos.sh (new)
 roles.planner	false	table	docs
 roles.pm	true	table	docs

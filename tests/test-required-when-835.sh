@@ -15,6 +15,11 @@
 #   AC10 the defaults row and docs/reference.md name the key
 #   AC11 roles.independent_risk: security and adversarial each follow their own
 #        paths (resolver, next, gate merge); anything unclear requires every role
+#   AC12 pipeline.consolidate_roles: a skip also needs a complete policy and no
+#        risk area in any path, title or label
+#   AC13 automatic mode is on by itself with a complete risk policy, the same for
+#        every reader; an incomplete one skips nothing; only false opts out
+#   AC14 automatic mode: findings on two earlier heads keep every review
 # Every test runs on stubs under make_sandbox: no GitHub write, no LLM call.
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -84,6 +89,7 @@ printf '%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"}}" "500" > "$CURL_QUEUE"
 OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
 assert_eq "$ALL3" "$(field roles)" "AC3 unreadable file list: every enabled review role"
 assert_eq "files-unreadable" "$(field reason)" "AC3 unreadable file list: reason=files-unreadable"
+assert_eq "-" "$(field head)" "AC3 a failed read cannot supersede a recorded decision for this commit"
 fail_case "absolute path" unclassified "$RT_BOTH" "$(fj docs/a.md /etc/passwd)"
 fail_case "dot-dot segment" unclassified "$RT_BOTH" "$(fj docs/../internal/x.go)"
 fail_case "backslash" unclassified "$RT_BOTH" '[{"filename":"docs\\a.md","status":"modified"}]'
@@ -107,13 +113,13 @@ assert_eq "no-match" "$(field reason)" "AC1 a rename between non-matching paths 
 
 # ── AC11: the verb with roles.independent_risk ──────────────────────────────
 # The PR read carries changed_files, and is queued again after the files for the
-# head re-read.
+# head re-read. consolidate_roles false: the routing without automatic mode.
 OWN='"required_when": {"security": ["internal/auth/**"], "adversarial": ["**/migrations/**"]}'
 IND="\"adversarial\": true, \"independent_risk\": true, $OWN"
 ri() {  # <label> <roles members> <files json> <roles> <skipped> [changed_files] [re-read head]
   local n
   n="$(printf '%s' "$3" | grep -o '"filename"' | wc -l | tr -d ' ')"; n="${6:-$n}"
-  github_leg gh ",\"roles\": {$2}"
+  github_leg gh ",\"roles\": {$2}, \"pipeline\": {\"consolidate_roles\": false}"
   printf '%s\n%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"},\"changed_files\":$n}" "$3" \
     "{\"head\":{\"sha\":\"${7:-$SHA}\"},\"changed_files\":$n}" > "$CURL_QUEUE"
   : > "$CURL_LINK_QUEUE"
@@ -157,6 +163,146 @@ ri "an unknown status" "$IND" '[{"filename":"internal/auth/x.go","status":"moved
 ri "a glob that can never match" "$ON: {\"security\": [\"internal/auth/**\"], \"adversarial\": [\"db//**\"]}" "$SEC_F" "$ALL3" -
 ri "the string true, no path hit" "\"adversarial\": true, \"independent_risk\": \"true\", $OWN" "$(fj docs/a.md)" "$ALL3" -
 ri "a disabled reviewer is not required" "\"reviewer\": false, $IND" "$SEC_F" security adversarial
+# ── AC12: the verb with pipeline.consolidate_roles ──────────────────────────
+# Only the re-read PR carries the title and labels: they must come from there.
+AUTO='"consolidate_roles": true, "risk_areas": ["Billing", "tenant data"]'
+META='"title": "Fix a typo", "labels": [{"name": "docs"}]'
+ra() {  # <label> <pipeline members> <re-read PR members> <files json> <roles> <skipped> <reason> [roles members]
+  local n
+  n="$(printf '%s' "$4" | grep -o '"filename"' | wc -l | tr -d ' ')"
+  github_leg "${LEG:-gh}" ",\"roles\": {${8:-$IND}}, \"pipeline\": {$2}"
+  # HIST: the PR's comments, read last and only when a skip is possible.
+  printf '%s\n%s\n%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"},\"changed_files\":$n}" "$4" \
+    "{\"head\":{\"sha\":\"$SHA\"},\"changed_files\":$n${3:+, $3}}" "${HIST:-[]}" > "$CURL_QUEUE"
+  printf '%s' "${LINKS:-}" > "$CURL_LINK_QUEUE"; : > "$CURL_LOG"
+  OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+  assert_eq "$5|$6|$7" "$(field roles)|$(field skipped)|$(field reason)" "${AC:-AC12} $1"
+}
+comment_reads() { grep -c '/issues/9/comments' "$CURL_LOG"; }
+DOC_F="$(fj docs/a.md)"
+ra "no risk anywhere: the conditional roles are skipped" "$AUTO" "$META" "$DOC_F" reviewer security,adversarial no-match
+assert_eq "4|1" "$(grep -vc '/user' "$CURL_LOG")|$(comment_reads)" "AC12 a possible skip reads the PR's comments once, and nothing else more"
+LEG=curl ra "github-api answers the same" "$AUTO" "$META" "$DOC_F" reviewer security,adversarial no-match
+ra "one role's paths hit: partial" "$AUTO" "$META" "$SEC_F" reviewer,security adversarial partial
+ra "an empty label list is valid" "$AUTO" '"title": "Fix a typo", "labels": []' "$DOC_F" reviewer security,adversarial no-match
+ra "a role with no entry is unconditional" "$AUTO" "$META" "$DOC_F" reviewer,adversarial security no-match \
+  "$ON: {\"security\": [\"internal/auth/**\"]}"
+# Risk in any one input keeps every role.
+ra "an area in a path" "$AUTO" "$META" "$(fj docs/a.md src/BILLING/x.ts)" "$ALL3" - unclassified
+ra "an area in a previous path" "$AUTO" "$META" \
+  '[{"filename":"web/new.ts","status":"renamed","previous_filename":"web/billing.ts"}]' "$ALL3" - unclassified
+ra "an area in the title" "$AUTO" '"title": "Move Tenant Data", "labels": []' "$DOC_F" "$ALL3" - unclassified
+ra "an area in a label" "$AUTO" '"title": "Fix", "labels": [{"name": "docs"}, {"name": "area:billing"}]' "$DOC_F" "$ALL3" - unclassified
+ra "a migration path" "$AUTO" "$META" "$(fj db/Migrate/1.rb)" "$ALL3" - unclassified
+ra "a migration previous path" "$AUTO" "$META" \
+  '[{"filename":"web/1.sql","status":"renamed","previous_filename":"db/migrate/1.sql"}]' "$ALL3" - unclassified
+ra "an area is literal, not a pattern" '"consolidate_roles": true, "risk_areas": ["d.cs"]' "$META" "$DOC_F" reviewer security,adversarial no-match
+# Talos's own labels are no risk, by exact name only: not a prefix, a user's
+# label or the same words in the title.
+OWN_AREAS='"consolidate_roles": true, "risk_areas": ["security", "pipeline"]'
+ra "Talos's own labels" "$OWN_AREAS" '"title": "Fix", "labels": [{"name": "security:approved"}, {"name": "pipeline:review"}]' \
+  "$DOC_F" reviewer security,adversarial no-match
+for _c in area:security security security:approved-later pipeline:custom; do
+  ra "the user label $_c" "$OWN_AREAS" "\"title\": \"Fix\", \"labels\": [{\"name\": \"$_c\"}]" "$DOC_F" "$ALL3" - unclassified
+done
+ra "a Talos label name as the title" "$OWN_AREAS" '"title": "security:approved", "labels": []' "$DOC_F" "$ALL3" - unclassified
+# A caller could still drop a conditional reviewer, so nothing is skipped for it.
+for _c in '|reviewer|security,adversarial|no-match' ", \"stage_when\": {\"reviewer\": [\"diff_touches:docs/*\"]}|$ALL3|-|config-invalid"; do
+  github_leg gh ",\"roles\": {$IND}, \"pipeline\": {$AUTO${_c%%|*}}"
+  : > "$CURL_QUEUE"; : > "$CURL_LINK_QUEUE"
+  OUT="$(STUB_GH_PR_RAW="{\"head\":{\"sha\":\"$SHA\"},\"changed_files\":1,$META}" STUB_GH_PR_FILES_RAW="$DOC_F" \
+    bash "$VCS" required-roles 9 2>/dev/null)"
+  assert_eq "${_c#*|}" "$(field roles)|$(field skipped)|$(field reason)" "AC12 reviewer condition {${_c%%|*}}"
+done
+# Missing or malformed metadata is not evidence of no risk.
+for _c in '' '"title": "Fix"' '"labels": []' '"title": " ", "labels": []' '"title": 7, "labels": []' '"title": "Fix", "labels": "docs"' \
+  '"title": "Fix", "labels": ["docs"]' '"title": "Fix", "labels": [{"name": null}]' '"title": "Fix", "labels": [{"name": ""}]'; do
+  ra "metadata {$_c}" "$AUTO" "$_c" "$DOC_F" "$ALL3" - unclassified
+done
+# Nor is a policy that is incomplete.
+for _c in '' ', "risk_areas": null' ', "risk_areas": []' ', "risk_areas": "billing"' ', "risk_areas": ["billing", " "]' ', "risk_areas": ["billing", 7]' \
+  ', "risk_areas": {"billing": true}' ', "risk_areas": ["billing", "*"]' ', "risk_areas": ["**/auth/**"]' \
+  ', "risk_areas": ["billing\nauth"]' ', "risk_areas": ["billing", "Null"]' ', "risk_areas": ["42"]'; do
+  ra "policy {$_c}" "\"consolidate_roles\": true$_c" "$META" "$DOC_F" "$ALL3" - config-invalid
+done
+ra "independent_risk false" "$AUTO" "$META" "$DOC_F" "$ALL3" - config-invalid "\"adversarial\": true, \"independent_risk\": false, $OWN"
+ra "independent_risk unset" "$AUTO" "$META" "$DOC_F" "$ALL3" - config-invalid "\"adversarial\": true, $OWN"
+ra "a disabled reviewer" "$AUTO" "$META" "$DOC_F" security,adversarial - config-invalid "\"reviewer\": false, $IND"
+# The boolean false leaves the policy as it was, risk or not; a value that is no
+# boolean is neither an opt-out nor a usable policy.
+ra "consolidate_roles false is off" '"consolidate_roles": false, "risk_areas": ["docs"]' "" "$DOC_F" reviewer security,adversarial no-match
+assert_eq "0" "$(comment_reads)" "AC12 an opted-out repo reads no comments"
+for _c in 1 '"true"' '"false"' '[true]'; do
+  ra "consolidate_roles $_c skips nothing" "\"consolidate_roles\": $_c, \"risk_areas\": [\"Billing\"]" "$META" "$DOC_F" "$ALL3" - config-invalid
+done
+
+# ── AC13: the default, with no consolidate_roles key ────────────────────────
+AC=AC13
+AREAS='"risk_areas": ["Billing"]'
+ra "a complete policy is automatic" "$AREAS" "$META" "$DOC_F" reviewer security,adversarial no-match
+ra "null is not set" "\"consolidate_roles\": null, $AREAS" "$META" "$DOC_F" reviewer security,adversarial no-match
+LEG=curl ra "github-api answers the same" "$AREAS" "$META" "$DOC_F" reviewer security,adversarial no-match
+ra "risk from round one keeps every role" "$AREAS" "$META" "$(fj src/billing/x.ts)" "$ALL3" - unclassified
+assert_eq "0" "$(comment_reads)" "AC13 no skip is possible: no comment read"
+ra "no independent_risk: the union rule, no risk judged" '"risk_areas": ["docs"]' "" "$DOC_F" reviewer security,adversarial no-match "\"adversarial\": true, $OWN"
+for _c in '' '"risk_areas": ["*"]' "$AREAS, \"stages\": [\"developer\", \"reviewer\", \"security\", \"adversarial\"]"; do
+  ra "incomplete policy {$_c}" "$_c" "$META" "$DOC_F" "$ALL3" - config-invalid
+done
+ra "QA disabled" "$AREAS" "$META" "$DOC_F" "$ALL3" - config-invalid "\"qa\": false, $IND"
+ra "explicit true cannot waive with QA disabled" "$AUTO" "$META" "$DOC_F" "$ALL3" - config-invalid "\"qa\": false, $IND"
+ra "conditional QA cannot imply independent QA" "$AUTO, \"stage_when\": {\"qa\": [\"labels:test\"]}" "$META" "$DOC_F" "$ALL3" - config-invalid
+ra "a disabled reviewer" "$AREAS" "$META" "$DOC_F" security,adversarial - config-invalid "\"reviewer\": false, $IND"
+# The direct read, the dump behind cfg() and the stage policy give one answer.
+surfaces() {  # <vcs provider> <roles members> <pipeline members>: direct|dump|auto_areas
+  local cfg="$TALOS_ROOT/scripts/pipeline-config.sh"
+  printf '{"vcs": {"provider": "%s", "repo": "acme/widget"}, "roles": {%s}, "pipeline": {%s}}\n' "$1" "$2" "$3" > talos.pipeline.json
+  printf '%s|%s|%s' "$(bash "$cfg" pipeline.consolidate_roles 2>/dev/null)" \
+    "$(bash "$cfg" --dump 2>/dev/null | tr '\0' '\n' | grep -A1 '^pipeline\.consolidate_roles$' | sed -n 2p)" \
+    "$(bash "$cfg" --stage-policy 2>/dev/null | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["auto_areas"]))')"
+}
+assert_eq 'true|true|["billing"]' "$(surfaces github "$IND" "$AREAS")" "AC13 complete: every reader says true"
+assert_eq 'false|false|null' "$(surfaces github "$IND" "\"consolidate_roles\": false, $AREAS")" "AC13 false: every reader says false"
+assert_eq 'false||null' "$(surfaces github "$OWN" "$AREAS")" "AC13 no independent_risk: off"
+assert_eq 'false||[]' "$(surfaces gitlab "$IND" "$AREAS")" "AC13 an unsupported provider is no complete policy"
+assert_eq 'false||[]' "$(surfaces github "$IND" "$AREAS, \"stage_when\": {\"reviewer\": [\"labels:x\"]}")" "AC13 nor is a conditional reviewer"
+for _c in '{}' '{"qa": ["a/**"]}' '{"security": []}' '{"security": ["a//b"]}' '{"security": ["../a"]}' '{"security": "a"}'; do
+  assert_eq 'false||[]' "$(surfaces github "\"independent_risk\": true, \"required_when\": $_c" "$AREAS")" "AC13 nor is required_when $_c"
+done
+
+# ── AC14: the PR's review history, in automatic mode ────────────────────────
+AC=AC14
+H1="${SHA//?/1}"; H2="${SHA//?/2}"
+fc() {  # <role> <sha> [login] [verdict] [marker]: one PR comment, findings by default
+  printf '{"user":{"login":"%s"},"body":"**Agent:** %s (talos)\\n\\n%s\\n\\n<!-- talos:%s -->"}' \
+    "${3:-talos-test-bot}" "$1" "${4:-**Blocked** — x}" "${5:-reviewed sha=$2}"
+}
+rh() {  # <label> <comments, comma-joined> <skip|repeat-findings|history-unreadable>
+  if [ "$3" = skip ]; then HIST="[$2]" ra "$1" "$AREAS" "$META" "$DOC_F" reviewer security,adversarial no-match
+  else HIST="[$2]" ra "$1" "$AREAS" "$META" "$DOC_F" "$ALL3" - "$3"; fi
+}
+F1="$(fc reviewer "$H1")"; F2="$(fc security "$H2")"
+rh "one earlier head, two roles" "$F1,$(fc security "$H1")" skip
+rh "the same head repeated" "$F1,$F1,$F1" skip
+rh "the current head does not count" "$F1,$(fc reviewer "$SHA")" skip
+rh "two earlier heads" "$F1,$F2" repeat-findings
+assert_eq "$SHA" "$(field head)" "AC14 the escalation is a decision about this head"
+OK1="$(fc reviewer "$H2" "" 'APPROVED: x' "approval sha=$H2 role=reviewer")"
+rh "later approvals do not undo it" "$F1,$F2,$OK1,$(fc security "$SHA" "" 'CLEAR: x' "approval sha=$SHA role=security")" repeat-findings
+rh "an approval is no finding" "$F1,$OK1" skip
+rh "a re-stamp is no finding" "$F1,${OK1/(talos)/(talos) — re-stamp}" skip
+rh "an untrusted author" "$F1,$(fc security "$H2" mallory)" skip
+rh "another stage, or a person quoting the marker" "$F1,$(fc qa "$H2"),${F2/\*\*Agent:\*\*/See}" skip
+rh "findings no marker ties to a head" "$F1,${F2/ -->/ --> more}" history-unreadable
+assert_eq "-" "$(field head)" "AC14 an unreadable history cannot supersede a recorded decision"
+rh "a comment with no body" '{"user":{"login":"talos-test-bot"},"body":null}' history-unreadable
+STUB_CURRENT_USER_STATUS=500 rh "an unresolved login" "$F1" history-unreadable
+HIST='{"message":"x"}' ra "unreadable comments" "$AREAS" "$META" "$DOC_F" "$ALL3" - history-unreadable
+LINKS=$'\n\n\nhttps://api.github.com/repos/acme/widget/issues/9/comments?per_page=100&page=2\n' HIST="[$F1]"$'\n'"[$F2]" \
+  ra "the second page counts" "$AREAS" "$META" "$DOC_F" "$ALL3" - repeat-findings
+HIST="[$F1,$F2]" ra "a disabled role stays off, its findings count" "$AREAS" "$META" "$DOC_F" reviewer,security - repeat-findings \
+  "\"adversarial\": false, \"independent_risk\": true, $OWN"
+HIST="[$F1,$F2]" ra "explicit true escalates too" "$AUTO" "$META" "$DOC_F" "$ALL3" - repeat-findings
+unset AC
 # Answers no consumer may take a skip from: another head, cut short, no matched
 # path, a zero, padded or too large count, a skipped reviewer, a role both
 # required and skipped, an enabled reviewer that is not named.

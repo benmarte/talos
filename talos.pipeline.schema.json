@@ -614,6 +614,11 @@
     "pipeline": {
       "type": "object",
       "properties": {
+        "consolidate_roles": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
         "role_pilot_issue": {
           "type": "integer",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."

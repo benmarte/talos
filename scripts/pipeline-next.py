@@ -240,6 +240,9 @@ class StagePolicy:
             self.stages, self.when = validate_flow(cfg['stages'], cfg['when'])
             roles = cfg['roles']
             self.required_when = cfg['required_when']
+            # Automatic mode (pipeline.consolidate_roles, set or inferred): None is off,
+            # [] is on with no usable risk policy, so nothing is combined or waived.
+            self.auto_areas = cfg.get('auto_areas')
             # Anything but a boolean is None: it never lets a review role be skipped.
             independent = roles.get('independent_risk')
             self.independent_risk = independent if isinstance(independent, bool) else None
@@ -2724,8 +2727,16 @@ def pilot_triage():
             or BATCHED_RE.search(doc['body']) or not all(policy.matches(s, labels) for s in required)
             or ('designer' in policy.enabled and policy.matches('designer', labels))):
         return False
-    text = '\n'.join([doc['title'], doc['body'], *labels]).lower()
+    raw_text = '\n'.join([doc['title'], doc['body'], *labels])
+    text = raw_text.lower()
     if any(a.strip().lower() in text for a in opts['risk-areas'].splitlines() if a.strip()):
+        return False
+    # Nobody vouched for an automatic issue. Risk areas that are missing, or that
+    # no text could match, prove nothing: --stage-policy judges the typed list,
+    # for required-roles too, since the printed --risk-areas has lost its types.
+    if 'auto' in opts and (
+            not policy.auto_areas or any(a in raw_text.casefold() for a in policy.auto_areas)
+            or any(_is_migration(path) for path in re.split(r'[\s`\'"(),]+', text))):
         return False
     if vcs('has-spec', n, optional=True)[0]:
         return False
