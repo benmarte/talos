@@ -17,7 +17,7 @@ func TestHookPolicy(t *testing.T) {
 		"GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=bad", "GIT_CONFIG_KEY_1=talos.test", "GIT_CONFIG_VALUE_1=kept"}
 	read := func(key string, env []string) (string, error) {
 		cmd := exec.Command("git", "config", "--get", key)
-		cmd.Dir, cmd.Env = dir, GitEnv(env)
+		cmd.Dir, cmd.Env = dir, lanes.GitEnv(env)
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err
 	}
@@ -83,7 +83,7 @@ func TestSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := lanes.Open(ctx, dir, lanes.Options{Env: GitEnv(env)})
+	repo, err := lanes.Open(ctx, dir, lanes.Options{Env: lanes.GitEnv(env)})
 	if err != nil {
 		t.Fatal(err)
 	}

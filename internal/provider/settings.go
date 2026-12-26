@@ -13,7 +13,7 @@ import (
 func reserved(entry string) bool {
 	key, _, _ := strings.Cut(entry, "=")
 	return strings.HasPrefix(key, "TALOS_CFG_") || key == filevcs.EnvRequiredChecks ||
-		key == filevcs.EnvTemplatesDir || key == "TALOS_BOARD_TOKEN"
+		key == filevcs.EnvTemplatesDir || key == "TALOS_BOARD_TOKEN" || key == "TALOS_DESIGN_SYNC"
 }
 
 // Use exact nested paths with Get. Neither the raw snapshot nor a flattened

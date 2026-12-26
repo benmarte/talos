@@ -982,24 +982,35 @@ var (
 	qaApproval   = regexp.MustCompile(`^<!--\s*talos:approval\s+sha=\S+?\s+role=qa\s*-->$`)
 )
 
-// readSpecState reads both. withDesign also reads the provenance lines of a
-// trusted stamp.
-func (c *call) readSpecState(ctx context.Context, issue, pr int, withDesign bool) (specState, error) {
-	s := specState{state: "unread"}
-	r, err := c.limited(c.send(ctx, true, nil, "read-comments", num(pr)))
-	if err != nil {
-		return s, err
+// SpecStamp is the trusted part of the PR thread used to select work. An
+// empty key means there is no stamp. An unreadable thread is not an empty key.
+type SpecStamp struct {
+	Key, Markers, Tests string
+	QA                  bool
+	design              string
+}
+
+// ReadSpecStamp applies the same author and approval-generation checks as done
+// without constructing a run or allowing the reader to write anything.
+func ReadSpecStamp(ctx context.Context, client Client, lookup Lookup, thread []byte) (SpecStamp, bool) {
+	c := call{k: &Keeper{client: client, lookup: lookup}}
+	return c.specStamp(ctx, string(thread), 0)
+}
+
+// HasPostedSpec distinguishes a PM checklist refusal from an unmapped issue
+// body. Only the provider's vetted spec projection supplies candidate comments.
+func HasPostedSpec(document []byte) bool {
+	d, ok := decodeSpec(string(document))
+	return ok && d.posted() != ""
+}
+
+func (c *call) specStamp(ctx context.Context, thread string, designIssue int) (SpecStamp, bool) {
+	if !strings.Contains(thread, markerSpec) {
+		return SpecStamp{}, true
 	}
-	if !r.ok() {
-		return s, nil
-	}
-	if !strings.Contains(r.out, markerSpec) {
-		s.state = "none"
-		return s, nil
-	}
-	list, ok := decodeComments(r.out)
+	list, ok := decodeComments(thread)
 	if !ok {
-		return s, nil
+		return SpecStamp{}, false
 	}
 	t := c.routed(ctx)
 	if t.on && !t.me && (!t.refused || len(t.logins) == 0) {
@@ -1009,14 +1020,15 @@ func (c *call) readSpecState(ctx context.Context, issue, pr int, withDesign bool
 				continue
 			}
 			if last := lastLine(m.body); last == markerSpec || qaApproval.MatchString(last) {
-				return s, nil
+				return SpecStamp{}, false
 			}
 		}
 	}
 	g, err := readGate(list, t, c.k.cfg("comments.header"))
 	if err != nil {
-		return s, nil
+		return SpecStamp{}, false
 	}
+	var stamp SpecStamp
 	var found []string
 	for i, m := range list {
 		if !m.text || !t.allows(m) {
@@ -1027,25 +1039,47 @@ func (c *call) readSpecState(ctx context.Context, issue, pr int, withDesign bool
 		if last == markerSpec {
 			found = rows
 		} else if qaApproval.MatchString(last) && g.allows(i, "qa") {
-			s.qa = true
+			stamp.QA = true
 		}
 	}
 	keys := matches(stampKey, found)
 	if len(keys) != 1 {
-		s.state, s.qa = "none", false
-		return s, nil
+		return SpecStamp{}, true
 	}
-	s.stamp = keys[0]
-	markers, tests := "", ""
+	stamp.Key = keys[0]
 	if m := matches(stampMarkers, found); len(m) == 1 {
-		markers = m[0]
+		stamp.Markers = m[0]
 	}
 	if m := matches(stampTests, found); len(m) == 1 {
-		tests = m[0]
+		stamp.Tests = m[0]
 	}
-	if withDesign && t.on {
-		s.design = stampedLines(found, issue)
+	if designIssue > 0 && t.on {
+		stamp.design = stampedLines(found, designIssue)
 	}
+	return stamp, true
+}
+
+// readSpecState reads both. withDesign also reads the provenance lines of a
+// trusted stamp.
+func (c *call) readSpecState(ctx context.Context, issue, pr int, withDesign bool) (specState, error) {
+	s := specState{state: "unread"}
+	r, err := c.limited(c.send(ctx, true, nil, "read-comments", num(pr)))
+	if err != nil || !r.ok() {
+		return s, err
+	}
+	designIssue := 0
+	if withDesign {
+		designIssue = issue
+	}
+	stamp, ok := c.specStamp(ctx, r.out, designIssue)
+	if !ok {
+		return s, nil
+	}
+	if stamp.Key == "" {
+		s.state = "none"
+		return s, nil
+	}
+	s.stamp, s.qa, s.design = stamp.Key, stamp.QA, stamp.design
 	spec, err := c.ask(ctx, "view-issue", num(issue), "--spec")
 	if err != nil {
 		return s, err
@@ -1058,7 +1092,7 @@ func (c *call) readSpecState(ctx context.Context, issue, pr int, withDesign bool
 	switch {
 	case s.stamp == s.key:
 		s.state = "same"
-	case markers != "" && c.onlyMarkers(ctx, doc, markers, tests):
+	case stamp.Markers != "" && c.onlyMarkers(ctx, doc, stamp.Markers, stamp.Tests):
 		s.state = "keep"
 	default:
 		s.state = "changed"

@@ -170,12 +170,7 @@ func Open(ctx context.Context, dir string, env []string, cfg *config.Config) (*C
 	if err != nil {
 		return nil, err
 	}
-	if env == nil {
-		env = os.Environ()
-	} else {
-		env = slices.Clone(env)
-	}
-	c.env = slices.DeleteFunc(env, reserved)
+	c.env = slices.DeleteFunc(lanes.GitEnv(env), reserved)
 	c.opts.Dir = abs
 	if c.getenv("PIPELINE_CONFIG") != "" && cfg.Sources().Project == "" {
 		return nil, unreadable
@@ -494,6 +489,17 @@ func (c *Client) adapter(ctx context.Context, name, verb string, args ...string)
 		if snapshot, ok := landing.SnapshotFrom(ctx); ok {
 			o.Env = scopedEnv(o.Env, "TALOS_MERGE_", snapshot.Environ()...)
 		}
+	}
+	if verb == "attach-files" {
+		if head, ok := ctx.Value(evidenceHeadKey{}).(string); ok {
+			if !sha.MatchString(head) {
+				return nil, failure{2, "attach-files: invalid tested revision"}
+			}
+			o.Env = scopedEnv(o.Env, "TALOS_EVIDENCE_HEAD=", "TALOS_EVIDENCE_HEAD="+head)
+		}
+	}
+	if (verb == "comment-issue" || verb == "label-issue") && ctx.Value(designSyncKey{}) == true {
+		o.Env = append(slices.Clip(o.Env), "TALOS_DESIGN_SYNC=1")
 	}
 	if verb == "view-issue" && slices.Contains(args, "--spec") {
 		if mode, ok := ctx.Value(designReviewKey{}).(string); ok {

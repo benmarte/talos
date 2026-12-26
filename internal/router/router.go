@@ -139,6 +139,10 @@ const (
 	WaitBatched     = "batched"
 	WaitDependency  = "dependency"
 	WaitRateLimited = "rate-limited"
+	WaitLease       = "lease"
+	WaitIdentity    = "identity-unavailable"
+	WaitSpecUnread  = "spec-stamp-unread"
+	WaitSpecFault   = "spec-unusable"
 )
 
 // Hints of a Wait that a driver compares with.
@@ -152,11 +156,15 @@ type Action struct {
 	Kind       ActionKind
 	Stage      string // the role of a Dispatch
 	Shape      string // "design-review": the PM reviews a proposed design
-	Reason     string // the reason of a Wait
+	Reason     string // reason for a wait or a spec correction
+	Fault      string // parser refusal slug, never the refused text
 	Held       []int  // the leased issues that fill issues.max_parallel
 	PR         int
 	Issue      int
 	RetryAfter int    // seconds
+	Account    string // the marked or full provider account
+	Until      string // end of the provider's quota mark
+	Model      string // a model-specific mark
 	Hint       string // what else has to change, or could not be read
 	Question   string // provider text: String escapes it
 	On         string // where a person has to act: pr, issue or both
@@ -188,6 +196,7 @@ func (a Action) String() string {
 	put("stage", a.Stage)
 	put("shape", a.Shape)
 	put("reason", a.Reason)
+	put("fault", a.Fault)
 	if a.waits(WaitBlocked, WaitOwner) {
 		number("issue", a.Issue)
 		number("pr", a.PR)
@@ -197,12 +206,23 @@ func (a Action) String() string {
 		return "action=" + escapeValue(b.String())
 	}
 	put("held", joinInts(a.Held))
-	number("pr", a.PR)
+	if a.Kind == Dispatch && a.Stage == StagePM && a.Reason == "spec-repair" {
+		number("resume", a.PR)
+	} else {
+		number("pr", a.PR)
+	}
 	if a.PR != 0 && a.Issue == 0 {
 		put("issue", "0")
 	}
 	number("issue", a.Issue)
-	number("retry_after_s", a.RetryAfter)
+	if a.Reason == WaitLease {
+		put("retry_after_s", strconv.Itoa(a.RetryAfter))
+	} else {
+		number("retry_after_s", a.RetryAfter)
+	}
+	put("account", a.Account)
+	put("until", a.Until)
+	put("model", a.Model)
 	put("hint", a.Hint)
 	put("question", a.Question)
 	put("state", a.CheckState)
@@ -296,6 +316,10 @@ const (
 	StopRecordFailed       StopReason = "record-failed"
 	StopDesignUnresolved   StopReason = "design-unresolved"
 	StopThreatUnresolved   StopReason = "threat-unresolved"
+	StopContextBudget      StopReason = "context-budget"
+	StopIdentityRefused    StopReason = "identity-refused"
+	StopLabelFailed        StopReason = "label-failed"
+	StopDesignSyncFailed   StopReason = "design-sync-failed"
 )
 
 // StopClass groups the stop reasons by what can end them.
@@ -319,6 +343,8 @@ type Stop struct {
 	Issue  int
 	PRs    []int  // the PRs of StopDuplicatePR
 	Reset  int64  // the epoch of StopRateLimited; 0 when the provider named none
+	Size   int64  // current context size for StopContextBudget
+	Budget int64  // configured context budget
 	Detail string // `<read>:<cause>` or `<flow reason>:<stage>`
 }
 
@@ -330,6 +356,10 @@ func (s *Stop) String() string {
 		out += ":" + s.Verb
 	case StopRateLimited:
 		out += " reset=" + strconv.FormatInt(s.Reset, 10)
+	case StopContextBudget:
+		out += " size=" + strconv.FormatInt(s.Size, 10) + " budget=" + strconv.FormatInt(s.Budget, 10)
+	case StopIdentityRefused:
+		out += " fix=issues.assignee"
 	case StopDuplicatePR:
 		out += " issue=" + strconv.Itoa(s.Issue) + " prs=" + joinInts(s.PRs)
 	case StopDesignUnresolved, StopThreatUnresolved:
@@ -343,16 +373,22 @@ func (s *Stop) String() string {
 
 func (s *Stop) Error() string { return s.String() }
 
+// RateLimitStop decodes the provider's diagnostic for a read outside the
+// router. Use the same reset parser and retry bounds as for router reads.
+func RateLimitStop(diagnostic string) *Stop {
+	return &Stop{Reason: StopRateLimited, Reset: rateLimitReset(diagnostic)}
+}
+
 // Class says what can end this stop.
 func (s *Stop) Class() StopClass {
 	switch s.Reason {
 	case StopRateLimited:
 		return ClassRetry
-	case StopConfigInvalid, StopUsage:
+	case StopConfigInvalid, StopUsage, StopIdentityRefused:
 		return ClassConfig
 	case StopUnsupportedVerb:
 		return ClassProvider
-	case StopBudgetExceeded, StopMaxFixAttempts, StopMaxTotalDispatches:
+	case StopBudgetExceeded, StopContextBudget, StopMaxFixAttempts, StopMaxTotalDispatches:
 		return ClassCeiling
 	case StopDuplicatePR, StopDesignUnresolved, StopThreatUnresolved:
 		return ClassPerson

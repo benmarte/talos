@@ -12,12 +12,12 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/benmarte/talos/internal/config"
+	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/dashboard"
 	"github.com/benmarte/talos/internal/events"
 )
@@ -37,13 +37,42 @@ Usage:
   talos agents --resolve ROLE
   talos vcs VERB [ARGS...]
   talos state [--summary]
+  talos run [--issue N] [--max-iterations N] [--lane auto|DIR] [--wait-retry]
+  talos run --lane auto|DIR --refill N,N,... [--max-iterations N]
+  talos run --detach --issue N [--max-iterations N] [--lane auto|DIR]
+  talos run --list | --status ID | --logs ID | --handoff
+  talos run --stop [ID] [--now]
+  talos lease prune
+  talos claim ISSUE
+  talos next [--issue N]
   talos prompt ROLE --issue N [--pr M] [--shape first|fix-round|restamp|design-review|spec-repair]
                [--draft] [--embed-change] [--worktree DIR] [--preamble-file FILE]
                [--restamp-file FILE] [--spec-source SOURCE] [--prior-file FILE]
                [--title-file FILE] [--body-file FILE] [--ci-failure-file FILE]
                [--docs-paths-file FILE] [--saved-work-file FILE] [--driver-checkout]
                [--qa-run-rc N] [--ci-sha SHA]
+  talos done ROLE --issue N [--pr M] [--verdict WORD] --summary-file FILE|-
+             [--shape design-review|spec-repair] [--draft] [--ci-pending]
+             [--tokens N] [--tool-uses N] [--duration-s N] [--model NAME] [--sha SHA]
+  talos gate fix-round ISSUE STAGE [--pr M [--conflict]]
   talos gate merge PR ISSUE [--head SHA]
+  talos criteria ids SPEC | marker-rows SPEC|-
+  talos criteria spec-check SPEC|-|--document
+  talos criteria spec-usable [--no-mapping] ISSUE [ISSUE-JSON]
+  talos criteria placement ISSUE | label-check ISSUE | red-check ISSUE [REF]
+  talos criteria revise-spec ISSUE
+  talos criteria qa-run ISSUE PR [--base BRANCH] [--ack-changed REASON]
+  talos criteria map OUTPUT [--spec SPEC] [--pass-re ERE] [--fail-re ERE]
+  talos criteria report --spec SPEC --red OUTPUT --head OUTPUT --red-sha SHA
+                 [--frozen OUTPUT] [--rerun OUTPUT] [--ack-changed REASON]
+  talos criteria test-footprint PR | test-budget PR|--branch | test-audit [--file-issues [--max N]]
+  talos worktree VERB [ARGS...]
+    list, status, create, remove, sweep, tag, checkpoint, handoff, save, save-covers,
+    restore, to-base, commit-docs, docs-pushed, pr-worktree, free-pr-branch
+  talos sweep [ISSUE...]
+  talos post-merge PR ISSUE [--ci-runs N] [--heal] | PR ISSUE --handoff [--details-file FILE]
+  talos verify [--issue N] [--worktree DIR] [--role ROLE] [--base BRANCH]
+               [--all | --guards] [-- COMMAND...]
   talos events summary FILE
   talos ui [--events FILE] [--port N]
 
@@ -56,6 +85,11 @@ for redacted output. agents --resolve does not run an agent.
 vcs sends the verb to the configured provider. Pipe a comment body with
 --body-file - (for example: talos vcs comment-issue 42 --body-file -).
 
+run drives up to 20 passes by default. --detach prints a run ID on admission.
+--stop without an ID asks the clone to stop; --stop --now targets this checkout.
+next takes a local lease for dispatch or merge; claim assigns an issue separately.
+Use --summary-file - to pipe a stage summary to done.
+
 state prints state=<JSON> or, with --summary, where= lines for the hosted
 pipeline. prompt writes the stage instructions and prints prompt_file=<path>.
 gate merge checks the bound head and reports a verdict. It may update the
@@ -67,8 +101,17 @@ to dashboard.port or a free port. Stop with Ctrl+C.
 `
 
 func main() {
+	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "_watch" {
+		os.Exit(control.Watch())
+	}
+	// A foreground driver owns its signals: TERM normally means stop after
+	// this pass, not cancellation of a provider write in progress.
+	if len(args) > 0 && args[0] == "run" && !controlCommand(args[1:]) {
+		os.Exit(run(context.Background(), args, os.Stdout, os.Stderr))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := run(ctx, args, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
@@ -79,15 +122,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch args[0] {
-	case "version", "--version", "config", "agents", "vcs", "state", "prompt", "gate", "events", "ui":
+	case "version", "--version", "config", "agents", "vcs", "events", "ui", "run",
+		"state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify":
 	default:
 		fmt.Fprintf(stderr, "talos: unknown command %q\n", args[0])
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	if slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h") {
-		fmt.Fprint(stdout, usage)
-		return 0
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break
+		}
+		if arg == "--help" || arg == "-h" {
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
 	}
 	switch args[0] {
 	case "version", "--version":
@@ -101,7 +150,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runAgents(ctx, args[1:], stdout, stderr)
 	case "vcs":
 		return runVCS(ctx, args[1:], os.Stdin, stdout, stderr)
-	case "state", "prompt", "gate":
+	case "run":
+		return runDriver(ctx, args[1:], stdout, stderr)
+	case "state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify":
 		return runPipeline(ctx, args, stdout, stderr)
 	case "events":
 		if len(args) == 3 && args[1] == "summary" && args[2] != "" && !strings.HasPrefix(args[2], "-") {

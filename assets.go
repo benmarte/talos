@@ -13,7 +13,7 @@ import (
 
 // Explicit globs include underscore-prefixed prompt fragments.
 //
-//go:embed agents/*.md templates/prompts/*.md templates/comments/*.md templates/notifications/*.md
+//go:embed agents/*.md templates/prompts/*.md templates/comments/*.md templates/notifications/*.md templates/mcp/*.json
 var assets embed.FS
 
 // Assets returns the read-only shipped files, rooted at agents/ and templates/.

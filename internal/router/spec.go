@@ -481,6 +481,9 @@ type DesignGate struct {
 	version  string // " v3", or ""
 	source   string
 	snapshot string
+	files    []any    // the validated attachment manifest used in SHA
+	pmBase   string   // PM receipt's spec digest, without the design
+	design   string   // included in approvals of unnumbered PM proposals
 	ask      bool     // sync: post a new request
 	stale    []string // sync: the decision labels to take off
 	add      bool     // sync: put design:review on
@@ -884,8 +887,10 @@ func pmGate(doc object) (g DesignGate, ui bool, design string) {
 	if version != "" && !allShown(files, design) {
 		refuse("the latest upload is not in the numbered proposal")
 	}
-	g = DesignGate{State: DesignAwaitsReview, SHA: digest(spec + "\n" + filesJSON(files)), version: version, source: sourceOf(last)}
+	g = DesignGate{State: DesignAwaitsReview, SHA: digest(spec + "\n" + filesJSON(files)), version: version,
+		source: sourceOf(last), files: files, pmBase: base, design: design}
 	var decision []string
+	var receiptURL string
 	changes := 0
 	for _, c := range notes {
 		note := plain(bodyOf(c))
@@ -894,6 +899,7 @@ func pmGate(doc object) (g DesignGate, ui bool, design string) {
 		}
 		if m := receiptRE.FindStringSubmatch(note); m != nil && m[4] == base {
 			decision = m
+			receiptURL = sourceOf(c)
 			if m[1] == "CHANGES" {
 				changes++
 			}
@@ -901,6 +907,9 @@ func pmGate(doc object) (g DesignGate, ui bool, design string) {
 	}
 	if decision != nil && decision[3] == g.SHA {
 		g.State = DesignApproved
+		if g.source == "" {
+			g.source = receiptURL
+		}
 		if decision[1] == "CHANGES" {
 			g.State = DesignHasChanges
 			if changes > 2 {
@@ -1052,6 +1061,7 @@ func withoutStageLine(body string) string {
 type revision struct {
 	sha, design, version, snapshot string
 	described                      bool
+	files                          []any
 }
 
 // revisionOf is what the owner looks at: the whole text, and every attached file
@@ -1088,6 +1098,7 @@ func revisionOf(body, picture string, described bool) *revision {
 		refuse("the latest upload is not in the numbered proposal")
 	}
 	r.sha = digest(spec + "\n" + filesJSON(files))
+	r.files = files
 	if described {
 		// A description has no revision of its own: the exact decision object
 		// goes into the trusted request.
@@ -1227,7 +1238,8 @@ func ownerGate(doc object) (g DesignGate) {
 	if fromBody && len(out.snapshot) > snapshotMax {
 		return DesignGate{State: DesignWaiting, Hint: "design-spec"}
 	}
-	result := DesignGate{State: DesignWaiting, SHA: out.sha, version: out.version, snapshot: out.snapshot, source: sourceOf(source)}
+	result := DesignGate{State: DesignWaiting, SHA: out.sha, version: out.version, snapshot: out.snapshot,
+		source: sourceOf(source), files: out.files}
 	wait := func(hint string) DesignGate {
 		w := result
 		w.Hint = hint
@@ -1490,6 +1502,57 @@ func OwnerPlan(doc []byte, afterDesigner bool) (note string, remove, add []strin
 		add = []string{designReview}
 	}
 	return note, g.stale, add, nil
+}
+
+// Provenance renders just the reviewed revision and its verified links. Never
+// expose the owner snapshot, identities, or the agent's proposed markdown.
+func (g DesignGate) Provenance(issue int) (string, error) {
+	if issue <= 0 || g.State != DesignApproved || len(g.SHA) != 64 || g.pmBase == "" && g.By == "" {
+		return "", errors.New("design approval unavailable")
+	}
+	who := "Owner"
+	if g.pmBase != "" {
+		who = "PM"
+	}
+	ref := "#" + strconv.Itoa(issue)
+	if linkRE.MatchString(g.source) {
+		ref = "[" + ref + "](" + g.source + ")"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s-approved design%s `%s` on %s. Compare the proposal and QA evidence on #%d.", who, g.version, g.SHA[:12], ref, issue)
+	g.writeFiles(&b)
+	return b.String(), nil
+}
+
+func (g DesignGate) writeFiles(b *strings.Builder) {
+	for _, f := range g.files {
+		fmt.Fprintf(b, "\n- [%s](%s)", text(member(f, "n")), text(member(f, "u")))
+	}
+}
+
+var pmDecision = regexp.MustCompile(`\A(APPROVED|CHANGES) ([0-9a-f]{64}): ([^\r\n<>]{1,600})\z`)
+
+// PMDecision accepts a PM's single-line response only for this live proposal.
+// A previously applied decision needs no second marker.
+func (g DesignGate) PMDecision(issue int, summary []byte) ([]byte, error) {
+	m := pmDecision.FindStringSubmatch(strip(string(summary)))
+	if issue <= 0 || g.pmBase == "" || m == nil || m[2] != g.SHA || strip(m[3]) == "" {
+		return nil, errors.New("invalid verdict or stale PM design revision")
+	}
+	if string(g.State) == strings.ToLower(m[1]) {
+		return nil, nil
+	}
+	if g.State != DesignAwaitsReview || m[1] == "APPROVED" && g.Reason != "" {
+		return nil, errors.New("design not eligible for this decision")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "PM design review: %s · Design%s\n\n%s\n\n<!-- talos:pm-design revision=%s spec=%s -->", m[1], g.version, strip(m[3]), g.SHA, g.pmBase)
+	if g.version == "" && m[1] == "APPROVED" {
+		fmt.Fprintf(&b, "\n\nApproved proposal for #%d:\n\n%s", issue, g.design)
+		g.writeFiles(&b)
+	}
+	b.WriteString("\n\n" + pmMark + "\n")
+	return []byte(b.String()), nil
 }
 
 // ── the planner's PLAN block ─────────────────────────────────────────────────

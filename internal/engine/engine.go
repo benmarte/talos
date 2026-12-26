@@ -57,7 +57,7 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 	} else {
 		env = slices.Clone(env)
 	}
-	gitEnv := landwork.GitEnv(env)
+	gitEnv := lanes.GitEnv(env)
 	local, gitErr := review.OpenGit(ctx, dir, gitEnv)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -123,7 +123,7 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 			Client: e.Gate, Config: c.Get, Git: git, Root: dir,
 			Workspace: landwork.New(e.Lanes, c, e.Provider, e.Board, env),
 			Approvals: landingApprovals{e.Gate}, ProviderLocks: e.Provider.ProviderLocks(),
-			RunPID: run, LeasePID: lease,
+			RunPID: run, LeasePID: lease, OnDue: e.Deliver,
 		})
 		if err != nil {
 			return nil, err

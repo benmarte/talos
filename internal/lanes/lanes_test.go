@@ -249,10 +249,12 @@ func TestLockOwnership(t *testing.T) {
 	if _, err := Acquire(canceled, resource, time.Minute); !errors.Is(err, context.Canceled) {
 		t.Errorf("a canceled Acquire returned %v", err)
 	}
-	ran, warned := false, ""
-	check(t, WithLock(ctx, resource, 0, func(s string) { warned = s }, func(context.Context) error { ran = true; return nil }))
-	equal(t, "ran without the lock", ran, true)
-	equal(t, "warned", strings.Contains(warned, "proceeding without it"), true)
+	if err := WithLock(ctx, resource, 0, nil, func(context.Context) error {
+		t.Fatal("ran an unprotected worktree mutation")
+		return nil
+	}); err == nil {
+		t.Fatal("contended operation reported success")
+	}
 }
 
 // ── Owners ──────────────────────────────────────────────────────────────────
@@ -1054,6 +1056,22 @@ func reasons(preserved []Preserved) string {
 	}
 	slices.Sort(out)
 	return strings.Join(out, " ")
+}
+
+func TestMissingCheckoutKeepsUnpublishedTip(t *testing.T) {
+	f := newFixture(t)
+	r := f.open(f.main)
+	path, err := r.Create(t.Context(), 12, "feat/issue-12-local")
+	check(t, err)
+	write(t, path+"/work", "unpublished")
+	tip := f.commit(path, "work")
+	check(t, os.RemoveAll(path))
+	result, err := r.Remove(t.Context(), 12)
+	check(t, err)
+	if len(result.Removed) != 0 || len(result.Preserved) != 1 || result.Preserved[0].Reason != "unpushed" {
+		t.Fatalf("missing checkout: %+v", result)
+	}
+	equal(t, "unpublished tip", f.git(f.main, "rev-parse", "refs/heads/feat/issue-12-local"), tip)
 }
 
 func TestRemovePreservesWork(t *testing.T) {

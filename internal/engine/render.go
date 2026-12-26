@@ -51,6 +51,12 @@ func (c promptClient) Do(ctx context.Context, verb string, args []string, stdin 
 // Render returns the stage task and its evidence. Recording a dispatch and
 // choosing a runner are separate driver operations, never effects of rendering.
 func (e *Engine) Render(ctx context.Context, request prompt.Request) (*prompt.Result, error) {
+	return e.render(ctx, request, nil)
+}
+
+// Capture the exact design input used by this render, not a later issue
+// revision observed when the developer returns.
+func (e *Engine) render(ctx context.Context, request prompt.Request, designDoc *[]byte) (*prompt.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -89,7 +95,11 @@ func (e *Engine) Render(ctx context.Context, request prompt.Request) (*prompt.Re
 			if gate == "pm" {
 				gate = "1"
 			}
-			return client.Do(provider.WithDesignReview(ctx, gate), "view-issue", []string{strconv.Itoa(issue), "--spec"}, nil)
+			doc, err := client.Do(provider.WithDesignReview(ctx, gate), "view-issue", []string{strconv.Itoa(issue), "--spec"}, nil)
+			if err == nil && designDoc != nil && issue == request.Issue {
+				*designDoc = doc
+			}
+			return doc, err
 		},
 	})
 	if err != nil {

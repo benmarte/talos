@@ -20,7 +20,7 @@ func TestMaterializePrivateCopy(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	for _, pattern := range []string{"agents/*.md", "templates/prompts/_*.md", "templates/comments/*.md", "templates/notifications/*.md"} {
+	for _, pattern := range []string{"agents/*.md", "templates/prompts/_*.md", "templates/comments/*.md", "templates/notifications/*.md", "templates/mcp/playwright.json"} {
 		names, err := fs.Glob(Assets(), pattern)
 		if err != nil || len(names) == 0 {
 			t.Fatalf("missing shipped assets matching %s: %v", pattern, err)

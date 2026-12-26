@@ -1743,6 +1743,15 @@ const (
 	refusalUnreadable = "\nDocs refusal history unreadable. Do not approve. Read the PR and settle each refusal or return BLOCKED.\n"
 )
 
+// DocsRefusal returns the outstanding refusal, or an empty string if the
+// trusted review history establishes that a re-stamp is safe to consider.
+func (r *Renderer) DocsRefusal(ctx context.Context, pr int) string {
+	if pr <= 0 {
+		return refusalUnreadable
+	}
+	return (&job{Renderer: r, ctx: ctx, pr: strconv.Itoa(pr)}).docsRefusal()
+}
+
 // docsRefusal is the refusal of a docs re-stamp nothing settled since, as data.
 // A failed read, a cut refusal and one whose author cannot be told count as
 // outstanding.

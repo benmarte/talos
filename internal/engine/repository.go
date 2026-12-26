@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/benmarte/talos/internal/landwork"
+	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/prompt"
 )
 
@@ -27,7 +27,7 @@ var _ prompt.Repository = (*Repository)(nil)
 func NewRepository(dir string, env []string) *Repository {
 	// Keep the same checkout isolation and hook/fsmonitor policy as landing.
 	// A partial clone, replace ref or graft must not change review evidence.
-	env = append(landwork.GitEnv(env),
+	env = append(lanes.GitEnv(env),
 		"GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE="+os.DevNull,
 		"GIT_OPTIONAL_LOCKS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")

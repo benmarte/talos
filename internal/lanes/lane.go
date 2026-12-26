@@ -426,6 +426,19 @@ func (run *Run) write(ctx context.Context, me int) error {
 	})
 }
 
+// Owns reports whether this is still the active run record of the checkout.
+// A parked record is never authority to work in the checkout.
+func (run *Run) Owns() bool {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.released || filepath.Base(run.record) != checkoutKey(run.Path)+".pid" {
+		return false
+	}
+	data, err := readSmall(run.record, 64)
+	pid, group, ok := parseRunRecord(data)
+	return err == nil && ok && pid == os.Getpid() && group == syscall.Getpgrp()
+}
+
 // Release removes the record while it still names this process.
 func (run *Run) Release(ctx context.Context) error {
 	run.mu.Lock()
@@ -702,6 +715,7 @@ type Lane struct {
 	Adopted bool // the claim was this process's own already, from before an exec
 	home    *Repo
 	source  *Repo
+	id      laneID
 
 	mu       sync.Mutex
 	released bool
@@ -812,6 +826,78 @@ func (a identity) same(b identity) bool {
 	return a.common == b.common || a.origin != "" && a.origin == b.origin
 }
 
+// A name and even an origin URL can be reused while a run sleeps. Bind a
+// returning run to the actual directory, worktree metadata and object store.
+type laneID struct {
+	repo             identity
+	top, git, common os.FileInfo
+}
+
+func (r *Repo) laneID(ctx context.Context, repo identity) (id laneID, err error) {
+	id.repo = repo
+	id.top, err = os.Lstat(r.dir)
+	if err != nil || !id.top.IsDir() {
+		return id, refuse("lane", "not a directory")
+	}
+	top, err := r.top(ctx)
+	if err != nil || top != r.dir {
+		return id, refuse("lane", "not a checkout root")
+	}
+	git, err := r.line(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return id, err
+	}
+	id.git, err = os.Stat(git)
+	if err == nil {
+		id.common, err = os.Stat(repo.common)
+	}
+	return id, err
+}
+
+func (a laneID) same(b laneID) bool {
+	return a.repo == b.repo && os.SameFile(a.top, b.top) &&
+		os.SameFile(a.git, b.git) && os.SameFile(a.common, b.common)
+}
+
+func (l *Lane) sameHome(ctx context.Context) bool {
+	repo, err := l.home.identity(ctx)
+	if err != nil {
+		return false
+	}
+	id, err := l.home.laneID(ctx, repo)
+	return err == nil && l.id.same(id) && l.Auto == isRegular(filepath.Join(l.Path, autoMarker))
+}
+
+// Owned checks the original checkout and the live claim, not just the pathname.
+func (l *Lane) Owned(ctx context.Context) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.owned(ctx)
+}
+
+func (l *Lane) owned(ctx context.Context) bool {
+	host, err := os.Hostname()
+	return err == nil && !l.released && readClaim(filepath.Join(l.Path, claimName)).ownedBy(os.Getpid(), host) && l.sameHome(ctx)
+}
+
+// Reclaim tries only the released home. A retired lane must not be replaced by
+// a new checkout at the same path, even if it belongs to the same repository.
+func (l *Lane) Reclaim(ctx context.Context) (*Lane, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.released {
+		return nil, refuse("reclaim", "lane not released")
+	}
+	if top, err := os.Lstat(l.Path); err != nil || !os.SameFile(top, l.id.top) {
+		return nil, refuse("reclaim", "checkout changed")
+	}
+	lane, skip, err := l.source.claimOne(ctx, l.id.repo, l.Path, true, l)
+	if err != nil || lane != nil {
+		return lane, err
+	}
+	return nil, &NoLaneError{Lanes: []LaneSkip{skip}}
+}
+
 // claimFirst claims the first of lanes that is free.
 func (r *Repo) claimFirst(ctx context.Context, top string, lanes []string, clean bool) (*Lane, []LaneSkip, error) {
 	mine, err := r.at(top).identity(ctx)
@@ -820,7 +906,7 @@ func (r *Repo) claimFirst(ctx context.Context, top string, lanes []string, clean
 	}
 	var skips []LaneSkip
 	for _, path := range lanes {
-		lane, skip, err := r.claimOne(ctx, mine, path, clean)
+		lane, skip, err := r.claimOne(ctx, mine, path, clean, nil)
 		if ctx.Err() != nil {
 			if lane != nil {
 				_ = lane.Release(context.WithoutCancel(ctx))
@@ -842,10 +928,13 @@ func (r *Repo) claimFirst(ctx context.Context, top string, lanes []string, clean
 	return nil, skips, nil
 }
 
-func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean bool) (*Lane, LaneSkip, error) {
+func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean bool, previous *Lane) (*Lane, LaneSkip, error) {
 	home := r.at(path)
 	skip := func(reason, free string) (*Lane, LaneSkip, error) { return nil, LaneSkip{path, reason, free}, nil }
 	theirs, err := home.identity(ctx)
+	if previous != nil && (err != nil || theirs != mine) {
+		return nil, LaneSkip{}, refuse("reclaim", "repository changed")
+	}
 	if err != nil || !mine.same(theirs) {
 		return skip("other-repo", "rm "+shellQuote(filepath.Join(path, homeMarker)))
 	}
@@ -855,7 +944,14 @@ func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean b
 	}
 	me := os.Getpid()
 	file := filepath.Join(path, claimName)
-	lane := &Lane{Path: path, Auto: isRegular(filepath.Join(path, autoMarker)), home: home, source: r}
+	id, err := home.laneID(ctx, theirs)
+	if err != nil {
+		return nil, LaneSkip{}, err
+	}
+	lane := &Lane{Path: path, Auto: isRegular(filepath.Join(path, autoMarker)), home: home, source: r, id: id}
+	if previous != nil && (!id.same(previous.id) || lane.Auto != previous.Auto) {
+		return nil, LaneSkip{}, refuse("reclaim", "checkout changed")
+	}
 	if !takePath(file) {
 		return skip(fmt.Sprintf("claimed pid=%d", me), stopCommand(path))
 	}
@@ -866,7 +962,7 @@ func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean b
 		}
 	}()
 	claim := readClaim(file)
-	if claim.ownedBy(me, host) {
+	if !clean && claim.ownedBy(me, host) {
 		keep, lane.Adopted = true, true
 		return lane, LaneSkip{}, nil
 	}
@@ -895,6 +991,15 @@ func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean b
 		return skip(busy.Reason, busy.Free)
 	}
 	issue := 0
+	if clean && len(dirty) > 0 {
+		// Never rescue or reset work left by the intervening holder.
+		return skip("dirty", "git -C "+shellQuote(path)+" status")
+	}
+	if clean {
+		if local, err := home.unpushed(ctx, "HEAD"); err != nil || local {
+			return skip("unpushed", "git -C "+shellQuote(path)+" status")
+		}
+	}
 	if len(dirty) > 0 {
 		branch, err := home.branch(ctx)
 		if err == nil {
@@ -907,8 +1012,11 @@ func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean b
 
 	var lost LaneSkip
 	err = withDirLock(ctx, path, func() error {
+		if previous != nil && !previous.sameHome(ctx) {
+			return refuse("reclaim", "checkout changed")
+		}
 		claim := readClaim(file)
-		if claim.ownedBy(me, host) {
+		if !clean && claim.ownedBy(me, host) {
 			return nil
 		}
 		if claim.heldFrom(me, host) {
@@ -941,6 +1049,9 @@ func (r *Repo) claimOne(ctx context.Context, mine identity, path string, clean b
 		return nil, lost, nil
 	}
 	keep = true
+	if previous != nil {
+		return lane, LaneSkip{}, nil
+	}
 	if err := home.ignoreInTree(ctx, claimName); err != nil {
 		r.warn("lanes: %v", err)
 	}
@@ -1187,6 +1298,9 @@ func (l *Lane) release(ctx context.Context) error {
 	}
 	me := os.Getpid()
 	err = withDirLock(ctx, l.Path, func() error {
+		if top, err := os.Lstat(l.Path); err != nil || !os.SameFile(top, l.id.top) {
+			return nil
+		}
 		claim := readClaim(file)
 		switch {
 		case claim.ownedBy(me, host):
@@ -1220,18 +1334,14 @@ func (l *Lane) Cleanup(ctx context.Context) (state, reason string, err error) {
 	if l.released {
 		return "", "", refuse("cleanup", "the lane is released")
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		return "", "", err
-	}
-	if !readClaim(filepath.Join(l.Path, claimName)).ownedBy(os.Getpid(), host) {
+	if !l.owned(ctx) {
 		return "kept", "not-claimed", nil
 	}
 	if l.home.StageWriter(ctx, 0).Held() {
 		return "kept", "in-use", nil
 	}
 	if !isRegular(filepath.Join(l.Path, autoMarker)) {
-		dirty, err := l.home.dirtyPaths(ctx, "--untracked-files=no")
+		dirty, err := l.home.Dirty(ctx)
 		if err != nil || len(dirty) > 0 {
 			return "kept", "dirty", ctx.Err()
 		}
@@ -1327,18 +1437,32 @@ func (r *Repo) checkoutBase(ctx context.Context) error {
 	return err
 }
 
+// Ready rechecks the checkout after admission. A run without a claim could
+// have left work between the lane check and the checkout record being taken.
+func (l *Lane) Ready(ctx context.Context) bool {
+	if l.home.StageWriter(ctx, 0).Held() {
+		return false
+	}
+	_, why := l.home.removable(ctx)
+	return why == ""
+}
+
 // Yield gives the lane to other runs while this one waits: clean, off its branch,
 // and released. False means that the lane holds work, so it stays claimed. Use
 // WaitLane to get a lane back.
 func (l *Lane) Yield(ctx context.Context) (bool, error) {
-	dirty, err := l.home.Dirty(ctx)
-	if err != nil || len(dirty) > 0 {
-		return false, err
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.owned(ctx) {
+		return false, refuse("yield", "lane not owned")
+	}
+	if !l.Ready(ctx) {
+		return false, ctx.Err()
 	}
 	if done, err := l.home.detach(ctx); err != nil || !done {
 		return false, err
 	}
-	if err := l.Release(ctx); err != nil {
+	if err := l.release(ctx); err != nil {
 		return false, err
 	}
 	return true, nil

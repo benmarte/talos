@@ -131,18 +131,12 @@ func (l *Lock) Release() error {
 	return nil
 }
 
-// WithLock runs fn under the lock of resource. When the lock cannot be had in
-// time, fn runs without it after one warning: a stuck lock must not stop the
-// pipeline. Only a done ctx keeps fn from running.
+// WithLock runs fn only while holding the lock. A timeout must not authorize
+// concurrent worktree creation, removal or handoff replacement.
 func WithLock(ctx context.Context, resource string, timeout time.Duration, warn func(string), fn func(context.Context) error) error {
 	lock, err := Acquire(ctx, resource, timeout)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if warn != nil {
-			warn(err.Error() + " -- proceeding without it")
-		}
+		return err
 	}
 	defer func() {
 		if err := lock.Release(); err != nil && warn != nil {

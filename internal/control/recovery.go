@@ -593,7 +593,7 @@ func (s Store) StopCheckout(ctx context.Context, dir string, grace time.Duration
 		if !ok {
 			continue
 		}
-		run, proven := proveRun(ctx, record, pid)
+		run, proven := s.proveRun(ctx, record, pid)
 		if proven {
 			stopped := s.abort(ctx, state, worktree, record, run, group, grace, program, hooks, &out)
 			run.close()
@@ -628,7 +628,7 @@ func (s Store) StopCheckout(ctx context.Context, dir string, grace time.Duration
 		if !ok {
 			continue
 		}
-		if run, proven := proveRun(ctx, record, other); proven {
+		if run, proven := s.proveRun(ctx, record, other); proven {
 			out.Live = append(out.Live, LiveRun{other, withoutControls(run.dir)})
 			run.close()
 		}
@@ -664,7 +664,44 @@ type provenRun struct {
 	watch *processWatch
 }
 
-func proveRun(ctx context.Context, record string, pid int) (provenRun, bool) {
+// A native lane driver keeps its original cwd. Its watcher, started in the
+// claimed checkout, wrote the worktree in the private, live control record.
+// Require the child of this very driver, in this group and control directory.
+// A checkout PID file on its own cannot bind a driver to another directory.
+func (s Store) driverDir(proc process, command string) string {
+	lane := false
+	for _, word := range strings.Fields(command) {
+		if word == "--lane" || strings.HasPrefix(word, "--lane=") {
+			lane = true
+			break
+		}
+	}
+	if !lane || !nativeRun.MatchString(command) {
+		return processDir(proc.PID)
+	}
+	for _, rec := range s.List("", false) {
+		if rec.PID != proc.PID || !rec.Live() {
+			continue
+		}
+		if proc.PGID != proc.PID || rec.Watcher < 2 || !filepath.IsAbs(rec.Worktree) {
+			return ""
+		}
+		watcher, alive := inspectProcess(rec.Watcher)
+		if !alive || watcher.PPID != proc.PID || watcher.PGID != proc.PID {
+			return ""
+		}
+		actual, err := os.Stat(processDir(rec.Watcher))
+		expected, lookupErr := os.Stat(filepath.Join(s.base(), rec.ID))
+		if err != nil || lookupErr != nil || !os.SameFile(actual, expected) {
+			return ""
+		}
+		return rec.Worktree
+	}
+	// A lane driver without control cannot prove which checkout it chose.
+	return ""
+}
+
+func (s Store) proveRun(ctx context.Context, record string, pid int) (provenRun, bool) {
 	// The watch first: everything read after it is about this process, or same()
 	// says that it has exited.
 	watch, err := watchProcess(pid, -1)
@@ -677,8 +714,8 @@ func proveRun(ctx context.Context, record string, pid int) (provenRun, bool) {
 	run := provenRun{watch: watch}
 	proc, alive := inspectProcess(pid)
 	run.process = proc
-	if alive && proc.Birth != "" && !reborn(record, proc) && isRunCommand(commandLine(pid)) {
-		if run.dir = processDir(pid); run.dir != "" {
+	if command := commandLine(pid); alive && proc.Birth != "" && !reborn(record, proc) && isRunCommand(command) {
+		if run.dir = s.driverDir(proc, command); run.dir != "" {
 			state, err := StateDir(ctx, run.dir)
 			if err == nil {
 				if worktree, err := Worktree(ctx, run.dir); err == nil {

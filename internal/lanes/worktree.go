@@ -19,6 +19,51 @@ import (
 	"time"
 )
 
+// GitEnv binds Git to the requested checkout and disables repository hooks and
+// filesystem monitors. Return an invalid count rather than silently dropping
+// malformed command-scope settings and running with another configuration.
+func GitEnv(env []string) []string {
+	return gitEnv(env, false)
+}
+
+// CommitEnv keeps the operator's commit hooks for an explicit docs commit.
+// It never turns hooks back on if the caller disabled them.
+func CommitEnv(env []string) []string {
+	return gitEnv(env, true)
+}
+
+func gitEnv(env []string, hooks bool) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	out := make([]string, 0, len(env)+5)
+	count := 0
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "GIT_CONFIG_COUNT":
+			n, err := strconv.ParseUint(value, 10, 31)
+			if err != nil || n > uint64(len(env)/2) {
+				return append(out, "GIT_CONFIG_COUNT=invalid")
+			}
+			count = int(n)
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS":
+			continue
+		default:
+			out = append(out, entry)
+		}
+	}
+	for _, setting := range [][2]string{{"core.hooksPath", os.DevNull}, {"core.fsmonitor", "false"}} {
+		if hooks && setting[0] == "core.hooksPath" {
+			continue
+		}
+		i := strconv.Itoa(count)
+		out = append(out, "GIT_CONFIG_KEY_"+i+"="+setting[0], "GIT_CONFIG_VALUE_"+i+"="+setting[1])
+		count++
+	}
+	return append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(count))
+}
+
 // Provider is what the package needs from the hosted service. Every method may
 // fail; an answer that cannot be had is never read as "none".
 type Provider interface {
@@ -663,10 +708,20 @@ func (r *Repo) removeOne(ctx context.Context, w Worktree, all []Worktree) string
 	case r.inside(w.Path):
 		return "current-checkout"
 	}
+	if w.Branch != "" {
+		base, err := r.baseBranch(ctx)
+		if err != nil || base == "" || w.Branch == base || w.Branch == "main" || w.Branch == "master" {
+			return "protected-branch"
+		}
+	}
 	if isDir(w.Path) {
 		if reason := r.preserveReason(ctx, w, all); reason != "" {
 			return reason
 		}
+	} else if _, err := os.Lstat(w.Path); !errors.Is(err, fs.ErrNotExist) {
+		return "status-failed"
+	} else if lost, err := r.unpushed(ctx, w.Head); err != nil || lost {
+		return "unpushed"
 	}
 	if err := r.removeTree(ctx, w.Path); err != nil {
 		return "remove-failed"

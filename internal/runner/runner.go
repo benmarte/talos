@@ -433,6 +433,8 @@ type Event struct {
 	From    string  // for EventFailover
 	To      string  // for EventFailover
 	Reason  string  // for EventFailover and EventRefused
+	// WritesFile is available to the observer during EventAttempt only.
+	WritesFile string
 }
 
 // EventKind says what an Event reports.
@@ -459,7 +461,11 @@ type Request struct {
 	// RoleProfile is a role definition that the caller has pinned. It must be a
 	// regular file. "" uses FindRoleProfile.
 	RoleProfile string
-	Restamp     bool
+	// NativeProgram identifies the driver's own executable. Native stages use
+	// only the in-memory profile pinned by that driver, never an install on disk.
+	NativeProgram string
+	ProfileText   []byte
+	Restamp       bool
 	// Driven is true under `talos run`. The stage then waits for a provider
 	// instead of failing on it, and takes provider slots.
 	Driven bool
@@ -472,9 +478,12 @@ type Request struct {
 	Models map[string]string
 	// GuardFiles are the configuration files that the stage must not change.
 	GuardFiles []string
+	baseline   []string
 	// GuardAllows may accept a change to one of them, such as a checkout of a
 	// commit that existed before the stage. Nil accepts none.
 	GuardAllows func(path string) bool
+	// CheckPolicy revalidates a sealed run before and after each command.
+	CheckPolicy func(context.Context) error
 	Stdout      io.Writer // the final attempt's output only
 	Stderr      io.Writer // every attempt's, and the talos: markers
 }
@@ -519,6 +528,8 @@ type Result struct {
 	// Refused says why a failed provider was not followed by another attempt:
 	// wrote:<verbs>, write-log-unreadable or stage-writing.
 	Refused string
+	// Wrote guards a driver-level retry even when the agent exited zero.
+	Wrote string
 	// Mutated is the configuration file that the stage changed.
 	Mutated string
 	// Quota is set when the stage ended because its provider ran out of quota.
@@ -542,8 +553,7 @@ type stage struct {
 	primary Connection
 	chain   []Connection
 	marks   DownMarks
-	sums    []string // of req.GuardFiles
-	groups  []int    // of runners that left a process behind
+	groups  []int // of runners that left a process behind
 	models  map[string]error
 	ids     map[string]string
 	noticed bool
@@ -640,17 +650,24 @@ func (s *stage) prepare() error {
 			return refusal(ExitIneligible, "parallel-ineligible", "detail=%s", why)
 		}
 	}
-	profile := req.RoleProfile
-	if profile == "" {
-		if profile, err = FindRoleProfile(s.dir, s.r.Install, req.Role); err != nil {
-			return err
+	text := req.ProfileText
+	if req.NativeProgram != "" {
+		if !filepath.IsAbs(req.NativeProgram) || hasControl(req.NativeProgram) || roleBody(string(text)) == "" {
+			return refusal(1, "role-profile", "missing pinned native profile or executable")
 		}
-	} else if info, err := os.Lstat(profile); err != nil || !info.Mode().IsRegular() {
-		return refusal(1, "role-profile", "the pinned role profile is not a regular file: %s", profile)
-	}
-	text, err := os.ReadFile(profile)
-	if err != nil {
-		return refusal(1, "role-profile", "%v", err)
+	} else {
+		profile := req.RoleProfile
+		if profile == "" {
+			if profile, err = FindRoleProfile(s.dir, s.r.Install, req.Role); err != nil {
+				return err
+			}
+		} else if info, err := os.Lstat(profile); err != nil || !info.Mode().IsRegular() {
+			return refusal(1, "role-profile", "the pinned role profile is not a regular file: %s", profile)
+		}
+		text, err = os.ReadFile(profile)
+		if err != nil {
+			return refusal(1, "role-profile", "%v", err)
+		}
 	}
 	if s.r.Config.Agents.Roles[req.Role].Profile != "" && s.primary.Runner != Custom && s.unavailable(s.primary) {
 		return refusal(ExitIneligible, "role-profile-unusable", "role=%s profile=%s detail=runner-%s-not-on-path",
@@ -693,7 +710,7 @@ func (s *stage) parallelRefusal() string {
 		return "readonly"
 	case !resultContext.MatchString(p.ResultContext):
 		return "result-context"
-	case s.req.RoleProfile == "":
+	case s.req.RoleProfile == "" && len(s.req.ProfileText) == 0:
 		return "role-profile"
 	case s.primary.Runner != Claude || s.unavailable(s.primary):
 		return "runner"
@@ -777,8 +794,8 @@ func (s *stage) run() error {
 		ready = accounts
 	}
 
-	for _, file := range s.req.GuardFiles {
-		s.sums = append(s.sums, fileSum(file))
+	if s.req.baseline == nil {
+		s.req.PinGuard()
 	}
 	began := time.Now()
 	var err error
@@ -802,7 +819,7 @@ func (s *stage) run() error {
 func (s *stage) candidates() []Candidate {
 	var list []Candidate
 	for i, c := range append([]Connection{s.primary}, s.chain...) {
-		if i > 0 && (c.Skip != "" || s.unavailable(c)) {
+		if i > 0 && (s.req.Detached || c.Skip != "" || s.unavailable(c)) {
 			continue
 		}
 		model := c.Model
@@ -872,15 +889,20 @@ func (s *stage) gatewayModel(c Connection) (string, error) {
 
 type writeGuard struct {
 	journal string
+	created os.FileInfo
 	refs    refSnapshot
 	good    bool
 }
 
 func (s *stage) openGuard() *writeGuard {
-	g := &writeGuard{journal: filepath.Join(s.tmp, "writes")}
-	refs, ok := snapshotRefs(context.WithoutCancel(s.ctx), s.dir, s.env)
+	g := &writeGuard{}
+	refs, ok := snapshotRefs(s.ctx, s.dir, s.env)
 	g.refs = refs
-	g.good = os.WriteFile(g.journal, nil, 0o600) == nil && ok
+	if f, err := os.CreateTemp(s.tmp, "writes."); err == nil {
+		g.journal = f.Name()
+		g.created, err = f.Stat()
+		g.good = f.Close() == nil && err == nil && ok
+	}
 	return g
 }
 
@@ -890,11 +912,10 @@ func (s *stage) wrote(g *writeGuard) string {
 	if !g.good {
 		return "write-log-unreadable"
 	}
-	journal, err := os.ReadFile(g.journal)
+	verbs, err := journalVerbs(g.journal, g.created)
 	if err != nil {
 		return "write-log-unreadable"
 	}
-	verbs := lines(string(journal))
 	slices.Sort(verbs)
 	verbs = slices.Compact(verbs)
 	if g.refs.pushed(context.WithoutCancel(s.ctx), s.dir, s.env) {
@@ -928,6 +949,7 @@ type launched struct {
 	Attempt
 	stdout, stderr string // files
 	raw            []byte // the end of a failed claude attempt's JSON
+	writesFile     string
 }
 
 func (a *launched) quota() bool { return a.Class == ClassProvider && a.Detail == "quota" }
@@ -993,7 +1015,12 @@ func (s *stage) attempt(c Connection, pool string, g *writeGuard, buffered bool)
 		defer errFile.Close()
 		stdout, stderr = outFile, errFile
 	}
-	s.launch(a, c, g, stdout, stderr)
+	s.checkGuard()
+	if s.result.Mutated != "" {
+		a.ExitCode = ExitConfigMutated
+	} else {
+		s.launch(a, c, g, stdout, stderr)
+	}
 	if a.TimedOut {
 		// A killed runner may have left half a line.
 		fmt.Fprintf(stderr, "\npipeline-agent: reason=stage-timeout role=%s after_s=%s\n", s.req.Role, seconds(c.Timeout))
@@ -1010,6 +1037,12 @@ func (s *stage) attempt(c Connection, pool string, g *writeGuard, buffered bool)
 	}
 	if buffered {
 		replay(s.req.Stderr, a.stderr)
+	}
+	if g != nil {
+		a.writesFile = g.journal
+		if s.req.Driven && a.ExitCode == 0 {
+			s.result.Wrote = s.wrote(g)
+		}
 	}
 	s.record(a, configured)
 	return a
@@ -1028,7 +1061,8 @@ func (s *stage) record(a *launched, configured string) {
 		figure(u.InputTokens), figure(u.OutputTokens), figure(u.CacheWriteTokens), figure(u.CacheReadTokens))
 	s.result.Attempts = append(s.result.Attempts, a.Attempt)
 	s.result.Canceled = s.result.Canceled || a.Canceled
-	s.observe(Event{Kind: EventAttempt, Attempt: a.Attempt})
+	s.checkGuard()
+	s.observe(Event{Kind: EventAttempt, Attempt: a.Attempt, WritesFile: a.writesFile})
 	if a.ExitCode == 0 && s.marks.Path != "" {
 		if model := cmp.Or(configured, a.Usage.Model); model != "" {
 			if err := s.marks.ClearModel(a.Account, model); err != nil {
@@ -1036,7 +1070,6 @@ func (s *stage) record(a *launched, configured string) {
 			}
 		}
 	}
-	s.checkGuard()
 }
 
 // launch starts the runner, waits for it and reads its usage.
@@ -1051,6 +1084,9 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 	if err != nil {
 		fail(1, "%v", err)
 		return
+	}
+	if c.Runner == Claude && s.req.NativeProgram != "" {
+		inv.argv = s.nativePermissions(inv.argv, c)
 	}
 	a.Effort = inv.effort
 	for _, entry := range inv.env {
@@ -1094,6 +1130,7 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 		slot, err := s.r.Providers.Acquire(a.Account)
 		if errors.Is(err, ErrProviderFull) {
 			fail(ExitGaveUp, "provider-slot-full")
+			s.result.Wait = &ProviderWait{Reason: "provider-slot", RetryAfter: 1, Account: a.Account}
 			return
 		}
 		if err != nil {
@@ -1107,6 +1144,14 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 	}
 	if _, err := lookPath(inv.argv[0], s.dir, env); err == nil {
 		s.observe(Event{Kind: EventLaunch, Attempt: a.Attempt})
+		// A retry observer can run a post-stage hook between attempts.
+		if a.Index > 1 {
+			s.checkGuard()
+			if s.result.Mutated != "" {
+				a.ExitCode = ExitConfigMutated
+				return
+			}
+		}
 	}
 
 	a.Started = time.Now()
@@ -1124,7 +1169,7 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 	case err != nil && !out.Canceled && !out.Started:
 		fail(out.ExitCode, "%v", err)
 	case err != nil && !out.Canceled:
-		s.warn("the runner's output could not be copied: %v", err)
+		fail(1, "the runner's output could not be copied: %v", err)
 	}
 	if limited && out.Started && a.ExitCode == 0 {
 		_ = s.r.Providers.Worked(a.Account, a.Started, out.Elapsed) // the work keeps its status
@@ -1381,11 +1426,13 @@ func (s *stage) finish() {
 // checkGuard looks for a changed configuration file. It runs after every
 // attempt, so neither a retry nor a checkpoint follows one that changed it.
 func (s *stage) checkGuard() {
-	for i, file := range s.req.GuardFiles {
-		if s.result.Mutated == "" && i < len(s.sums) && fileSum(file) != s.sums[i] &&
-			(s.req.GuardAllows == nil || !s.req.GuardAllows(file)) {
-			s.result.Mutated = file
+	if s.result.Mutated == "" && s.req.CheckPolicy != nil && s.ctx.Err() == nil {
+		if err := s.req.CheckPolicy(s.ctx); err != nil && s.ctx.Err() == nil {
+			s.result.Mutated = "run-policy"
 		}
+	}
+	if s.result.Mutated == "" {
+		s.result.Mutated = s.req.ChangedFile()
 	}
 }
 

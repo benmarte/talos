@@ -10,6 +10,36 @@ import (
 	"testing"
 )
 
+func TestOwnerGateMarkerRestrictedToIssueSync(t *testing.T) {
+	c := client(t, `{"design":{"approval":"owner"},"vcs":{"provider":"github-api","repo":"o/r"},"base_branch":"main"}`,
+		"GH_TOKEN=fixture", "TALOS_DESIGN_SYNC=1")
+	writes := 0
+	c.connect = func(name string, o options) (adapter, error) {
+		o.Client.Transport = pullTransport(func(r *http.Request) *http.Response {
+			if r.Method == "GET" && r.URL.Path == "/repos/o/r/issues/7" {
+				return pullAnswer(200, `{"number":7,"state":"open"}`)
+			}
+			if r.Method != "POST" || r.URL.Path != "/repos/o/r/issues/7/comments" {
+				t.Fatalf("unexpected dispatch: %s %s", r.Method, r.URL.Path)
+			}
+			writes++
+			return pullAnswer(201, `{"id":123,"html_url":"https://github.com/o/r/issues/7#issuecomment-123"}`)
+		})
+		return connect(name, o)
+	}
+	args := []string{"7", "<!-- talos:owner-design -->"}
+	trusted := WithDesignSync(t.Context())
+	if _, err := c.Do(trusted, "comment-issue", args, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do(trusted, "comment-pr", args, nil); err == nil {
+		t.Fatal("issue sync authorized a PR marker")
+	}
+	if _, err := c.Do(t.Context(), "comment-issue", args, nil); err == nil || writes != 1 {
+		t.Fatalf("owner gate leaked across requests: %v, writes=%d", err, writes)
+	}
+}
+
 func TestSpecReviewAndIdentityNoticesAreRequestScoped(t *testing.T) {
 	for _, host := range []string{"github-api", "gitlab"} {
 		t.Run(host, func(t *testing.T) {

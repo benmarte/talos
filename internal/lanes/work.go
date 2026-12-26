@@ -526,10 +526,11 @@ func showPaths(paths []string) string {
 
 // CheckpointOptions say what Checkpoint records and whether it pushes.
 type CheckpointOptions struct {
-	Local  bool          // commit, but do not push
-	Runner string        // else TALOS_RUNNER of the environment
-	Model  string        // else TALOS_MODEL of the environment
-	Update HandoffUpdate // fields left out keep their previous value
+	Local         bool          // commit, but do not push
+	Runner        string        // else TALOS_RUNNER of the environment
+	Model         string        // else TALOS_MODEL of the environment
+	Update        HandoffUpdate // fields left out keep their previous value
+	InvalidUpdate bool          // reject only the handoff, after preserving the work
 }
 
 // CheckpointResult is what Checkpoint did. It is valid beside an error that is
@@ -649,6 +650,7 @@ type Handoff struct {
 // HandoffUpdate changes a handoff. A nil field is left as it was; an empty list
 // is a value.
 type HandoffUpdate struct {
+	ClearLastVerify   bool // explicit JSON null; omission retains the last result
 	Stage             *string
 	CriteriaDone      []int
 	CriteriaRemaining []int
@@ -841,6 +843,9 @@ func hasKeys(object map[string]json.RawMessage, required, known []string) bool {
 }
 
 func (r *Repo) writeHandoff(dir string, issue int, branch, head string, opts CheckpointOptions) error {
+	if opts.InvalidUpdate || opts.Update.ClearLastVerify && opts.Update.LastVerify != nil {
+		return refuse("handoff", "invalid handoff input")
+	}
 	h, err := r.loadHandoff(dir, issue)
 	if err != nil || h.Branch != branch {
 		h = Handoff{Stage: "checkpoint", CriteriaDone: []int{}, CriteriaRemaining: []int{}, Decisions: []string{}}
@@ -855,7 +860,9 @@ func (r *Repo) writeHandoff(dir string, issue int, branch, head string, opts Che
 	if update.CriteriaRemaining != nil {
 		h.CriteriaRemaining = update.CriteriaRemaining
 	}
-	if update.LastVerify != nil {
+	if update.ClearLastVerify {
+		h.LastVerify = nil
+	} else if update.LastVerify != nil {
 		verify := *update.LastVerify
 		if verify.Failing == nil {
 			verify.Failing = []string{}

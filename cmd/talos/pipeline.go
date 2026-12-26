@@ -6,31 +6,127 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/benmarte/talos/internal/bookkeeping"
+	"github.com/benmarte/talos/internal/criteria"
 	"github.com/benmarte/talos/internal/engine"
 	"github.com/benmarte/talos/internal/router"
 )
 
+func pipelineStop(out io.Writer, reason string, code int) int {
+	fmt.Fprintln(out, "stop reason="+reason)
+	return code
+}
+
 func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	verb, rest := args[0], args[1:]
-	summary := false
+	var action manualAction
+	var issues []int
+	var summary bool
+	write := true
 	switch verb {
 	case "state":
+		write = false
 		summary = len(rest) == 1 && rest[0] == "--summary"
 		if len(rest) != 0 && !summary {
-			fmt.Fprintln(stdout, "stop reason=usage")
-			return 2
+			return pipelineStop(stdout, "usage", 2)
 		}
 	case "gate":
-		if len(rest) == 0 || rest[0] != "merge" {
-			fmt.Fprintln(stdout, "stop reason=usage")
-			return 2
+		if len(rest) == 0 {
+			return pipelineStop(stdout, "usage", 2)
 		}
-		rest = rest[1:]
+		verb, rest = rest[0], rest[1:]
+		switch verb {
+		case "merge":
+		case "fix-round":
+			ask, ok := fixRoundArgs(rest)
+			if !ok {
+				return pipelineStop(stdout, "usage", 2)
+			}
+			action.issue, action.gate = ask.Issue, &ask
+		default:
+			return pipelineStop(stdout, "usage", 2)
+		}
+	case "done":
+		// Validate the entire request before reading a file or waiting on stdin.
+		done, refusal := bookkeeping.DoneArgs(rest, func(name string) ([]byte, error) {
+			action.file = name
+			return nil, nil
+		})
+		if refusal != nil {
+			fmt.Fprint(stdout, refusal.Output)
+			return refusal.Exit
+		}
+		action.issue, action.done = done.Issue, &done
+	case "claim", "next":
+		if verb == "next" {
+			if len(rest) == 0 {
+				break
+			}
+			if len(rest) != 2 || rest[0] != "--issue" {
+				return pipelineStop(stdout, "usage", 2)
+			}
+			rest = rest[1:]
+		}
+		if len(rest) != 1 {
+			return pipelineStop(stdout, "usage", 2)
+		}
+		n, err := router.ParseIssue(rest[0])
+		if err != nil {
+			return pipelineStop(stdout, "usage", 2)
+		}
+		action.issue = n
+	case "lease":
+		if len(rest) != 1 || rest[0] != "prune" {
+			return pipelineStop(stdout, "usage", 2)
+		}
+	case "criteria":
+		// Parsing a spec or a test transcript needs neither a provider nor
+		// a readable local profile. Unknown verbs also stop here.
+		if len(rest) == 0 {
+			return runCriteria(ctx, &criteria.Engine{}, rest, os.Stdin, stdout, stderr)
+		}
+		switch rest[0] {
+		case "qa-run", "label-check", "red-check":
+		case "test-audit":
+			write = slices.Contains(rest, "--file-issues")
+		case "test-budget", "test-footprint", "spec-usable", "placement", "revise-spec":
+			write = false
+		default:
+			return runCriteria(ctx, &criteria.Engine{}, rest, os.Stdin, stdout, stderr)
+		}
+	case "verify":
+		write = false
+	case "worktree":
+		if len(rest) == 0 {
+			return pipelineStop(stdout, "usage", 2)
+		}
+		switch rest[0] {
+		case "list", "status", "handoff", "save-covers":
+			write = false
+		}
+	case "sweep":
+		for _, arg := range rest {
+			issue, err := router.ParseIssue(arg)
+			if err != nil {
+				return pipelineStop(stdout, "usage", 2)
+			}
+			issues = append(issues, issue)
+		}
+	case "post-merge":
+		if len(rest) < 2 {
+			return pipelineStop(stdout, "usage", 2)
+		}
 	}
-
+	if write && os.Getenv("TALOS_RESULT_READONLY") == "1" {
+		return pipelineStop(stdout, "result-readonly", 1)
+	}
+	if ctx.Err() != nil {
+		return pipelineStop(stdout, "interrupted", 130)
+	}
 	env := os.Environ()
 	cfg, code := loadConfig(ctx, env, stderr, true)
 	if code != 0 {
@@ -55,8 +151,22 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	switch verb {
 	case "prompt":
 		return runPromptCommand(ctx, e, rest, stdout, stderr)
-	case "gate":
+	case "merge":
 		return runMergeGate(ctx, e, rest, stdout, stderr)
+	case "post-merge":
+		return e.PostMerge(ctx, rest, stdout, stderr)
+	case "sweep":
+		return e.Sweep(ctx, issues, stdout, stderr)
+	case "worktree":
+		return runWorktreeCommand(ctx, e, rest, stdout, stderr)
+	case "verify":
+		return runVerifyCommand(ctx, e, rest, stdout, stderr)
+	case "criteria":
+		return runCriteria(ctx, e.Criteria(), rest, os.Stdin, stdout, stderr)
+	case "claim":
+		return writeClaim(stdout, e.Claim(ctx, action.issue))
+	case "lease", "next", "done", "fix-round":
+		return action.run(ctx, e, verb, rest, stdout, stderr)
 	}
 	state, err := e.Collect(ctx, 0)
 	if err != nil {

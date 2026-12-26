@@ -707,6 +707,7 @@ type StartOptions struct {
 	Visible  bool   // map.enabled: whether the dashboard may show and stop it
 	Slug     string // see ProjectSlug
 	StateDir string // see StateDir: the repo-wide stop request and the status file
+	Worktree string // checkout the watcher records; empty inherits the driver's cwd
 	Since    int64  // the run's start in Unix nanoseconds
 	// Watcher is the program and arguments that end in a call of Watch, such as
 	// {exe, "run-watch"}. It is started without a shell, as a child of the driver.
@@ -796,6 +797,7 @@ func (s Store) startWatcher(ctx context.Context, o StartOptions, detached bool) 
 	}
 	defer ready.Close()
 	cmd := exec.Command(o.Watcher[0], o.Watcher[1:]...)
+	cmd.Dir = o.Worktree
 	cmd.ExtraFiles = []*os.File{answer} // readyFD
 	// Only what it needs: the driver's credentials are none of its business.
 	for _, key := range []string{"PATH", "HOME", "USER", "LOGNAME", "TMPDIR"} {
@@ -887,6 +889,35 @@ func (d *Driver) StopFile() string {
 // Detached reports whether Detach started this run. Such a run is one bounded
 // invocation: it never sleeps on a wait to try again.
 func (d *Driver) Detached() bool { return d.detached }
+
+// MoveWorktree keeps StopCheckout's private proof in step with a driver that
+// moves its PID record between a lane and the checkout it was launched from.
+// Neither the watcher nor its lifetime lock changes.
+func (d *Driver) MoveWorktree(from, to string) error {
+	if d.dir == "" || from == to {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.finished || !filepath.IsAbs(to) {
+		return ErrInvalid
+	}
+	path := filepath.Join(d.dir, "info")
+	text, err := fileText(path)
+	if err != nil {
+		return err
+	}
+	value, err := parseJSON([]byte(text))
+	info, ok := value.(object)
+	if err != nil || !ok {
+		return ErrInvalid
+	}
+	pid, ok := integer(info.get("pid"))
+	if !ok || pid != int64(os.Getpid()) || info.get("id") != d.ID() || info.get("worktree") != from {
+		return ErrInvalid
+	}
+	return replaceFile(filepath.Join(d.dir, "info.tmp"), path, pythonJSON(info.set("worktree", to)))
+}
 
 // Stage records what the run begins now: a role, ci, merge or wait-<reason>. Call
 // it before the dispatch. An error leaves the old stage shown and is no reason to
@@ -1293,16 +1324,17 @@ func watch(spec watchSpec, ready *os.File) error {
 	if err := replaceFile(filepath.Join(dir, "log.tmp"), filepath.Join(dir, "log"), fmt.Sprintf("admitted %d\n", rec.Issue)); err != nil {
 		return err
 	}
+	// Leave the lane before publishing admission: it may be retired by
+	// the driver's exit hooks, and StopCheckout verifies the watcher's cwd.
+	if err := os.Chdir(dir); err != nil {
+		return err
+	}
 	if err := indexLive(base, id); err != nil {
 		return err
 	}
 	kept = true
 	fmt.Fprintf(ready, "run %s\n", id)
 	ready.Close()
-	// A lane home may be retired by its driver's exit hooks.
-	if err := os.Chdir(dir); err != nil {
-		return err
-	}
 	exited, err := driver.wait(true, -1)
 	if err != nil {
 		return err

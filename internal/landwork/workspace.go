@@ -4,9 +4,6 @@ package landwork
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
 
 	"github.com/benmarte/talos/internal/board"
 	"github.com/benmarte/talos/internal/config"
@@ -28,39 +25,7 @@ var _ landing.Workspace = (*Workspace)(nil)
 // New uses a Repo opened with GitEnv, so checkout, pull and worktree cleanup
 // have the same hook policy as the branch sync.
 func New(repo *lanes.Repo, c *config.Config, client *provider.Client, b *board.Board, env []string) *Workspace {
-	return &Workspace{repo: repo, cfg: c, client: client, board: b, env: GitEnv(env)}
-}
-
-// GitEnv appends command-scope settings after the caller's Git settings.
-// Leave Git a fatal configuration error rather than drop a malformed count
-// and silently run with a different configuration.
-func GitEnv(env []string) []string {
-	if env == nil {
-		env = os.Environ()
-	}
-	out := make([]string, 0, len(env)+5)
-	count := 0
-	for _, entry := range env {
-		key, value, _ := strings.Cut(entry, "=")
-		switch key {
-		case "GIT_CONFIG_COUNT":
-			n, err := strconv.ParseUint(value, 10, 31)
-			if err != nil || n > uint64(len(env)/2) {
-				return append(out, "GIT_CONFIG_COUNT=invalid")
-			}
-			count = int(n)
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS":
-			continue
-		default:
-			out = append(out, entry)
-		}
-	}
-	for _, setting := range [][2]string{{"core.hooksPath", os.DevNull}, {"core.fsmonitor", "false"}} {
-		i := strconv.Itoa(count)
-		out = append(out, "GIT_CONFIG_KEY_"+i+"="+setting[0], "GIT_CONFIG_VALUE_"+i+"="+setting[1])
-		count++
-	}
-	return append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(count))
+	return &Workspace{repo: repo, cfg: c, client: client, board: b, env: lanes.GitEnv(env)}
 }
 
 func (w *Workspace) ToBase(ctx context.Context, issue int, landingHead string) landing.Checkout {

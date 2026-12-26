@@ -13,6 +13,20 @@ import (
 
 type noticesKey struct{}
 type designReviewKey struct{}
+type designSyncKey struct{}
+type evidenceHeadKey struct{}
+
+// WithEvidenceHead binds an attachment to the tested revision. The provider
+// compares it with the live head immediately before publishing evidence.
+func WithEvidenceHead(ctx context.Context, head string) context.Context {
+	return context.WithValue(ctx, evidenceHeadKey{}, head)
+}
+
+// WithDesignSync authorizes the owner-gate synchronizer's issue note and
+// label operations. It never authorizes PRs or other kinds of writes.
+func WithDesignSync(ctx context.Context) context.Context {
+	return context.WithValue(ctx, designSyncKey{}, true)
+}
 
 // WithNotices delivers successful provider diagnostics one line at a time,
 // separately from stdout. Failed verbs carry their diagnostics in the error.

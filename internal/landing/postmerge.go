@@ -270,6 +270,8 @@ type bookkeeping struct {
 	rec  *Record
 	who  trustSet
 	out  PostMerge
+	// A manual run holds the base lock but writes only its own receipt.
+	manual *manualRun
 	// open is the open-issue list of the comment phase, nil until it is read.
 	open map[int][]string
 	// comments keeps each issue's thread for its design line.
@@ -335,7 +337,15 @@ func (b *bookkeeping) mark(issue int, step Step) bool {
 		return true
 	}
 	steps := b.rec.Steps + "," + strconv.Itoa(issue) + "." + string(step)
-	if saveRecord(b.lock.paths.record, b.lock.lock, b.rec, steps) != nil {
+	path := b.lock.paths.record
+	if b.manual != nil {
+		if !absent(path) {
+			b.warn("landing-write-failed", issue)
+			return false
+		}
+		path = b.manual.path
+	}
+	if saveRecord(path, b.lock.lock, b.rec, steps) != nil {
 		b.warn("landing-write-failed", issue)
 		return false
 	}
@@ -346,6 +356,13 @@ func (b *bookkeeping) mark(issue int, step Step) bool {
 // absence, and an unreadable label set never proves that an open issue has not
 // been queued again.
 func (b *bookkeeping) state(ctx context.Context, issue int, fresh bool) issueState {
+	if m := b.manual; m != nil {
+		state, lead := b.manualIssue(ctx, issue)
+		if m.Member && lead != m.lead || !m.Member && lead != 0 || !b.allowed(ctx, issue) {
+			return issueUnknown
+		}
+		return state
+	}
 	var labels []string
 	if b.s.cfg.github() {
 		if fresh {
@@ -414,7 +431,7 @@ func openIssues(out string) map[int][]string {
 // reopened reports an issue somebody wants worked on again: queued, or, where a
 // reopen can be told, open after a recorded close.
 func (b *bookkeeping) reopened(issue int, state issueState) bool {
-	return state == issueReady || state == issueOpen && b.s.cfg.github() && b.rec.Has(issue, StepClosed)
+	return state == issueReady || state == issueOpen && (b.manual != nil || b.s.cfg.github()) && b.rec.Has(issue, StepClosed)
 }
 
 func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
@@ -443,7 +460,10 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 		mode, marker = StepPartOf, "<!-- talos:part-of pr="+pr+" -->"
 	}
 	started := b.rec.Has(n, StepCloses) || b.rec.Has(n, StepPartOf)
-	if mode == "" || started && !b.rec.Has(n, mode) {
+	// A member must be explicitly closed by this PR. The provider also
+	// answers part-of for issues it does not mention at all.
+	unlinked := b.manual != nil && mode == StepPartOf && (b.manual.Member || state == issueClosed)
+	if mode == "" || started && !b.rec.Has(n, mode) || unlinked {
 		b.out.Warnings = append(b.out.Warnings, Warning{Reason: "closing-unverified", Issue: n, PR: b.rec.PR})
 		return false
 	}
@@ -463,6 +483,12 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 	}
 	b.comments[n] = thread
 	if b.rec.Has(n, mode) {
+		// A manual receipt reserves the comment before sending. Recover only
+		// from the provider's trusted marker, never by resending it.
+		if b.manual != nil && b.who.count(thread, marker) == 0 {
+			b.warn("comment-failed", n)
+			return false
+		}
 		return true
 	}
 	if b.who.count(thread, marker) > 0 {
@@ -471,10 +497,16 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 			return false
 		}
 	} else if b.s.cfg.str("comments.header") != "" {
+		if b.manual != nil && (!b.allowed(ctx, n) || !b.mark(n, mode)) {
+			return false
+		}
 		if !b.comment(ctx, n, mode, marker) {
 			b.warn("comment-failed", n)
 			return false
 		}
+	} else if b.manual != nil {
+		b.warn("comment-failed", n)
+		return false
 	}
 	return b.mark(n, mode)
 }
@@ -502,7 +534,12 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 		return true
 	}
 	try := Step("-first")
-	if b.rec.Has(n, step+"-second") {
+	// Outside the merge journal a failed write has no safe retry budget.
+	if b.manual != nil && !b.allowed(ctx, n) {
+		b.warn("issue-owner-unverified", n)
+		return false
+	}
+	if b.manual != nil || b.rec.Has(n, step+"-second") {
 		try = "-last"
 	} else if b.rec.Has(n, step+"-first") {
 		try = "-second"
@@ -577,6 +614,10 @@ func (b *bookkeeping) complete(ctx context.Context, n int) {
 		}
 	}
 	if !b.rec.Has(n, StepRemoved) {
+		if b.manual != nil && !b.allowed(ctx, n) {
+			b.warn("issue-owner-unverified", n)
+			return
+		}
 		saved, err := b.s.opt.Workspace.RemoveWorktrees(ctx, n)
 		b.out.SavedWork = append(b.out.SavedWork, saved...)
 		if err != nil {
@@ -587,7 +628,8 @@ func (b *bookkeeping) complete(ctx context.Context, n int) {
 			return
 		}
 	}
-	if b.s.cfg.is("roles.designer", "true") && !b.rec.Has(n, StepDesign) {
+	if b.s.cfg.is("roles.designer", "true") && !b.rec.Has(n, StepDesign) &&
+		(b.manual == nil || !b.manual.Heal && b.manual.first) {
 		if !b.mark(n, StepDesign) {
 			return
 		}
@@ -616,13 +658,37 @@ func (b *bookkeeping) close(ctx context.Context, n int) bool {
 	if state == issueClosed && !b.mark(n, StepClosed) {
 		return false
 	}
+	retry := b.rec.Has(n, StepRetry)
 	if !b.rec.Has(n, StepClosed) {
+		// The manual path has no outstanding merge intent to recover. A
+		// previously reserved close may still be in flight, even on an open
+		// read. Only a subsequently observed closure settles it.
+		if b.manual != nil {
+			if retry {
+				b.warn("close-failed", n)
+				return false
+			}
+			r := b.s.do(ctx, nil, "pr-closes-issue", strconv.Itoa(b.rec.PR), strconv.Itoa(n))
+			if r.code != 0 || r.out != "closes" {
+				b.warn("closing-unverified", n)
+				return false
+			}
+			if !b.mark(n, StepRetry) {
+				return false
+			}
+		}
 		args := []string{strconv.Itoa(n), "--no-comment"}
 		var r reply
 		if b.s.cfg.str("vcs.provider") == "azure" { // its close also strips tags
 			r = b.s.locked(ctx, b.lock.paths, nil, "close-issue", args...)
 		} else {
 			r = b.s.do(ctx, nil, "close-issue", args...)
+		}
+		if r.code == 0 && b.manual != nil {
+			if observed, _ := b.manualIssue(ctx, n); observed != issueClosed {
+				b.warn("issue-state-unverified", n)
+				return false
+			}
 		}
 		if r.code != 0 {
 			b.warn("close-failed", n)
@@ -635,7 +701,7 @@ func (b *bookkeeping) close(ctx context.Context, n int) bool {
 			return false
 		}
 	}
-	if b.rec.Has(n, StepRetry) || b.rec.Has(n, StepSilent) {
+	if retry && (b.manual == nil || b.rec.Has(n, StepLabelled+"-last")) || b.rec.Has(n, StepSilent) {
 		if !b.optional(ctx, n, StepCleared, "") {
 			return false
 		}
@@ -674,6 +740,12 @@ func (b *bookkeeping) once(ctx context.Context, n int, step Step, d Due) {
 		return
 	}
 	d.Issue, d.PR = n, b.rec.PR
+	// A member can be ours even when the lead is not. Never use that
+	// member's bookkeeping to upsert a comment on another operator's PR.
+	if m := b.manual; m != nil && m.Member && d.Kind == DueSpend && !b.allowed(ctx, m.lead) {
+		b.warn("spend-upsert-failed", n)
+		return
+	}
 	b.hand(ctx, d)
 }
 
@@ -697,21 +769,25 @@ var placeholderRE = regexp.MustCompile(`\$(?:(\$)|([_A-Za-z][_A-Za-z0-9]*)|\{([_
 // closedComment renders issue-closed.md. A template that is missing or cannot
 // render gives the inline body of the stage comment convention.
 func (s *Service) closedComment(issue, pr int) string {
+	return s.orchestratorComment("issue-closed", issue, pr, "CLOSED", "all stages passed", "")
+}
+
+func (s *Service) orchestratorComment(template string, issue, pr int, verdict, summary, details string) string {
 	vars := map[string]string{
 		"HEADER":  strings.ReplaceAll(s.cfg.str("comments.header"), "{role}", "orchestrator"),
 		"ISSUE":   "#" + strconv.Itoa(issue),
 		"PR":      "PR #" + strconv.Itoa(pr),
-		"VERDICT": "CLOSED",
-		"SUMMARY": "all stages passed",
-		"DETAILS": "",
+		"VERDICT": verdict,
+		"SUMMARY": summary,
+		"DETAILS": details,
 	}
 	dir := s.cfg.str("comments.templates_dir")
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(s.opt.Root, dir)
 	}
-	name := filepath.Join(dir, "issue-closed.md")
+	name := filepath.Join(dir, template+".md")
 	if fi, err := os.Stat(name); err != nil || !fi.Mode().IsRegular() {
-		name = filepath.Join(s.opt.Root, ".claude", "talos", "templates", "comments", "issue-closed.md")
+		name = filepath.Join(s.opt.Root, ".claude", "talos", "templates", "comments", template+".md")
 	}
 	if fi, err := os.Stat(name); err == nil && fi.Mode().IsRegular() && fi.Size() <= maxTemplate {
 		if text, err := os.ReadFile(name); err == nil {
@@ -720,7 +796,11 @@ func (s *Service) closedComment(issue, pr int) string {
 			}
 		}
 	}
-	return vars["HEADER"] + "\n\n" + vars["VERDICT"] + " - " + vars["SUMMARY"]
+	body := vars["HEADER"] + "\n\n" + verdict + " - " + summary
+	if details != "" {
+		body += "\n\n" + details
+	}
+	return body
 }
 
 // substitute is Python's string.Template.substitute: one unknown name or stray
@@ -894,6 +974,28 @@ func (b *bookkeeping) siblings(ctx context.Context) {
 
 func (b *bookkeeping) sibling(ctx context.Context, pr int) string {
 	id := strconv.Itoa(pr)
+	if m := b.manual; m != nil {
+		r := b.s.do(ctx, nil, "pr-head-ref", id)
+		match := issueBranchRE.FindStringSubmatch(r.out)
+		if r.code != 0 || match == nil {
+			return "unverified"
+		}
+		n, err := strconv.Atoi(match[1])
+		if err != nil || n <= 0 || !b.allowed(ctx, n) {
+			return "unverified"
+		}
+		fresh, ok, err := m.lease.take(ctx, n)
+		if err != nil || !ok {
+			return "unverified"
+		}
+		if fresh {
+			defer func() {
+				if m.lease.releaseOwn(context.WithoutCancel(ctx), n) != nil {
+					b.warn("lease-release-failed", n)
+				}
+			}()
+		}
+	}
 	known := false
 	if b.s.cfg.github() {
 		if r := b.s.do(ctx, nil, "conflict-files", id); r.code == 0 {
@@ -912,7 +1014,9 @@ func (b *bookkeeping) sibling(ctx context.Context, pr int) string {
 			return "unverified"
 		}
 	}
-	via, err := b.s.syncBase(ctx, pr, true)
+	// A manual reconciliation cannot distinguish a failed mechanical push
+	// from a lost acknowledgement. Do not follow it with a second write.
+	via, err := b.s.syncBase(ctx, pr, b.manual == nil)
 	if err != nil || b.s.do(ctx, nil, "pr-mergeable", id).code == 1 {
 		return "developer"
 	}

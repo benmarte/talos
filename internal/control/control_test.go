@@ -24,6 +24,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "run-watch":
+			if len(os.Args) == 3 {
+				go crashOnMark(os.Args[2])
+			}
 			os.Exit(Watch())
 		case "run":
 			os.Exit(testDriver(os.Args[2:]))
@@ -34,8 +37,17 @@ func TestMain(m *testing.M) {
 
 const (
 	envTestDir  = "CONTROL_TEST_DIR"  // where the driver leaves its marks
-	envTestMode = "CONTROL_TEST_MODE" // child, stubborn or empty
+	envTestMode = "CONTROL_TEST_MODE" // child, stubborn, crash or empty
 )
+
+// Only the synthetic process itself sends SIGKILL, never the test to a PID
+// read from a record.
+func crashOnMark(path string) {
+	for !exists(path) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	syscall.Kill(os.Getpid(), syscall.SIGKILL)
+}
 
 // testDriver does what the coordinator's driver does around one stage, which lasts
 // until the file "release" appears.
@@ -74,8 +86,13 @@ func testDriver(args []string) int {
 		return fail(err)
 	}
 	program := []string{os.Args[0], "run"}
+	watcher := []string{os.Args[0], "run-watch"}
+	if mode == "crash" {
+		watcher = append(watcher, filepath.Join(marks, "kill-watcher"))
+		go crashOnMark(filepath.Join(marks, "kill-driver"))
+	}
 	d, err := store.Start(context.Background(), StartOptions{Issue: issue, Visible: true, Slug: "acme/app", StateDir: state,
-		Since: since, Watcher: []string{os.Args[0], "run-watch"}, Program: program})
+		Since: since, Watcher: watcher, Program: program})
 	if err != nil {
 		if d.Detached() {
 			fmt.Println(UnavailableLine)
@@ -614,8 +631,8 @@ func TestStopNowKillsWhatIgnoresTerm(t *testing.T) {
 
 func TestDeadDriverIsInterrupted(t *testing.T) {
 	c := newClone(t, filepath.Join(t.TempDir(), "home"))
-	rec := c.detach(t, 9, "")
-	must(t, syscall.Kill(rec.PID, syscall.SIGKILL))
+	rec := c.detach(t, 9, "crash")
+	write(t, filepath.Join(c.marks, "kill-driver"), "")
 	until(t, "the watcher recorded it", func() bool { return !alive(rec.Watcher) })
 	if got := c.status(t, rec.ID); got.Status != StatusInterrupted || got.Result != "" {
 		t.Errorf("ended as %q, %q", got.Status, got.Result)
@@ -639,9 +656,15 @@ func TestDeadDriverIsInterrupted(t *testing.T) {
 
 func TestDeadWatcherAndDriver(t *testing.T) {
 	c := newClone(t, filepath.Join(t.TempDir(), "home"))
-	rec := c.detach(t, 9, "")
-	must(t, syscall.Kill(rec.Watcher, syscall.SIGKILL))
-	must(t, syscall.Kill(rec.PID, syscall.SIGKILL))
+	rec := c.detach(t, 9, "crash")
+	write(t, filepath.Join(c.marks, "kill-watcher"), "")
+	// On Linux the thread-group leader can be a zombie while another
+	// thread still holds the watcher's live lock. Wait for both proofs
+	// before killing the driver, so no watcher can write its end.
+	until(t, "the watcher left and released its live lock", func() bool {
+		return !alive(rec.Watcher) && !c.status(t, rec.ID).Live()
+	})
+	write(t, filepath.Join(c.marks, "kill-driver"), "")
 	until(t, "both are gone", func() bool { return !alive(rec.PID) && !alive(rec.Watcher) })
 	if got := c.status(t, rec.ID); got.Status != StatusStale || got.Live() {
 		t.Errorf("status %q", got.Status)
