@@ -31,6 +31,8 @@ func TestRejectNonLoopbackBind(t *testing.T) {
 
 func TestAccessBoundary(t *testing.T) {
 	d := &dashboard{host: "127.0.0.1:7410", localhost: "localhost:7410", bootstrap: token(), session: token()}
+	home:=t.TempDir()
+	if err:=d.initSettings(t.Context(),Options{Dir:home,Env:[]string{"TALOS_HOME="+home,"HOME="+home,"GIT_CONFIG_NOSYSTEM=1"}});err!=nil{t.Fatal(err)}
 	get := func(path string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "http://"+d.host+path, nil)
 		r.RemoteAddr = "127.0.0.1:53000"

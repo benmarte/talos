@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"io"
-	"os"
+	"slices"
 
 	"github.com/benmarte/talos/internal/analytics"
 	"github.com/benmarte/talos/internal/config"
@@ -25,9 +25,12 @@ func reportWithQuality(ctx context.Context, args []string, stdout, stderr io.Wri
 	source.Quality = quality
 	if args[0] != "replay" && args[0] != "effectiveness" {
 		source.Dir = "."
-		source.Env = lanes.GitEnv(os.Environ())
+		source.Env = lanes.GitEnv(pipelineEnvironment(args[0] == "retro" && !slices.Contains(args, "--propose")))
 		source.LoadConfig = func() (*config.Config, int) {
 			cfg, code := loadConfig(ctx, source.Env, stderr, true)
+			if code != 0 && (args[0] == "summary" || args[0] == "score") {
+				return nil, pipelineStop(stdout, "config-unreadable", 1)
+			}
 			if code == 0 && expected != "" {
 				if sum, err := qualityConfig(cfg); err != nil || sum != expected {
 					return nil, 1

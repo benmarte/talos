@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -22,6 +21,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/benmarte/talos/internal/provider/proposal"
 )
 
 const (
@@ -2270,12 +2271,9 @@ type designState struct {
 }
 
 var (
-	stateMark    = regexp.MustCompile(`<!-- talos:design-state ([A-Za-z0-9+/=]+) -->`)
-	stateLine    = regexp.MustCompile(`(?m)^<!-- talos:design-state ([A-Za-z0-9+/=]+) -->$`)
-	fileLine     = regexp.MustCompile(`^(?:- )?(!?)\[([^\]]*)\]\(([^)\s]*)\)$`)
-	missLine     = regexp.MustCompile(`^(?:- )?([A-Za-z0-9_.-]+): (not attached \(.*\))$`)
-	hashedUpload = regexp.MustCompile(`^[a-f0-9]{64}-[A-Za-z0-9_.-]+$`)
-	uploadURL    = regexp.MustCompile(`^https?://[^\s<>()]+$`)
+	stateMark = regexp.MustCompile(`<!-- talos:design-state ([A-Za-z0-9+/=]+) -->`)
+	fileLine  = regexp.MustCompile(`^(?:- )?(!?)\[([^\]]*)\]\(([^)\s]*)\)$`)
+	missLine  = regexp.MustCompile(`^(?:- )?([A-Za-z0-9_.-]+): (not attached \(.*\))$`)
 )
 
 func (s *designState) json() string {
@@ -2655,10 +2653,8 @@ func (c *call) guardDesign(body string, labels []string, onPR bool) int {
 // ── post-threat-model and post-design ────────────────────────────────────────
 
 var (
-	threatLine   = regexp.MustCompile(`(?m)^[ \t]*## Threat model[ \t]*$`)
-	designLine   = regexp.MustCompile(`(?m)^[ \t]*## Design[ \t]*$`)
-	headingTag   = regexp.MustCompile(`(?i)<h[1-6]\b`)
-	headingNoise = regexp.MustCompile("<[^<>]*>|[#*_`]")
+	threatLine = regexp.MustCompile(`(?m)^[ \t]*## Threat model[ \t]*$`)
+	designLine = regexp.MustCompile(`(?m)^[ \t]*## Design[ \t]*$`)
 )
 
 // postSection posts the latest spec with one more section under it, so that the
@@ -2690,7 +2686,7 @@ func (c *call) postSection() int {
 	if !pattern.MatchString(section) {
 		return c.fail(1, "pipeline-vcs: %s: the body has no `%s` line; nothing posted.", c.verb, heading)
 	}
-	if design && holdsThreat(section) {
+	if design && proposal.HoldsThreat(section) {
 		return c.fail(1, "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted.")
 	}
 	if c.dry {
@@ -2700,9 +2696,7 @@ func (c *call) postSection() int {
 	view := c.child("view-issue", n, "--spec")
 	view.review = "0"
 	if design {
-		if view.review = "history"; approval == "pm" || approval == "owner" {
-			view.review = "1"
-		}
+		view.review = proposal.ReviewMode(approval)
 	}
 	doc, ok := view.specDocument(n)
 	c.notes = append(c.notes, view.notes...)
@@ -2735,7 +2729,19 @@ func (c *call) postSection() int {
 		}
 		return 0
 	}
-	body, err := c.publishDesign(doc, spec, section, approval == "owner")
+	history := proposal.History{Azure: true, Owner: approval == "owner", Base: c.baseOrDefault(), Git: func(args ...string) string {
+		out, _, code := c.git(args...)
+		if code != 0 {
+			return ""
+		}
+		return string(out)
+	}}
+	history.Version, _ = doc.vals["design_version"].(int)
+	uploads, _ := doc.vals["design_comments"].([]any)
+	for _, upload := range uploads {
+		history.Note(str(upload.(*ordered).vals["body"]))
+	}
+	body, err := history.Publish(spec, section)
 	if err != nil {
 		c.say("pipeline-vcs: post-design: %s", err.Error())
 		return c.fail(1, "pipeline-vcs: post-design: could not read the spec of issue #%s; nothing posted.", n)
@@ -2752,229 +2758,6 @@ func (c *call) postSection() int {
 
 func unixLines(text string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-}
-
-// holdsThreat reports a section that reads as a threat model, or whose HTML
-// headings a work item would read back as one.
-func holdsThreat(section string) bool {
-	return slices.ContainsFunc(strings.Split(section, "\n"), func(line string) bool {
-		words := strings.Fields(html.UnescapeString(headingNoise.ReplaceAllString(line, " ")))
-		return headingTag.MatchString(line) || strings.ToLower(strings.Join(words, " ")) == "threat model"
-	})
-}
-
-var (
-	sectionHead  = regexp.MustCompile(`^ {0,3}##[ \t]+(.+?)\s*$`)
-	sectionFence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
-	versionLine  = regexp.MustCompile(`(?m)^Design v([1-9][0-9]{0,8})$`)
-	componentRef = regexp.MustCompile("(?m)^Components: `([^`\\r\\n]+)`[ \\t]+(\\S[^\\r\\n]*)$")
-)
-
-// specSections finds the Design and the Threat model section, outside code.
-func specSections(text string) (map[string][2]int, error) {
-	type head struct {
-		name string
-		at   int
-	}
-	heads, fence, pos := []head{}, "", 0
-	for _, line := range strings.SplitAfter(text, "\n") {
-		bare := strings.TrimRightFunc(line, unicode.IsSpace)
-		mark := sectionFence.FindStringSubmatch(line)
-		switch {
-		case fence != "":
-			if mark != nil && strings.HasPrefix(mark[1], fence) && strings.TrimSpace(line[len(mark[0]):]) == "" {
-				fence = ""
-			}
-		case mark != nil:
-			fence = mark[1]
-		default:
-			if m := sectionHead.FindStringSubmatch(bare); m != nil {
-				heads = append(heads, head{m[1], pos})
-			}
-		}
-		pos += len(line)
-	}
-	if fence != "" {
-		return nil, errors.New("unclosed code fence")
-	}
-	out := map[string][2]int{}
-	for i, h := range heads {
-		if h.name != "Design" && h.name != "Threat model" {
-			continue
-		}
-		if _, ok := out[h.name]; ok {
-			return nil, errors.New("duplicate " + h.name)
-		}
-		end := len(text)
-		if i+1 < len(heads) {
-			end = heads[i+1].at
-		}
-		out[h.name] = [2]int{h.at, end}
-	}
-	return out, nil
-}
-
-func replaceDesign(spec, section string) (string, error) {
-	section = strings.TrimSpace(section)
-	own, err := specSections(section)
-	if err != nil {
-		return "", err
-	}
-	whole, ok := own["Design"]
-	if !ok || !strings.HasPrefix(section, "## Design\n") || whole[0] != 0 || whole[1] != len(section) {
-		return "", errors.New("expected one Design section")
-	}
-	found, err := specSections(spec)
-	if err != nil {
-		return "", err
-	}
-	at, ok := found["Design"]
-	if !ok {
-		at = [2]int{len(spec), len(spec)}
-	}
-	parts := []string{}
-	for _, part := range []string{strings.TrimRightFunc(spec[:at[0]], unicode.IsSpace), section,
-		strings.TrimLeftFunc(spec[at[1]:], unicode.IsSpace)} {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	return strings.Join(parts, "\n\n"), nil
-}
-
-// publishDesign returns the spec with the next numbered proposal, with links to
-// the uploaded pictures, "" when the proposal did not change. For the owner's
-// gate a new design also drops the threat model that was written for the old one.
-func (c *call) publishDesign(doc *ordered, spec, section string, owner bool) (string, error) {
-	lines := strings.Split(strings.TrimSpace(section), "\n")
-	if len(lines) < 2 || lines[0] != "## Design" || lines[1] != "kind: ui" && lines[1] != "kind: flow" {
-		return "", errors.New("expected ## Design followed by kind: ui or kind: flow")
-	}
-	if versionLine.MatchString(section) {
-		return "", errors.New("Talos assigns the version")
-	}
-	content := strings.TrimSpace(strings.Join(lines[2:], "\n"))
-	if lines[1] == "kind: ui" && !owner {
-		if err := c.requireReference(content); err != nil {
-			return "", err
-		}
-	}
-	picture := ""
-	uploads, _ := doc.vals["design_comments"].([]any)
-	for _, upload := range slices.Backward(uploads) {
-		body := str(upload.(*ordered).vals["body"])
-		if strings.HasSuffix(strings.TrimRightFunc(body, unicode.IsSpace), "<!-- talos:design -->") {
-			picture = strings.ReplaceAll(body, "\r\n", "\n")
-			break
-		}
-	}
-	if picture != "" && (lines[1] == "kind: ui" || strings.Contains(content, "https://")) {
-		files, err := proposedFiles(picture)
-		if err != nil {
-			return "", err
-		}
-		for _, file := range files {
-			_, label, _ := strings.Cut(file.name, "-")
-			shown := designEntry{name: label, url: file.url, image: file.image}
-			content += "\n\n" + shown.show()
-		}
-	}
-	numbered := func(base string, version int) (string, error) {
-		return replaceDesign(base, fmt.Sprintf("%s\n%s\n\nDesign v%d\n\n%s", lines[0], lines[1], version, content))
-	}
-	previous, _ := doc.vals["design_version"].(int)
-	if previous > 0 {
-		current, err := numbered(spec, previous)
-		if err != nil {
-			return "", err
-		}
-		if slices.Equal(textLines(current), textLines(spec)) {
-			return "", nil
-		}
-	}
-	if owner {
-		found, err := specSections(spec)
-		if err != nil {
-			return "", err
-		}
-		if at, ok := found["Threat model"]; ok {
-			spec = strings.TrimSpace(strings.TrimRightFunc(spec[:at[0]], unicode.IsSpace) + "\n\n" + strings.TrimLeftFunc(spec[at[1]:], unicode.IsSpace))
-		}
-	}
-	return numbered(spec, previous+1)
-}
-
-// textLines are the lines with text: a work item drops the blank ones.
-func textLines(text string) []string {
-	return slices.DeleteFunc(splitLines(text), func(line string) bool { return strings.TrimSpace(line) == "" })
-}
-
-// proposedFiles returns the uploads of the current proposal; each must be there
-// and carry its digest in its name.
-func proposedFiles(picture string) ([]designEntry, error) {
-	packed := stateLine.FindAllStringSubmatch(picture, -1)
-	if len(packed) != 1 {
-		return nil, errors.New("missing attachment manifest")
-	}
-	state, err := unpackState(packed[0][1])
-	if err != nil {
-		return nil, errors.New("invalid attachment manifest")
-	}
-	if len(state.proposed) == 0 {
-		return nil, errors.New("empty attachment manifest")
-	}
-	for _, file := range state.proposed {
-		if file.miss != "" || !hashedUpload.MatchString(file.name) || !uploadURL.MatchString(file.url) || !strings.Contains(file.url, file.name) {
-			return nil, errors.New("unavailable or unversioned attachment")
-		}
-	}
-	return state.proposed, nil
-}
-
-// requireReference asks a UI design in a repository with a component library to
-// name the committed component it builds on.
-func (c *call) requireReference(design string) error {
-	tree := c.componentTree()
-	if tree == "" {
-		return nil
-	}
-	if refs := componentRef.FindAllStringSubmatch(design, -1); len(refs) == 1 {
-		file, controls := refs[0][1], refs[0][2]
-		parts := strings.Split(file, "/")
-		source := slices.Contains([]string{".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte", ".astro"}, path.Ext(file)) &&
-			!slices.Contains(parts, ".") && !slices.Contains(parts, "..") && !slices.Contains(parts, "")
-		if source && strings.ContainsFunc(controls, wordRune) {
-			entry, _, code := c.git("--literal-pathspecs", "ls-tree", "-z", tree, "--", file)
-			_, name, _ := strings.Cut(string(entry), "\t")
-			if code == 0 && strings.HasPrefix(string(entry), "100") && name == file+"\x00" {
-				return nil
-			}
-		}
-	}
-	return errors.New("shadcn UI needs one Components: `path/to/component.tsx` — controls and variants line citing an existing base-branch source file")
-}
-
-// componentTree returns the base branch's tree when it holds a shadcn manifest.
-func (c *call) componentTree() string {
-	tree := "HEAD"
-	if out, _, code := c.git("rev-parse", "--verify", "refs/remotes/origin/"+c.baseOrDefault()+"^{tree}"); code == 0 {
-		tree = strings.TrimSpace(string(out))
-	}
-	found, _, _ := c.git("grep", "--no-textconv", "-zlF", "ui.shadcn.com/schema.json", tree, "--", ":(glob)**/components.json")
-	for _, entry := range strings.Split(string(found), "\x00") {
-		_, file, ok := strings.Cut(entry, ":")
-		if !ok || file == "" {
-			continue
-		}
-		raw, _, code := c.git("cat-file", "blob", tree+":"+file)
-		var manifest struct {
-			Schema string `json:"$schema"`
-		}
-		if code == 0 && json.Unmarshal(raw, &manifest) == nil && manifest.Schema == "https://ui.shadcn.com/schema.json" {
-			return tree
-		}
-	}
-	return ""
 }
 
 // postChecked posts a spec as a draft, reads it back as every reader will, and

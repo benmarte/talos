@@ -120,7 +120,7 @@ func (e *Engine) Collect(ctx context.Context, issue int) (*router.State, error) 
 	if err != nil {
 		return nil, err
 	}
-	d, err := e.Decisions(ctx, issue)
+	d, err := collectDecisions(ctx, e)
 	if err != nil {
 		return nil, err
 	}

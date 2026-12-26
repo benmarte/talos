@@ -323,6 +323,7 @@ type run struct {
 	args        []string
 	dry         bool
 	allowClosed bool
+	reviewMode  string // scoped view-issue --spec projection for section publication
 	stdout      *bytes.Buffer
 	stderr      *bytes.Buffer
 

@@ -907,9 +907,9 @@ type canary struct {
 	literal string // the deny pattern itself when it holds no wildcard
 }
 
-// allowErrors refuses every allow entry that would exempt what a deny pattern
+// AllowErrors refuses every allow entry that would exempt what a deny pattern
 // was written to catch. Only the exact text of a literal pattern may do that.
-func allowErrors(patterns, allow []string) []string {
+func AllowErrors(patterns, allow []string) []string {
 	var canaries []canary
 	for _, pattern := range patterns {
 		literal, sample := "", pattern
@@ -955,7 +955,7 @@ func (r *run) checkForbidden(paths []string) error {
 		r.printf("talos:forbidden-files-defaults-replaced patterns=%d\n", len(patterns))
 	}
 	allow := itemLines(r.cfg("merge.forbidden_files_allow"))
-	if refused := allowErrors(patterns, allow); len(refused) > 0 {
+	if refused := AllowErrors(patterns, allow); len(refused) > 0 {
 		r.warnf("%s", strings.Join(refused, "\n"))
 		return exit(1)
 	}
@@ -1240,7 +1240,10 @@ func (r *run) stageFilter(t trust, always bool) func(comment any) bool {
 // specAnswer is view-issue --spec: the issue with its latest trusted spec
 // comment. TALOS_DESIGN_REVIEW adds what the design gates read.
 func (r *run) specAnswer(n string, issue any, comments []any) error {
-	mode := r.env("TALOS_DESIGN_REVIEW")
+	mode := r.reviewMode
+	if mode == "" {
+		mode = r.env("TALOS_DESIGN_REVIEW")
+	}
 	owner := mode == "owner"
 	review := owner || mode == "1"
 	t := r.loadTrust(review)

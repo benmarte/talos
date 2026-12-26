@@ -56,12 +56,38 @@ func (e *Engine) nextFailure(ctx context.Context, err error) (router.Result, err
 // provider deferral can require another decision, but never another collection
 // or a second attempt at the same write. Only dispatch and merge transfer work.
 func (e *Engine) TakeNext(ctx context.Context, store *leases.Store, issue int) (router.Result, error) {
-	return e.takeNext(ctx, store, issue, nil)
+	var state *router.State
+	r, err := e.takeNext(ctx, store, issue, &state, func(err error) {
+		if note := CollectNote("next", err); note != "" {
+			decisionWarning(e.Warn, note)
+		}
+	})
+	e.Snapshot(ctx, state)
+	return r, err
+}
+
+// CollectNote is the stderr line of a manual verb whose collect failed. The
+// stop or wait line on stdout names the read; this one says what was wrong with
+// it. It never repeats a provider's own words, which can hold private data.
+func CollectNote(verb string, err error) string {
+	var failed *router.CollectError
+	var limited *router.RateLimited
+	var text string
+	switch {
+	case errors.As(err, &limited):
+		text = limited.Error()
+	case errors.As(err, &failed) && failed.Read != "ci-wait": // that one quotes a local file error
+		text = failed.Error()
+	default:
+		return ""
+	}
+	return strings.TrimSuffix(bookkeeping.Render([]bookkeeping.Line{{Key: "note", Value: "gate=" + verb + " msg=" + text}}), "\n")
 }
 
 // Let the retry policy observe the same blockers the router saw. A second
-// read here could silently include a new, human-applied block.
-func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, snapshot **router.State) (router.Result, error) {
+// read here could silently include a new, human-applied block. unread, when set,
+// is told of a failed collect.
+func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, snapshot **router.State, unread func(error)) (router.Result, error) {
 	if err := e.checkRoute(ctx); err != nil {
 		return e.nextFailure(ctx, err)
 	}
@@ -93,6 +119,9 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 	}
 	s, err := e.Collect(ctx, issue)
 	if err != nil {
+		if unread != nil && ctx.Err() == nil {
+			unread(err)
+		}
 		return e.nextFailure(ctx, err)
 	}
 	if snapshot != nil {
@@ -106,7 +135,6 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 		o.Leased = append(o.Leased, int(n))
 	}
 	common := filepath.Dir(store.Path())
-	e.recordHandoffs(ctx, common, s, policy, o.Leased)
 	checker := e.RouteCriteria()
 	var waiting *runner.ProviderWait
 	for {
@@ -193,6 +221,12 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 		default:
 			return routeFailure(&router.Stop{Reason: router.StopStateUnavailable})
 		}
+		busy := o.Leased
+		if r.Action.Kind == router.Dispatch && r.Action.Stage == router.StageDeveloper {
+			// What goes back to the developer hands nothing off.
+			busy = append(slices.Clip(busy), r.Action.Issue)
+		}
+		e.recordHandoffs(ctx, common, s, policy, busy)
 		if stop := e.contextStop(ctx, s, r.Action); stop != nil {
 			return e.nextFailure(ctx, stop)
 		}
@@ -208,69 +242,6 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 
 // A handoff records observed evidence, not the mere absence of more work in
 // the router. Failure to prove a candidate is never a driver failure.
-type handoffHistory struct {
-	pr     int64
-	head   string
-	failed string
-	causes map[string]bool
-}
-
-func (h *handoffHistory) observe(row events.Event) {
-	kind := row.Kind()
-	verdict, _ := row.Text("verdict")
-	head, _ := row.Text("sha")
-	if kind == "engineering_handoff" {
-		pr, _ := row.Int("pr")
-		*h = handoffHistory{pr: pr, head: head}
-		return
-	}
-	fail, pass := false, false
-	switch kind {
-	case "stage_start":
-		fail = row["stage"] == "developer"
-	case "queue_eject":
-		fail = true
-	case "qa":
-		fail, pass = verdict == "FAIL", verdict == "PASS"
-	case "reviewer":
-		fail, pass = verdict == "CHANGES", verdict == "APPROVED"
-	case "adversarial", "security":
-		fail, pass = verdict == "FINDINGS", verdict == "CLEAR"
-	case "docs":
-		pass = row["verdict"] == nil
-	default:
-		return
-	}
-	if kind != "stage_start" && kind != "queue_eject" {
-		fail = (fail || verdict == "RESTAMP_FAIL") && row["reason"] != "ci-pending"
-		pass = pass || verdict == "RESTAMP_PASS"
-	}
-	if pass {
-		delete(h.causes, kind)
-		if len(h.causes) == 0 {
-			h.failed = ""
-		}
-	}
-	if !fail {
-		return
-	}
-	if head == "" {
-		head, _ = row.Text("input_sha")
-	}
-	if head == "" {
-		head = h.failed
-	}
-	if head == "" {
-		head = h.head
-	}
-	if h.causes == nil || head != h.failed {
-		h.causes = map[string]bool{}
-	}
-	if kind != "stage_start" || len(h.causes) == 0 {
-		h.causes[kind] = true
-	}
-	h.failed, h.head, h.pr = head, "", 0
-}
 
 func (e *Engine) recordHandoffs(ctx context.Context, common string, state *router.State, policy *router.StagePolicy, leased []int) {
 	if len(state.PRs) == 0 || decisionKey(e.Config, "events.enabled") == "false" {
@@ -320,20 +291,9 @@ func (e *Engine) recordHandoffs(ctx context.Context, common string, state *route
 	if repo == "" {
 		repo, _ = e.Config.Text("vcs.repo")
 	}
-	history := make(map[string]*handoffHistory, len(candidates))
+	history := events.HandoffHistory(rows, repo)
 	for _, p := range candidates {
-		history[strconv.Itoa(p.Issue)] = &handoffHistory{}
-	}
-	for _, row := range rows {
-		issue, _ := row.Key("issue")
-		h := history[issue]
-		if h != nil && (row["repo"] == nil || row["repo"] == "" || row["repo"] == repo) {
-			h.observe(row)
-		}
-	}
-	for _, p := range candidates {
-		h := history[strconv.Itoa(p.Issue)]
-		if h.failed == p.Head || h.pr == int64(p.N) && h.head == p.Head || ctx.Err() != nil {
+		if history.Excludes(p.Issue, p.N, p.Head) || ctx.Err() != nil {
 			continue
 		}
 		if e.handoffProven(ctx, state, policy, p) && ctx.Err() == nil {

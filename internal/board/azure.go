@@ -134,7 +134,11 @@ func (a *azureBoard) column(ctx context.Context, names []string) (state string, 
 	return "", true
 }
 
-func (b *Board) azure(ctx context.Context, issue int, status string) error {
+type azureResult struct{ state, column string }
+
+// A state lookup shares the move's column resolution, but can never reach
+// update. Dry runs also skip credential acquisition and board discovery.
+func (b *Board) azureMove(ctx context.Context, issue int, status string, result *azureResult, preview, offline bool) error {
 	key, names := azureStatus(status)
 	if key == "" {
 		return errors.New("board: unknown Azure status")
@@ -162,6 +166,10 @@ func (b *Board) azure(ctx context.Context, issue int, status string) error {
 	}
 	if key == "blocked" && state == "" {
 		return nil // intentionally unmapped unless the operator provides a State
+	}
+	if preview && (offline || explicit || project == "" || org == "") {
+		result.state = state
+		return nil
 	}
 	if !segment(project) || a.team != "" && !segment(a.team) || a.name != "" && !segment(a.name) {
 		return errConfig
@@ -193,15 +201,22 @@ func (b *Board) azure(ctx context.Context, issue int, status string) error {
 	if !valid(state) {
 		return errors.New("board: reason=board-column-unresolved")
 	}
-	return a.update(ctx, issue, state)
+	if result != nil {
+		result.state = state
+	}
+	if preview {
+		return nil
+	}
+	return a.update(ctx, issue, state, result)
 }
 
-func (a *azureBoard) update(ctx context.Context, issue int, state string) error {
+func (a *azureBoard) update(ctx context.Context, issue int, state string, result *azureResult) error {
 	path := "/" + a.project + "/_apis/wit/workitems/" + strconv.Itoa(issue)
 	type workItem struct {
 		ID, Rev int
 		Fields  struct {
-			State string `json:"System.State"`
+			State  string `json:"System.State"`
+			Column string `json:"System.BoardColumn"`
 		}
 	}
 	// Reconcile a previous move before dispatch. Test the revision in the
@@ -214,6 +229,9 @@ func (a *azureBoard) update(ctx context.Context, issue int, state string) error 
 		return errors.New("board: unverified Azure work item")
 	}
 	if before.Fields.State == state {
+		if result != nil {
+			result.column = before.Fields.Column
+		}
 		return nil
 	}
 	patch := []map[string]any{
@@ -225,6 +243,9 @@ func (a *azureBoard) update(ctx context.Context, issue int, state string) error 
 	}
 	if after.ID != issue || after.Rev <= before.Rev || after.Fields.State != state {
 		return errors.New("board: unverified Azure state update")
+	}
+	if result != nil {
+		result.column = after.Fields.Column
 	}
 	return nil
 }

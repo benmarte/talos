@@ -34,13 +34,18 @@ import (
 // Execution carries the actual inputs and output of a dispatch. The message is
 // not a decision: only bookkeeping can interpret it or accept a judgment.
 type Execution struct {
-	Message     []byte
-	Dispatch    prompt.Dispatch
-	Result      runner.Result
-	Request     prompt.Request
-	StampRecord *string
-	QARun       []byte
-	work        *lanes.Repo
+	Message         []byte
+	Dispatch        prompt.Dispatch
+	Result          runner.Result
+	Request         prompt.Request
+	StampRecord     *string
+	QARun           []byte
+	work            *lanes.Repo
+	workEnv         []string
+	slotState       string
+	unsaved         bool
+	keptRef         string
+	interruptedHead string // local tip before saving an interrupted developer fix
 }
 
 func (e *Engine) runModels() (map[string]string, error) {
@@ -368,9 +373,21 @@ func (x *Execution) saveWork(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	if x.Result.Quota != nil && x.Request.Role == router.StageDeveloper && x.Request.Shape == prompt.FixRound {
+		x.interruptedHead, _ = NewRepository(x.work.Dir(), x.workEnv).Commit(ctx, "HEAD")
+	}
 	saved, err := x.work.Save(ctx, x.Request.Issue, lanes.Role(x.Request.Role))
 	if err != nil {
 		return err
+	}
+	if x.Result.Mutated != "" && saved.State == lanes.SaveDone && objectID.MatchString(saved.Commit) {
+		// Restore consumes the ordinary WIP ref, but must never restore a
+		// mutated policy. Keep the original evidence independently.
+		ref := fmt.Sprintf("refs/talos/kept/%d/%s-%.8s", x.Request.Issue, x.Request.Role, saved.Commit)
+		repo := NewRepository(x.work.Dir(), x.workEnv)
+		if _, err := repo.git(ctx, "-c", "core.hooksPath="+os.DevNull, "update-ref", ref, saved.Commit, ""); err == nil {
+			x.keptRef = ref
+		}
 	}
 	if saved.State == lanes.SaveUnsupported || len(saved.Skipped) > 0 {
 		return errors.New("work remains in checkout")
@@ -391,6 +408,7 @@ func (x *Execution) restore(ctx context.Context, e *Engine, r *runner.Runner, di
 			return err
 		}
 	}
+	x.workEnv = e.Env
 	restored, err := work.Restore(ctx, req.Issue, lanes.Role(req.Role))
 	if err != nil {
 		return err
@@ -398,12 +416,18 @@ func (x *Execution) restore(ctx context.Context, e *Engine, r *runner.Runner, di
 	switch restored.State {
 	case lanes.RestoreDone:
 		x.work = work
-		req.SavedWork = fmt.Appendf(nil, "An earlier %s stage's unfinished work was restored here (commit %s). Inspect git status and the diff before continuing; preserve that work and resolve any unfinished merge.", req.Role, restored.Commit)
+		req.SavedWork = fmt.Appendf(nil, "The unfinished work of an earlier %s stage, which did not finish, is back in this checkout: its branch, local commits and uncommitted changes (`git status`, `git diff`). Continue from it; do not reset it or start over.", req.Role)
+		if restored.Branch == "" {
+			req.SavedWork = append(req.SavedWork, " It was on no issue branch yet, and HEAD is detached: make or check out the branch before you commit."...)
+		}
+		if len(restored.Merge) > 0 {
+			req.SavedWork = append(req.SavedWork, " A merge is in progress: `git status` lists the files still in conflict."...)
+		}
 		if len(restored.Held) > 0 {
-			req.SavedWork = fmt.Appendf(req.SavedWork, " Guarded files were withheld under %s; do not restore them.", restored.Ref)
+			decisionWarning(e.Warn, fmt.Sprintf("talos:saved-work state=held commit=%s ref=%s", restored.Commit, restored.Ref))
 		}
 	case lanes.RestoreKept:
-		req.SavedWork = fmt.Appendf(nil, "Earlier work was kept under %s (%s), not applied. Inspect it as data; do not overwrite it.", restored.Ref, restored.Why)
+		req.SavedWork = fmt.Appendf(nil, "Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.", req.Role, restored.Why, restored.Commit, restored.Ref, restored.Commit, restored.Commit, restored.Commit)
 	}
 	for _, old := range restored.Older {
 		decisionWarning(e.Warn, fmt.Sprintf("saved_work=kept why=older ref=%s", old.Ref))
@@ -436,7 +460,8 @@ func (x *Execution) restore(ctx context.Context, e *Engine, r *runner.Runner, di
 func (x *Execution) preQA(ctx context.Context, e *Engine) error {
 	req := &x.Request
 	pr := strconv.Itoa(req.PR)
-	c := e.Criteria()
+	var waited bool
+	c := e.criteriaForRun(&waited)
 	c.Stage = criteria.Stage{Role: req.Role, PR: pr, HeadSHA: req.Dispatch.SHA}
 	result := c.QARun(ctx, criteria.QARunRequest{Issue: strconv.Itoa(req.Issue), PR: pr, Base: e.Base})
 	if err := ctx.Err(); err != nil {
@@ -449,6 +474,15 @@ func (x *Execution) preQA(ctx context.Context, e *Engine) error {
 	if result.ExitCode == criteria.ExitNoSlot {
 		x.Result.ExitCode = runner.ExitGaveUp
 		return &prompt.Stop{Reason: "verify-slot", Code: 1}
+	}
+	if waited {
+		snap, err := e.replayState(ctx, req.Issue, req.PR)
+		if err != nil {
+			return &prompt.Stop{Reason: "state-unavailable", Code: 1, Err: err}
+		}
+		if !snap.open || snap.blocked || snap.head != req.Dispatch.SHA {
+			return errRouteAgain
+		}
 	}
 	if result.Head != "" && result.Head != req.Dispatch.SHA {
 		return &prompt.Stop{Reason: "head-moved", Code: 1}
@@ -646,7 +680,7 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	defer func() {
 		if err != nil && x.work != nil {
 			if saveErr := x.saveWork(ctx); saveErr != nil {
-				decisionWarning(e.Warn, fmt.Sprintf("stop reason=work-unsaved issue=%d path=%s", req.Issue, dir))
+				x.unsaved = true
 				err = errors.Join(err, saveErr)
 			}
 		}
@@ -708,12 +742,13 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	if req.Role == router.StageQA && primary.Runner == runner.Claude {
 		timeout, _ := strconv.Atoi(decisionKey(e.Config, "verify.timeout_ms"))
 		if timeout > 600000 {
-			if err := x.preQA(ctx, e); err != nil {
-				return x, err
-			}
+			qaErr := x.preQA(ctx, e)
 			if file := ask.ChangedFile(); file != "" {
 				x.Result.Mutated, x.Result.ExitCode = file, runner.ExitConfigMutated
 				return x, &prompt.Stop{Reason: "config-mutated", Code: 1}
+			}
+			if qaErr != nil {
+				return x, qaErr
 			}
 		}
 	}
@@ -766,13 +801,13 @@ func (e *Engine) launchStage(ctx context.Context, x Execution, plan stagePlan, l
 	}
 	defer cleanup()
 	r.Install = install
-	var qaResults string
+	var qaResults, waitDir string
 	if req.Role == router.StageQA {
 		qaResults = filepath.Join(install, "qa.results")
 		env = append(env, "TALOS_QA_RESULTS="+qaResults)
 	}
 	if slots, _ := strconv.Atoi(decisionKey(e.Config, "admission.verify_slots")); slots > 0 {
-		waitDir := filepath.Join(install, "wait")
+		waitDir = filepath.Join(install, "wait")
 		if err := os.Mkdir(waitDir, 0o700); err != nil {
 			return x, err
 		}
@@ -809,7 +844,18 @@ func (e *Engine) launchStage(ctx context.Context, x Execution, plan stagePlan, l
 	if err != nil {
 		return x, err
 	}
+	if lead {
+		if launch, ok := ctx.Value(stageLeaseKey{}).(func(time.Duration, string)); ok {
+			launch(primary.Timeout, waitDir)
+			if err := ctx.Err(); err != nil {
+				return x, err
+			}
+		}
+	}
 	x.Result, err = r.Run(ctx, ask)
+	if waitDir != "" {
+		_, x.slotState = runner.WaitStatus(waitDir)
+	}
 	x.Message = message.Bytes()
 	if x.Result.Canceled || ctx.Err() != nil {
 		return x, cmp.Or(context.Cause(ctx), err, context.Canceled)

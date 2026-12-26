@@ -19,9 +19,9 @@ import (
 	"github.com/benmarte/talos/internal/review"
 )
 
-// Engine has no lanes outside a checkout and no landing service without both
-// a checkout and a pull request host. The provider and review gate remain usable
-// for reads, including the offline file tracker.
+// Engine has no lanes and no landing service outside a checkout. The provider
+// and review gate remain usable for reads, including the offline file tracker.
+// A file plan has the service for its base lock, though never a merge to land.
 type Engine struct {
 	Dir      string
 	Env      []string
@@ -33,6 +33,8 @@ type Engine struct {
 	Board    *board.Board
 	Base     string
 	Warn     func(string)
+
+	titles *titleReads // the live notice titles; nil outside Open
 }
 
 // Open does only local discovery. In particular, it neither creates a state
@@ -68,7 +70,7 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 		// serialize writes. Never turn a failed checkout probe into a manual stamp.
 		env = append(env, "TALOS_RESULT_READONLY=1")
 	}
-	e := &Engine{Dir: dir, Env: env, Config: c, Warn: warn}
+	e := &Engine{Dir: dir, Env: env, Config: c, Warn: warn, titles: new(titleReads)}
 	e.Provider, err = provider.Open(ctx, dir, env, c)
 	if err != nil {
 		return nil, err
@@ -110,7 +112,7 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 	if err != nil {
 		return nil, err
 	}
-	if e.Lanes != nil && host != "file" {
+	if e.Lanes != nil {
 		run, err := envNumber(env, "TALOS_RUN_PID")
 		if err != nil {
 			return nil, err
@@ -123,9 +125,15 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 		if decisionKey(c, "merge.generate_command") != "" {
 			work.Regenerate = e.regenerateTree
 		}
+		var client landing.Client = e.Gate
+		if warn != nil {
+			client = landingNotes{e.Gate, warn}
+			work.Note = func(ctx context.Context, verb, text string) { note(ctx, verb, text, warn) }
+		}
 		e.Landing, err = landing.New(landing.Options{
-			Client: e.Gate, Config: c.Get, Git: git, Root: dir,
+			Client: client, Config: c.Get, Git: git, Root: dir,
 			Workspace: work,
+			Sleep:     landingPause,
 			Approvals: landingApprovals{e.Gate}, ProviderLocks: e.Provider.ProviderLocks(),
 			RunPID: run, LeasePID: lease, OnDue: e.Deliver,
 		})

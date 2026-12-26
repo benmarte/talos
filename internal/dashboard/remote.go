@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,8 +14,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/benmarte/talos/internal/edge"
 )
 
 type remoteConfig struct {
@@ -22,30 +24,18 @@ type remoteConfig struct {
 	issuer, audience string
 	emails           map[string]bool
 	certs            *url.URL
+	edge             *edge.Config // nil for Cloudflare Access
 }
+
+// errUserFile is a user file that names no remote listener because it cannot be
+// read at all, not one that names a bad listener.
+var errUserFile = errors.New("user configuration")
 
 var accessTeam = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 
-// Both the user file and an optional offline JWKS establish trust. Check the
-// open descriptor, not just the pathname, and never block on a substituted FIFO.
+// Both the user file and an optional offline JWKS establish trust.
 func trustedRemoteFile(path string, limit int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Size() > limit {
-		return nil, errors.New("untrusted or oversized file")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) != info.Size() {
-		return nil, errors.New("cannot read stable file")
-	}
-	return data, nil
+	return edge.ReadOwned(path, limit, 0022)
 }
 
 // Do not consult merged settings: checkout, profile and projects.* values
@@ -63,17 +53,37 @@ func loadRemote(opt Options, localPort int) (*remoteConfig, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errors.New("dashboard.remote: cannot trust user configuration")
+		return nil, fmt.Errorf("dashboard.remote: cannot trust %w", errUserFile)
 	}
 	var user map[string]any
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if dec.Decode(&user) != nil || dec.Decode(new(any)) != io.EOF {
-		return nil, errors.New("dashboard.remote: invalid user configuration")
+		return nil, fmt.Errorf("dashboard.remote: invalid %w", errUserFile)
 	}
 	section, _ := user["dashboard"].(map[string]any)
 	if section["remote"] == nil {
 		return nil, nil
+	}
+	// Who may read these pages cannot depend on which of two equal keys wins.
+	exact, err := edge.Dashboard(data)
+	var trusted edge.Object
+	if err == nil {
+		err = json.Unmarshal(exact["remote"], &trusted)
+	}
+	if _, mapping := section["remote"].(map[string]any); mapping && err != nil {
+		return nil, errors.New("dashboard.remote is ambiguous: a key is there twice")
+	}
+	if edge.IsEdge(trusted) {
+		c, err := edge.Parse(trusted, localPort)
+		if err != nil {
+			return nil, err
+		}
+		cfg := &remoteConfig{port: c.Port, issuer: c.Issuer, audience: c.Audience, certs: c.Keys, emails: make(map[string]bool, len(c.Emails)), edge: c}
+		for _, email := range c.Emails {
+			cfg.emails[strings.ToLower(email)] = true
+		}
+		return cfg, nil
 	}
 	remote, ok := section["remote"].(map[string]any)
 	if !ok {
@@ -85,7 +95,7 @@ func loadRemote(opt Options, localPort int) (*remoteConfig, error) {
 		return nil, errors.New("dashboard.remote.port must be an integer 1024-65535")
 	}
 	if int(port) == localPort {
-		return nil, errors.New("dashboard.remote.port must differ from dashboard.port")
+		return nil, edge.SamePort(localPort)
 	}
 	team, _ := remote["team"].(string)
 	if !accessTeam.MatchString(team) {
@@ -113,19 +123,26 @@ func loadRemote(opt Options, localPort int) (*remoteConfig, error) {
 	if raw, exists := remote["certs_url"]; exists {
 		endpoint, _ = raw.(string)
 	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
-		!(u.Scheme == "https" && u.Hostname() != "" || strings.HasPrefix(endpoint, "file:///") && u.Host == "" && filepath.IsAbs(u.Path) && u.RawQuery == "" && !u.ForceQuery) {
-		return nil, errors.New("dashboard.remote.certs_url must be an https:// or file:// URL")
+	if cfg.certs, err = edge.KeySource(endpoint); err != nil {
+		return nil, err
 	}
-	cfg.certs = u
 	return cfg, nil
+}
+
+// credentials names the one place a request may carry its assertion. A forwarded
+// address, host or email is never consulted, and local cookies mean nothing here.
+func (g *accessGate) credentials(h http.Header) []string {
+	if g.cfg.edge == nil {
+		return h.Values(edge.CloudflareHeader)
+	}
+	return []string{g.cfg.edge.Assertion(h)}
 }
 
 func (g *accessGate) protect(readOnly http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		privacy(w.Header())
-		if !g.authorized(r.Context(), r.Header.Values("Cf-Access-Jwt-Assertion")) {
+		who := g.signIn(r.Context(), g.credentials(r.Header))
+		if who == nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -133,12 +150,12 @@ func (g *accessGate) protect(readOnly http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !remoteQuery(r) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/api/events", "/api/fleet", "/api/maps":
+		case "/", "/api/events", "/api/fleet", "/api/maps", "/changed", "/alive", "/style.css", "/favicon.svg", "/ui.js", "/app.js", "/menus.js", "/live.js":
 		default:
 			name, saved := strings.CutPrefix(r.URL.Path, "/map/")
 			slug, registered := strings.CutPrefix(r.URL.Path, "/maps/")
@@ -148,8 +165,9 @@ func (g *accessGate) protect(readOnly http.Handler) http.Handler {
 			}
 		}
 		// Neither the assertion nor any browser or local credentials travel
-		// beyond the gate. Keep the original writer for stream deadlines.
-		req := r.WithContext(r.Context())
+		// beyond the gate, only the time at which the assertion ends. Keep the
+		// original writer for stream deadlines.
+		req := r.WithContext(context.WithValue(r.Context(), signInKey{}, who))
 		req.Header = nil
 		readOnly.ServeHTTP(w, req)
 	})
@@ -157,6 +175,11 @@ func (g *accessGate) protect(readOnly http.Handler) http.Handler {
 
 func startRemote(ctx context.Context, opt Options, localPort int, readOnly http.Handler) (int, func(), error) {
 	cfg, err := loadRemote(opt, localPort)
+	// The local pages are where the operator repairs that file, and they say
+	// what is wrong with it. Nothing is served beyond this machine meanwhile.
+	if errors.Is(err, errUserFile) {
+		return 0, nil, nil
+	}
 	if err != nil || cfg == nil {
 		return 0, nil, err
 	}

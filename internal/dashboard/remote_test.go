@@ -85,7 +85,7 @@ func TestAccessReadOnlyBoundary(t *testing.T) {
 			t.Errorf("%s %s: status %d, want %d; headers %v", method, path, w.Code, want, w.Header())
 		}
 	}
-	for _, path := range []string{"/", "/api/events", "/api/fleet", "/api/maps", "/map/example.html", "/maps/org/repo"} {
+	for _, path := range []string{"/", "/api/events", "/api/fleet", "/api/maps", "/map/example.html", "/maps/org/repo","/style.css","/live.js","/app.js","/menus.js","/ui.js","/alive","/favicon.svg","/changed?page=%2F"} {
 		check("GET", path, 403)
 		check("GET", path, 403, jwt, jwt)
 		check("GET", path, 204, jwt)
@@ -97,6 +97,8 @@ func TestAccessReadOnlyBoundary(t *testing.T) {
 		check("POST", path, 404, jwt)
 	}
 	check("GET", "/?t=bootstrap", 403, jwt)
+	check("GET","/changed?page=%2F&t=bootstrap",403,jwt)
+	check("GET","/changed?page=%2F&page=another",403,jwt)
 	check("GET", "/api/events?", 403, jwt)
 	check("HEAD", "/", 404, jwt)
 }

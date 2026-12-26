@@ -104,7 +104,7 @@ func TestMapRefreshRetainsHistoryAndAvoidsRedundantReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"cached title", "completed", "merged elsewhere", "last run ended: finished", "nothing in flight"} {
+	for _, want := range []string{"cached title", "completed", "merged elsewhere", "last run ended: <code>finished</code>", "nothing in flight"} {
 		if !bytes.Contains(page, []byte(want)) {
 			t.Errorf("refresh lost %s", want)
 		}

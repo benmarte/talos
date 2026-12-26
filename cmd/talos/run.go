@@ -112,26 +112,36 @@ func runDriver(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			Store: store, Dir: ".", Program: []string{exe, "run"}, Stdout: stdout, Stderr: stderr,
 			Hooks: control.AbortHooks{ReleaseLeases: releaseStoppedLeases, ClearLane: clearStoppedLane, RunEnd: logStoppedRun},
 		}
+		if args[0] == "--stop" && (len(args) == 1 || len(args) == 2 && args[1] == "--now") {
+			cli.ForgetToken = forgetStopToken
+		}
+		if slices.Contains(args, "--detach") {
+			cli.Env = pipelineEnvironment(false)
+		}
 		if handled, code := cli.Run(ctx, args); handled {
-			if code == 0 && args[0] == "--stop" && (len(args) == 1 || len(args) == 2 && args[1] == "--now") {
-				// An unreadable profile or stale policy cannot veto a stop.
-				env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "TALOS_RUN_") })
-				if cfg, err := config.Load(ctx, ".", env); err == nil {
-					_ = hostauth.Forget(ctx, ".", env, cfg)
-				}
-			}
 			return code
 		}
 		return pipelineStop(stdout, "usage", 2)
 	}
 	opt.Program, opt.Stdout, opt.Stderr = exe, stdout, stderr
-	r := engine.Run(ctx, ".", os.Environ(), opt)
+	r := engine.Run(ctx, ".", pipelineEnvironment(false), opt)
 	if r.Line != "" {
 		if _, err := fmt.Fprintln(stdout, r.Line); err != nil && r.Exit == 0 {
 			return 1
 		}
 	}
 	return r.Exit
+}
+
+// Drop cached credentials before the stop, even when --now finds no live
+// driver. Control treats a stale pin or unreadable profile as best effort.
+func forgetStopToken(ctx context.Context) error {
+	env := slices.DeleteFunc(pipelineEnvironment(false), func(v string) bool { return strings.HasPrefix(v, "TALOS_RUN_") })
+	cfg, err := config.Load(ctx, ".", env)
+	if err != nil {
+		return err
+	}
+	return hostauth.Forget(ctx, ".", env, cfg)
 }
 
 // The watcher can outlive a killed driver. Cleanup runs only for a PID the

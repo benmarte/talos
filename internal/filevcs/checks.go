@@ -98,35 +98,35 @@ func (a *Adapter) evidence(ctx context.Context, sha string) ([][]string, error) 
 
 // readEvidence reads dir/name without following a link at either of the two.
 func readEvidence(dir, name string) ([]byte, error) {
-	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
 	}
-	defer d.Close()
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if !info.IsDir() {
+		return nil, errNotRegular
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("the evidence directory was replaced")
+	}
+	fileInfo, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fileInfo.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
+	if st, err := f.Stat(); err != nil || !os.SameFile(fileInfo, st) {
 		return nil, errNotRegular
-	}
-	// The file was opened by path: the directory must still be the one that
-	// was checked not to be a link.
-	opened, err := d.Stat()
-	if err != nil {
-		return nil, err
-	}
-	named, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !os.SameFile(opened, named) {
-		return nil, errors.New("the evidence directory was replaced")
 	}
 	return io.ReadAll(f)
 }

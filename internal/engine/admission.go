@@ -40,6 +40,10 @@ func runEnvironment(root string, env []string) ([]string, bool) {
 		case "TALOS_RUN_PROJECT", "TALOS_RUN_BASE_BLOB", "TALOS_RUN_POLICY", "TALOS_RUN_SEAL":
 			return nil, false
 		case "TALOS_LEASE_PID", "TALOS_REVIEW_KEY", "TALOS_CLAIM_STATE", "TALOS_LANE_STOP", "TALOS_ADMISSION_STOP",
+			"TALOS_ADMISSION_HELD", "TALOS_ADMISSION_DIRECT", "TALOS_ADMISSION_WAIT_DIR", "TALOS_ADMISSION_ISSUE",
+			"TALOS_CI_REPEAT", "TALOS_CI_VISITED", "TALOS_PROVIDER_DEFERRED", "TALOS_SPRINT_CALLER",
+			"TALOS_ISSUE", "TALOS_ISSUE_NUMBER", "TALOS_DISPATCH_EPOCH", "TALOS_RESULT_EFFECT",
+			"TALOS_RESULT_DIGEST", "TALOS_WRITE_LOG", "TALOS_QA_RESULTS",
 			"TALOS_PR", "TALOS_ROLE", "TALOS_DISPATCH_ID", "TALOS_DISPATCH_SHA", "TALOS_RESULT_CONTEXT":
 			continue
 		case "TALOS_HOME", "PIPELINE_CONFIG":
@@ -55,14 +59,32 @@ func runEnvironment(root string, env []string) ([]string, bool) {
 }
 
 // Open and capabilities are offline. Do not fetch, claim a lane, resolve
-// credentials or run anything against a file-only or incompatible tracker.
+// credentials or run anything against an incompatible tracker.
 func discoverRun(ctx context.Context, dir string, env []string, warn func(string)) (*Engine, string) {
+	return new(runProcess).discover(ctx, dir, env, warn)
+}
+
+func (p *runProcess) discover(ctx context.Context, dir string, env []string, warn func(string)) (*Engine, string) {
+	tell := func(line string) {
+		if warn != nil {
+			warn(line)
+		}
+	}
 	c, err := config.Load(ctx, dir, env)
-	if err != nil || len(c.LoadErrors()) != 0 {
+	if err != nil {
+		policyNote(err, tell)
 		return nil, "config-unreadable"
 	}
-	if decisionKey(c, "vcs.provider") == "file" {
-		return nil, "unsupported-host provider=file"
+	// The checkout is read again once it is sealed, and again in its lane.
+	for _, note := range ConfigNotes(c) {
+		if !slices.Contains(p.noted, note) {
+			p.noted = append(p.noted, note)
+			tell(note)
+		}
+	}
+	if layers := c.LoadErrors(); len(layers) != 0 {
+		tell("config: unreadable configuration: " + strings.Join(layers, ", "))
+		return nil, "config-unreadable"
 	}
 	e, err := Open(ctx, dir, env, c, warn)
 	if err != nil {
@@ -72,6 +94,15 @@ func discoverRun(ctx context.Context, dir string, env []string, warn func(string
 		return nil, "state-unavailable"
 	}
 	return e, ""
+}
+
+// policyNote says that a run's own settings were refused. Another refusal can
+// name a profile or quote a value, so only the reason is given for those.
+func policyNote(err error, warn func(string)) {
+	var refusal *config.Error
+	if errors.As(err, &refusal) && refusal.Reason == "run-policy-unreadable" {
+		warn(refusal.Message)
+	}
 }
 
 // baseBlob distinguishes a reachable remote without that branch/file from an
@@ -156,11 +187,12 @@ func (p *runProcess) seal(ctx context.Context, initial *Engine, top, state strin
 		if errors.As(err, &failed) && failed.ExitCode == config.ExitBaseMismatch {
 			return nil, "", "config-base-mismatch base=" + base
 		}
+		policyNote(err, p.warn)
 		return nil, "", "config-unreadable"
 	}
 	provisional := append(env, pin.Env()...)
 	note := ""
-	e, reason := discoverRun(ctx, dir, provisional, func(line string) {
+	e, reason := p.discover(ctx, dir, provisional, func(line string) {
 		if value, ok := strings.CutPrefix(line, "note reason=queue-ci-protected base="); ok && queueNoteBase.MatchString(value) {
 			note = value
 		} else {
@@ -184,13 +216,15 @@ func (p *runProcess) seal(ctx context.Context, initial *Engine, top, state strin
 		"TALOS_RUN_QUEUE_CI="+decisions.QueueCI, "TALOS_RUN_QUEUE_CI_NOTE="+note, "TALOS_RUN_MODELS="+models)
 	sealed, err := config.SealRun(ctx, dir, provisional, base)
 	if err != nil {
+		policyNote(err, p.warn)
 		return nil, "", "config-unreadable"
 	}
 	copy(provisional[len(env):], sealed.Env())
 	if err := config.CheckRun(ctx, dir, provisional); err != nil {
+		policyNote(err, p.warn)
 		return nil, "", "config-unreadable"
 	}
-	e, reason = discoverRun(ctx, dir, provisional, p.warn)
+	e, reason = p.discover(ctx, dir, provisional, p.warn)
 	return e, remote, reason
 }
 

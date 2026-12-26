@@ -78,6 +78,17 @@ func readSweepIssues(data []byte) *sweepPlan {
 	return p
 }
 
+// readPlanItems is readSweepIssues for a checklist file. Its items have an id
+// but no label, author, body or pull request, so a sweep has nothing to heal,
+// close or unblock among them. A readable list only says that the read worked.
+func readPlanItems(data []byte) *sweepPlan {
+	var items []struct{ ID json.RawMessage }
+	if json.Unmarshal(data, &items) != nil || items == nil {
+		return nil
+	}
+	return &sweepPlan{open: map[int]bool{}}
+}
+
 // Scope changes who can be acted on, never who is open. Even an unassigned
 // child holds its epic open, and another operator's lead is not a closed lead.
 func (p *sweepPlan) scope(scope string) {

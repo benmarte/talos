@@ -105,6 +105,27 @@ func TestSavedMapJudgesActivityAndRemoteHistory(t *testing.T) {
 	}
 }
 
+func TestMapLiveRemoteOmitsLocalControlsAndPaths(t *testing.T) {
+ home:=t.TempDir()
+ p,env:=mapCheckout(t,home,"git@github.com:acme/widget.git",`{}`)
+ mapFile(t,filepath.Join(p.StateDir(),"state.json"),`{"collect":{"inflight":[17]},"collect_ts":"2025-12-31T23:00:00Z","run":{"end":"stop reason=config-invalid detail=private"}}`)
+ mapFile(t,filepath.Join(p.StateDir(),"events.jsonl"),`{"issue":17,"role":"orchestrator","event":"stage_start","stage":"qa","summary":"see /tmp/local-proof/secret","ts":"2025-12-31T23:45:00Z"}`+"\n")
+ if _,err:=p.Publish(t.Context(),true);err!=nil {t.Fatal(err)}
+ for _,remote:=range []bool{false,true} {
+  raw,err:=LivePage(t.Context(),home,p.Slug(),env,remote,true,"snapshot",nil)
+  if err!=nil {t.Fatal(err)}
+  page:=string(raw)
+  for _,want:=range []string{`data-stamp="snapshot"`,`<script src="/live.js" defer></script>`,`data-part="map-needs"></div>`,`Failed · last run ended: <code>stop reason=config-invalid</code>`,`<span class="tag run">QA · running <talos-since data-since="1767224700" data-form="words">15 min</talos-since></span>`} {
+   if !strings.Contains(page,want){t.Errorf("remote=%t: missing %q",remote,want)}
+  }
+  if strings.Contains(page,"detail=private"){t.Error("leaked failure detail")}
+  for _,local:=range []string{"/tmp/local-proof/secret",`href="/global"`,`href="/project/acme/widget"`,`class="dd profile-dd`} {
+   if strings.Contains(page,local)==remote {t.Errorf("remote=%t: wrong exposure of %q",remote,local)}
+  }
+  if remote && strings.Contains(page,"<form"){t.Error("remote map offers local controls")}
+ }
+}
+
 func TestRegistryBindingAndLockedCollision(t *testing.T) {
 	home := t.TempDir()
 	ctx := t.Context()

@@ -91,8 +91,13 @@ type Env struct {
 	// PostObservers posts the findings section Observers named. Nil posts none.
 	PostObservers func(ctx context.Context, role string, issue, pr int, section string)
 
-	// Redraw redraws the status page after a stage no driver runs. Optional.
-	Redraw func(context.Context)
+	// Redraw redraws the status page after a stage no driver runs. A failure
+	// is a warning, never a failed stage. Optional.
+	Redraw func(context.Context) error
+
+	// Notices returns a context whose calls hand tell the diagnostics of a
+	// verb that succeeded, one line at a time. Nil drops them.
+	Notices func(ctx context.Context, tell func(line string)) context.Context
 
 	// LeaseRelease frees this run's lease on the issue; one that was never held
 	// is no error. Required.
@@ -243,10 +248,12 @@ type Notice struct {
 
 // BoardAnswer is what a board write said. Unverified is the
 // `talos:board-unverified` answer; TokenNeeded is the text after
-// `warn reason=board-token-needed`.
+// `warn reason=board-token-needed`. Note says why a successful call moved
+// nothing.
 type BoardAnswer struct {
 	Unverified  bool
 	TokenNeeded string
+	Note        string
 }
 
 // ObserverReport is what a stage's observers ended with.
@@ -879,6 +886,9 @@ func (c *call) send(ctx context.Context, quiet bool, body []byte, verb string, a
 			c.held = append(c.held, h)
 			return reply{code: 1, msg: verb + ": held: an earlier try may have reached the provider"}
 		}
+	}
+	if !quiet && c.k.env.Notices != nil {
+		ctx = c.k.env.Notices(ctx, func(line string) { c.note(verb, line) })
 	}
 	out, err := c.k.client.Do(ctx, verb, args, body)
 	r := reply{out: strings.TrimRight(string(out), "\n")}

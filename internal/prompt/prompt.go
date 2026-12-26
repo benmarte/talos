@@ -432,8 +432,9 @@ func oneOf(s string, list ...string) bool {
 	return false
 }
 
-// check refuses a request v0.29.0's `talos.sh prompt` refuses, in its order.
-func (r *Request) check() error {
+// Validate checks the prompt arguments before reading any inputs or charging
+// the dispatch budget. Render checks them again for non-CLI callers.
+func (r *Request) Validate() error {
 	if !oneOf(r.Role, roles...) {
 		return usage("unknown-role", nil)
 	}
@@ -466,7 +467,7 @@ func (r *Request) check() error {
 	}
 	ok := true
 	switch r.Shape {
-	case First:
+	case "", First:
 	case FixRound:
 		ok = r.Role == "developer"
 	case DesignReview, SpecRepair:
@@ -487,7 +488,7 @@ func (r *Renderer) Render(ctx context.Context, req Request) (*Result, error) {
 	if req.Shape == "" {
 		req.Shape = First
 	}
-	if err := req.check(); err != nil {
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 	j := &job{

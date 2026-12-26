@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/benmarte/talos/internal/config"
+	"github.com/benmarte/talos/internal/draftcheck"
 	"github.com/benmarte/talos/internal/review"
 )
 
@@ -147,7 +148,7 @@ func TestEngineDraftWorkflow(t *testing.T) {
 	const job = "jobs:\n  unit:\n    if: ${{ (a || b) && !github.event.pull_request.draft }}\n"
 	engineFile(t, dir, wf+"ready.yaml", "on:\n  pull_request:\n    types: [opened, ready_for_review]\n"+job)
 	engineFile(t, dir, wf+"steps.yml", "on: [push, pull_request]\njobs:\n  lint:\n    steps:\n      - if: github.event.pull_request.draft != true\n")
-	if got := workflowCheck(dir); got != noSkip {
+	if got := draftcheck.Check(dir, false); got != draftcheck.NoSkip {
 		t.Fatalf("step condition mistaken for a job condition: %v", got)
 	}
 	engineFile(t, dir, wf+"missing.yml", "on: pull_request\n"+job)
@@ -163,7 +164,9 @@ func TestEngineDraftWorkflow(t *testing.T) {
 			t.Fatalf("explicit=%t draft=%t warning=%q err=%v", explicit, d.Draft, warning, err)
 		}
 	}
-	if got := workflowSignals("on: pull_request\njobs:\n  t:\n    if: always() || github.event.pull_request.draft != true\n"); got != noSkip {
+	dir = t.TempDir()
+	engineFile(t, dir, wf+"always.yml", "on: pull_request\njobs:\n  t:\n    if: always() || github.event.pull_request.draft != true\n")
+	if got := draftcheck.Check(dir, false); got != draftcheck.NoSkip {
 		t.Fatalf("disjunction mistaken for required skip: %v", got)
 	}
 }

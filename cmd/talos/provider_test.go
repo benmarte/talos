@@ -88,8 +88,8 @@ func TestResolveReportsOnlyEffectiveConnection(t *testing.T) {
 	t.Setenv("TALOS_PROFILE", "local")
 	t.Setenv("PRIVATE_TOKEN", "private-environment-value")
 	for role, want := range map[string]string{
-		"developer": "role=developer runner=custom model=local-model effort=low profile=local\n",
-		"qa":        "role=qa runner=custom model=other-model effort=high profile=other\n",
+		"developer": "runner=custom runner_cmd=<masked> model=local-model effort=low\n",
+		"qa":        "runner=custom runner_cmd=<masked> model=other-model effort=high profile=other origin=role-profile\n",
 	} {
 		var out, diagnostic bytes.Buffer
 		code := run(t.Context(), []string{"agents", "--resolve", role}, &out, &diagnostic)

@@ -19,13 +19,16 @@ import (
 
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/mission"
 	"github.com/benmarte/talos/internal/projectmap"
 	"github.com/benmarte/talos/internal/settings"
 )
 
 type projectAccess struct {
 	store    *settings.Store
+	root     string
 	env      []string
+	other    []string
 	changing sync.Mutex
 }
 
@@ -33,6 +36,13 @@ type projectCard struct {
 	Slug    string `json:"slug"`
 	Missing bool   `json:"missing"`
 	Map     bool   `json:"map"`
+}
+
+func (d *dashboard) pageEnv(slug string) []string {
+	if slug != "" && slug == d.info.Project {
+		return d.projects.env
+	}
+	return d.projects.other
 }
 
 func projectName(slug string) bool {
@@ -65,7 +75,10 @@ func (d *dashboard) projectLog(ctx context.Context, slug string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	env := d.projects.env
+	env := d.pageEnv(slug)
+	if link := d.projects.store.LinkedFile(slug); link != "" {
+		entry.Config = link
+	}
 	if entry.Config != "" {
 		if !filepath.IsAbs(entry.Config) {
 			return "", os.ErrInvalid
@@ -81,22 +94,6 @@ func (d *dashboard) projectLog(ctx context.Context, slug string) (string, error)
 		return "", os.ErrPermission
 	}
 	return events.ResolvePath(common, path)
-}
-
-func (d *dashboard) savedProject(w http.ResponseWriter, file string) {
-	entries, err := projectmap.Entries(d.runs.Home)
-	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	for slug, entry := range entries {
-		if entry.File == file && projectName(slug) {
-			w.Header().Set("Location", "/maps/"+slug)
-			w.WriteHeader(http.StatusSeeOther)
-			return
-		}
-	}
-	w.WriteHeader(404)
 }
 
 func (d *dashboard) listProjects(w http.ResponseWriter) {
@@ -126,25 +123,35 @@ func (d *dashboard) listProjects(w http.ResponseWriter) {
 // a previous release. Never give it scripts, forms or this origin's authority.
 func (d *dashboard) projectPage(w http.ResponseWriter, r *http.Request, slug string, remote bool) {
 	if !projectName(slug) {
-		w.WriteHeader(404)
+		refuse(w, 404)
 		return
 	}
-	nonce := token()
-	page, err := projectmap.LivePage(r.Context(), d.runs.Home, slug, d.projects.env, remote, nonce)
+	stamp := d.liveStamp(r.Context(), slug, remote)
+	var shared []mission.SharedLane
+	if !remote {
+		shared = d.shared(r.Context(), d.pageTime())
+	}
+	env := d.pageEnv(slug)
+	if !remote {
+		if link := d.projects.store.LinkedFile(slug); link != "" {
+			env = append(env, "PIPELINE_CONFIG="+link)
+		}
+	}
+	page, err := projectmap.LivePage(r.Context(), d.runs.Home, slug, env, remote, d.info.Writable, stamp, shared)
 	if err == nil {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("X-Talos-Live-Map", "1")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		w.Write(page)
+		d.document(w, string(page), remote, "/api/events/"+slug)
 		return
 	}
-	if remote {
-		w.WriteHeader(404)
+	// The saved copy has settings links and profile forms. Only the editor, for
+	// which they were written, may fall back on it.
+	if remote || !d.info.Writable {
+		refuse(w, 404)
 		return
 	}
 	page, err = projectmap.Read(d.runs.Home, slug)
 	if err != nil {
-		w.WriteHeader(404)
+		refuse(w, 404)
 		return
 	}
 	mapResponse(w, page)
@@ -161,86 +168,129 @@ func (d *dashboard) changeProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.projects.changing.TryLock() {
-		w.WriteHeader(409)
+		projectProblem(w, 409, "busy", "A project change is already in progress.")
 		return
 	}
 	defer d.projects.changing.Unlock()
 	var action struct {
-		Path string `json:"path"`
-		Slug string `json:"slug"`
+		Path *string `json:"path"`
+		Slug *string `json:"slug"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&action) != nil || dec.Decode(new(any)) != io.EOF {
-		w.WriteHeader(400)
+		badProjectRequest(w, "the request is not one JSON object with the fields expected here")
 		return
 	}
 	ctx := r.Context()
-	answer := map[string]string{}
+	answer := map[string]any{"ok": true}
 	switch r.URL.Path {
-	case "/api/projects/choose":
-		if action.Path != "" || action.Slug != "" {
-			w.WriteHeader(400)
+	case "/choose-folder", "/api/projects/choose":
+		if action.Path != nil || action.Slug != nil {
+			badProjectRequest(w, "expected an empty JSON object")
 			return
 		}
 		path, err := d.chooseCheckout(ctx)
 		if err != nil {
-			w.WriteHeader(503)
+			projectProblem(w, 503, "unavailable", "Folder chooser unavailable. Enter the absolute checkout path.")
 			return
 		}
 		answer["path"] = path
-	case "/api/projects/forget":
-		if !projectName(action.Slug) || action.Path != "" {
-			w.WriteHeader(400)
+	case "/forget", "/api/projects/forget":
+		if action.Slug == nil || !projectName(*action.Slug) || action.Path != nil {
+			badProjectRequest(w, "the request needs slug")
 			return
 		}
+		if d.listBroken(w) {
+			return
+		}
+		slug := *action.Slug
 		for _, rec := range d.runs.List("", true) {
-			if rec.Live() && rec.Slug == action.Slug {
-				w.WriteHeader(409)
+			if rec.Live() && rec.Slug == slug {
+				projectProblem(w, 409, "run-going", "This project has a run in flight.")
 				return
 			}
 		}
-		if projectmap.Forget(d.runs.Home, action.Slug) != nil {
-			w.WriteHeader(409)
+		switch err := projectmap.Forget(d.runs.Home, slug); {
+		case errors.Is(err, projectmap.ErrUnknown): // gone already, in another tab or a terminal
+			projectProblem(w, 422, "invalid", "that project is not in the list, reload")
+			return
+		case err != nil:
+			projectProblem(w, 409, "not-changed", "Could not forget this project. Reload the registry.")
 			return
 		}
-		d.projects.store.Unlink(action.Slug)
-	case "/api/projects/add":
-		if action.Slug != "" || !filepath.IsAbs(action.Path) || strings.ContainsFunc(action.Path, unicode.IsControl) {
-			w.WriteHeader(400)
+		d.projects.store.Unlink(slug)
+	case "/add", "/api/projects/add":
+		if action.Path == nil || action.Slug != nil {
+			badProjectRequest(w, "the request needs path")
 			return
 		}
-		dir, err := filepath.EvalSymlinks(action.Path)
+		dir, cfg, problem := d.checkoutAt(ctx, *action.Path)
+		if problem != "" {
+			projectProblem(w, 422, "invalid", problem)
+			return
+		}
+		if d.listBroken(w) {
+			return
+		}
+		slug, err := projectmap.Publish(ctx, dir, d.projects.other, cfg, false)
 		if err != nil {
-			w.WriteHeader(422)
-			return
-		}
-		if _, err = os.Lstat(filepath.Join(dir, ".git")); err != nil {
-			w.WriteHeader(422)
-			return
-		}
-		env := d.projects.env
-		cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
-		cmd.Dir, cmd.Env = dir, env
-		top, err := cmd.Output()
-		if err != nil || strings.TrimSuffix(string(top), "\n") != dir {
-			w.WriteHeader(422)
-			return
-		}
-		cfg, err := config.Load(ctx, dir, env)
-		if err != nil || len(cfg.LoadErrors()) != 0 {
-			w.WriteHeader(422)
-			return
-		}
-		slug, err := projectmap.Publish(ctx, dir, env, cfg, false)
-		if err != nil {
-			w.WriteHeader(409)
+			projectProblem(w, 409, "not-changed", "Could not register this checkout. Check the existing project binding and registry permissions.")
 			return
 		}
 		answer["slug"] = slug
+		answer["url"] = "/project/" + slug
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(answer)
+}
+
+// listBroken refuses a change of a list that cannot be read, and says why.
+func (d *dashboard) listBroken(w http.ResponseWriter) bool {
+	problem := d.projects.store.RegistryProblem()
+	if problem != "" {
+		projectProblem(w, 422, "invalid", problem+", fix it first")
+	}
+	return problem != ""
+}
+
+func badProjectRequest(w http.ResponseWriter, message string) {
+	projectProblem(w, 400, "bad-request", message)
+}
+
+// checkoutAt names the first thing that keeps a typed path from being a project,
+// in v0.29.0's words and order. The page shows that sentence beside the field.
+// Nothing about the path is repeated in it, and git only runs in a real folder
+// that holds a .git, with the environment of no project.
+func (d *dashboard) checkoutAt(ctx context.Context, path string) (dir string, cfg *config.Config, problem string) {
+	switch {
+	case path == "":
+		return "", nil, "give a folder path"
+	case !filepath.IsAbs(path):
+		return "", nil, "not an absolute path"
+	case strings.ContainsFunc(path, unicode.IsControl):
+		return "", nil, "the path holds a control character"
+	}
+	dir, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, "no such folder"
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", nil, "not a directory"
+	}
+	if _, err = os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return "", nil, "the folder holds no .git"
+	}
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	cmd.Dir, cmd.Env = dir, d.projects.other
+	top, err := cmd.Output()
+	if err != nil || strings.TrimSuffix(string(top), "\n") != dir {
+		return "", nil, "git does not read the folder as a checkout"
+	}
+	if cfg, err = config.Load(ctx, dir, d.projects.other); err != nil || len(cfg.LoadErrors()) != 0 {
+		return "", nil, "the settings of this checkout are not valid, fix them first"
+	}
+	return dir, cfg, ""
 }
 
 func (d *dashboard) chooseCheckout(ctx context.Context) (string, error) {

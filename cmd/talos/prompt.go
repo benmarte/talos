@@ -20,23 +20,18 @@ import (
 	"github.com/benmarte/talos/internal/router"
 )
 
-func runPromptCommand(ctx context.Context, e *engine.Engine, args []string, stdout, stderr io.Writer) int {
-	stop := func(err error, reason string) int {
-		code := 1
-		var refusal *prompt.Stop
-		if errors.As(err, &refusal) {
-			reason, code = refusal.Reason, refusal.Code
-		}
-		fmt.Fprintln(stdout, "stop reason="+reason)
-		return code
+func promptStop(stdout io.Writer, err error, reason string) int {
+	var refusal *prompt.Stop
+	if errors.As(err, &refusal) {
+		return pipelineStop(stdout, refusal.Reason, refusal.Code)
 	}
-	req, tmp, err := promptArgs(e, args)
-	if err != nil {
-		return stop(err, "usage")
-	}
+	return pipelineStop(stdout, reason, 1)
+}
+
+func renderPrompt(ctx context.Context, e *engine.Engine, req prompt.Request, tmp string, stdout, stderr io.Writer) int {
 	if req.Dispatch.ID == "" {
 		if err := e.DispatchBudget(ctx, req.Issue); err != nil {
-			return stop(err, "budget-unknown")
+			return promptStop(stdout, err, "budget-unknown")
 		}
 	}
 	if req.Role == "developer" && e.Lanes != nil {
@@ -45,7 +40,10 @@ func runPromptCommand(ctx context.Context, e *engine.Engine, args []string, stdo
 	}
 	rendered, err := e.Render(ctx, req)
 	if err != nil {
-		return stop(err, "render-failed")
+		if note := e.PromptNote(err); note != "" && ctx.Err() == nil {
+			fmt.Fprintln(stderr, note)
+		}
+		return promptStop(stdout, err, "render-failed")
 	}
 	for _, warning := range rendered.Warnings {
 		fmt.Fprintln(stderr, warning)
@@ -54,11 +52,11 @@ func runPromptCommand(ctx context.Context, e *engine.Engine, args []string, stdo
 	// prompt_file is consumed as a literal path, one line, not a shell word.
 	// Refuse a scratch path that would need escaping or obscure that line.
 	if !utf8.ValidString(tmp) || strings.IndexFunc(tmp, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
-		return stop(nil, "scratch-unavailable")
+		return pipelineStop(stdout, "scratch-unavailable", 1)
 	}
 	f, err := os.CreateTemp(tmp, "talos-prompt.*")
 	if err != nil {
-		return stop(err, "scratch-unavailable")
+		return promptStop(stdout, err, "scratch-unavailable")
 	}
 	path := f.Name()
 	published := false
@@ -72,10 +70,10 @@ func runPromptCommand(ctx context.Context, e *engine.Engine, args []string, stdo
 	}
 	closeErr := f.Close()
 	if err != nil || closeErr != nil {
-		return stop(nil, "scratch-unavailable")
+		return pipelineStop(stdout, "scratch-unavailable", 1)
 	}
 	if err := e.RecordDispatch(ctx, req, rendered); err != nil {
-		return stop(err, "scratch-unavailable")
+		return promptStop(stdout, err, "scratch-unavailable")
 	}
 	if _, err := fmt.Fprintln(stdout, "prompt_file="+path); err != nil {
 		return 1
@@ -84,7 +82,7 @@ func runPromptCommand(ctx context.Context, e *engine.Engine, args []string, stdo
 	return 0
 }
 
-func promptArgs(e *engine.Engine, args []string) (prompt.Request, string, error) {
+func promptArgs(dir string, env, args []string) (prompt.Request, string, error) {
 	var req prompt.Request
 	if len(args) == 0 || !slices.Contains(prompt.Roles(), args[0]) {
 		return req, "", &prompt.Stop{Reason: "unknown-role", Code: 2}
@@ -147,22 +145,8 @@ func promptArgs(e *engine.Engine, args []string) (prompt.Request, string, error)
 			return req, "", usageErr
 		}
 	}
-	if req.Issue == 0 {
-		return req, "", usageErr
-	}
-	for flag, path := range paths {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(e.Dir, path)
-		}
-		data, err := readPromptInput(path)
-		if err != nil {
-			return req, "", &prompt.Stop{Reason: "file-unreadable", Code: 1, Err: err}
-		}
-		*files[flag] = data
-	}
-
 	tmp := ""
-	for _, entry := range e.Env {
+	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
 		switch name {
 		case "TMPDIR":
@@ -182,10 +166,23 @@ func promptArgs(e *engine.Engine, args []string) (prompt.Request, string, error)
 			req.RequiredCIRed = &red
 		}
 	}
+	if err := req.Validate(); err != nil {
+		return req, "", err
+	}
+	for flag, path := range paths {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		data, err := readPromptInput(path)
+		if err != nil {
+			return req, "", &prompt.Stop{Reason: "file-unreadable", Code: 1, Err: err}
+		}
+		*files[flag] = data
+	}
 	if tmp == "" {
 		tmp = "/tmp"
 	} else if !filepath.IsAbs(tmp) {
-		tmp = filepath.Join(e.Dir, tmp)
+		tmp = filepath.Join(dir, tmp)
 	}
 	return req, tmp, nil
 }

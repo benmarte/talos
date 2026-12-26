@@ -284,7 +284,9 @@ func (k *Keeper) done(ctx context.Context, d Done) Result {
 			c.emit("spec_check", slug)
 		}
 		if !d.Driver && k.env.Redraw != nil && !c.unjudged {
-			k.env.Redraw(ctx)
+			if err := k.env.Redraw(ctx); err != nil && ctx.Err() == nil {
+				c.warn("map-failed")
+			}
 		}
 		c.emit("next", next)
 	}
@@ -660,9 +662,11 @@ func (s *closing) announce(ctx context.Context, reasons []string) {
 	}
 	ref := "#" + num(d.Issue)
 	if column != "" {
-		if _, err := s.k.env.Board(ctx, d.Issue, column); err != nil {
+		if card, err := s.k.env.Board(ctx, d.Issue, column); err != nil {
 			s.note("board", errorText(err))
 			s.warn("board-failed", "issue="+num(d.Issue))
+		} else {
+			s.note("board", card.Note)
 		}
 	}
 	s.notify(ctx, Notice{Name: d.Role, Ref: ref, Body: d.Summary, Issue: d.Issue})
@@ -734,7 +738,8 @@ func (c *call) spend(ctx context.Context, issue, pr int) {
 		return
 	}
 	// 2 is a provider without the verb. 1 is said once and never tried again.
-	if c.send(ctx, false, []byte(body), "upsert-pr-comment", num(pr), "--marker", "spend", "--body-file", "-").code == 1 {
+	r := c.send(ctx, true, []byte(body), "upsert-pr-comment", num(pr), "--marker", "spend", "--body-file", "-")
+	if c.note("spend", r.msg); r.code == 1 {
 		c.warn("spend-upsert-failed", "issue="+num(issue))
 	}
 }

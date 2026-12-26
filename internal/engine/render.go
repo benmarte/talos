@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/benmarte/talos"
 	"github.com/benmarte/talos/internal/prompt"
@@ -51,6 +52,17 @@ func (c promptClient) Do(ctx context.Context, verb string, args []string, stdin 
 // Render returns the stage task and its evidence. Recording a dispatch and
 // choosing a runner are separate driver operations, never effects of rendering.
 func (e *Engine) Render(ctx context.Context, request prompt.Request) (*prompt.Result, error) {
+	switch request.Role {
+	case "reviewer", "security", "adversarial":
+		// Bind the same key as a driver's dispatch, so that the approval of a
+		// review done by hand can be carried over too. A review whose inputs
+		// cannot be read gets no key, and its approval holds for one head.
+		if request.ReviewKey == "" && request.ResultContext == "" && request.ReviewIdentity == "" && request.PR > 0 && request.Issue > 0 {
+			if identity, err := e.liveIdentity(ctx, request.Issue, request.Role); err == nil {
+				request.ReviewIdentity = identity
+			}
+		}
+	}
 	rendered, err := e.render(ctx, request, nil)
 	if err != nil {
 		return nil, err
@@ -121,7 +133,12 @@ func (e *Engine) render(ctx context.Context, request prompt.Request, designDoc *
 		return nil, err
 	}
 	if e.Warn != nil {
-		ctx = provider.WithNotices(ctx, e.Warn)
+		ctx = provider.WithNotices(ctx, func(line string) {
+			// The prompt itself says how the checks stand.
+			if !strings.HasPrefix(line, "pr-checks-required: ") {
+				e.Warn(line)
+			}
+		})
 	}
 	return renderer.Render(provider.WithDesignReview(ctx, "0"), request)
 }

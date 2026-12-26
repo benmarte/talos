@@ -8,13 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/dashboard"
+	"github.com/benmarte/talos/internal/edge"
 	"github.com/benmarte/talos/internal/projectmap"
 )
 
@@ -38,7 +38,7 @@ func statusLinks(top string, own bool, cfg *config.Config, git func(...string) s
 			if entries, err := projectmap.Entries(home); err == nil {
 				for slug, e := range entries {
 					if e.Root == top && e.File != "" && filepath.IsLocal(slug) && filepath.Clean(slug) == slug {
-						path = "/maps/" + strings.ReplaceAll(url.PathEscape(slug), "%2F", "/")
+						path = "/map/" + url.PathEscape(e.File)
 						break
 					}
 				}
@@ -47,7 +47,11 @@ func statusLinks(top string, own bool, cfg *config.Config, git func(...string) s
 		case stopped:
 			dash = " · dashboard: stopped (talos ui)"
 		case own && get("dashboard.autostart") != "false" && len(cfg.LoadErrors()) == 0:
-			if port, _ := strconv.Atoi(get("dashboard.port")); port >= 1024 && port <= 65535 && statusPortBusy(port) {
+			// The same answer as the server that would start: one file, one default.
+			port, _, err := edge.Local(filepath.Join(home, "talos.pipeline.json"))
+			if err != nil {
+				dash = " · dashboard: correct dashboard.port"
+			} else if statusPortBusy(port) {
 				dash = fmt.Sprintf(" · dashboard: port %d busy", port)
 			} else if startStatusUI(top, home) {
 				dash = " · dashboard: starting"
@@ -88,7 +92,7 @@ func statusLinks(top string, own bool, cfg *config.Config, git func(...string) s
 	return dash + statusLink(target, "board ↗")
 }
 
-func statusPortBusy(port int) bool {
+var statusPortBusy = func(port int) bool {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 	if err != nil {
 		return true
@@ -99,7 +103,7 @@ func statusPortBusy(port int) bool {
 
 // The child inherits the nonblocking lock. Repeated prompt draws cannot
 // create a burst of children before the first server publishes its record.
-func startStatusUI(top, home string) bool {
+var startStatusUI = func(top, home string) bool {
 	exe, err := os.Executable()
 	if err != nil || !filepath.IsAbs(exe) {
 		return false

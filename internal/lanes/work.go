@@ -2039,10 +2039,10 @@ func (r *Repo) DocsPushed(ctx context.Context, branch, head string, skipped bool
 		}
 	}
 	if len(changed) > 0 {
-		return refuse(op, "%s has changes that are not committed: %s", holder.dir, showPaths(changed))
+		return refuse(op, "%s has changes that are not committed: %s (commit-docs)", holder.dir, showPaths(changed))
 	}
 	if len(fresh) > 0 {
-		return refuse(op, "%s has new files that were never committed: %s", holder.dir, showPaths(fresh))
+		return refuse(op, "%s has new files that were never committed: %s (commit-docs)", holder.dir, showPaths(fresh))
 	}
 	return nil
 }

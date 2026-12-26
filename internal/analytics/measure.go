@@ -678,7 +678,7 @@ func (d *dispatch) row(id string, out Dispatch, total map[string]*Number, uncert
 	return row
 }
 
-const replayUsage = "Usage: pipeline-events.sh replay --file F (--run-id ID | --dispatch-id ID) [--json]\n"
+const replayUsage = "Usage: talos events replay --file F (--run-id ID | --dispatch-id ID) [--json]\n"
 
 const replayHelp = `Use both IDs to disambiguate a dispatch. Only records with both IDs join.
 Order is the position among JSON objects. A repeat is another dispatch in this
@@ -722,7 +722,7 @@ func (c *cli) snapshot(path string) (Log, error) {
 	return log, err
 }
 
-// replay is `pipeline-events.sh replay`.
+// replay is `talos events replay`.
 func (c *cli) replay(args []string) int {
 	if len(args) == 1 && args[0] == "--help" {
 		c.printf("%s%s", replayUsage, replayHelp)
@@ -1560,7 +1560,7 @@ func adjudicated(rows []*sample) (object, error) {
 	return quality, nil
 }
 
-const effectivenessUsage = "Usage: pipeline-events.sh effectiveness --file F [--baseline F] [--commits F] [--regresses F] [--json]\n"
+const effectivenessUsage = "Usage: talos events effectiveness --file F [--baseline F] [--commits F] [--regresses F] [--json]\n"
 
 const effectivenessHelp = `One repository only: events JSONL and optional saved list-default-commits and list-regresses arrays.
 Pairs compare first full decisions on identical issue/PR/head/base/spec/environment, one policy per role.
@@ -1624,7 +1624,7 @@ func (c *cli) export(path string) ([]object, error) {
 	return out, nil
 }
 
-// effectiveness is `pipeline-events.sh effectiveness`.
+// effectiveness is `talos events effectiveness`.
 func (c *cli) effectiveness(args []string) int {
 	if len(args) == 1 && args[0] == "--help" {
 		c.printf("%s%s", effectivenessUsage, effectivenessHelp)
@@ -2029,8 +2029,8 @@ type ScoreInput struct {
 	Answers map[string]JudgeAnswer
 }
 
-const scoreUsage = `Usage: pipeline-score.sh <issue> [--role R] [--scorer S]
-       pipeline-score.sh <issue> --pr N --role R --scorer S --batch-id 32hex
+const scoreUsage = `Usage: talos score <issue> [--role R] [--scorer S]
+       talos score <issue> --pr N --role R --scorer S --batch-id 32hex
 `
 
 // score is `talos.sh score`. It selects the scorers and reads the answers the
@@ -2618,10 +2618,10 @@ func BenchMeasurement(id BenchIdentity, stage string, task BenchTask, prompt []b
 	return event
 }
 
-// bench is `talos.sh bench`. It checks the suite and prints the table of runs
+// bench is `talos bench`. It checks the suite and prints the table of runs
 // the caller already has; it creates no worktree and runs no stage.
 func (c *cli) bench(args []string) int {
-	const usage = " (usage: talos.sh bench --suite <file> [--measurements <new.jsonl>])"
+	const usage = " (usage: talos bench --suite <file> [--measurements <new.jsonl>])"
 	fail := func(code int, reason string) int {
 		c.errorf("bench: %s\n", reason)
 		return code

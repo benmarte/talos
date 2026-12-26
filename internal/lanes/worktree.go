@@ -647,6 +647,7 @@ type SavedRef struct {
 // RemoveResult is what Remove did.
 type RemoveResult struct {
 	Removed   []Worktree
+	Deleted   []string // git's sentence on each branch that went with its worktree
 	Preserved []Preserved
 	Saved     []SavedRef // saved work that no Restore came back for, moved under refs/talos/kept
 }
@@ -684,6 +685,9 @@ func (r *Repo) Remove(ctx context.Context, issue int) (RemoveResult, error) {
 				continue
 			}
 			result.Removed = append(result.Removed, w)
+			if left, err := r.commit(ctx, "refs/heads/"+w.Branch); w.Branch != "" && err == nil && left == "" {
+				result.Deleted = append(result.Deleted, r.deletedBranch(ctx, w.Branch, w.Head))
+			}
 		}
 		r.tidy(ctx, trees[0].Path)
 		if len(result.Removed) > 0 {
@@ -1165,7 +1169,7 @@ func (r *Repo) Tag(ctx context.Context, issue int) error {
 			return err
 		}
 		if realPath(trees[0].Path) == realPath(top) {
-			return refuse("tag", "this is the main worktree")
+			return refuse("tag", "refusing to tag the main worktree -- this would make the orchestrator's own checkout look like a disposable issue worktree to remove/sweep")
 		}
 		return r.at(top).writeTag(ctx, issue)
 	})
@@ -1391,6 +1395,7 @@ type BaseReturn struct {
 	Reason     string // for "failed": "dirty", "switch-failed" or "pull-failed"
 	Detail     string // git's own words
 	KeptBranch string // the issue branch, when it was not deleted
+	Deleted    string // git's sentence on the issue branch, when it was
 	Saved      string // the ref that keeps local commits no remote has
 }
 
@@ -1491,9 +1496,21 @@ func (r *Repo) ToBase(ctx context.Context, issue int, landed string) (BaseReturn
 		}
 		if err := r.deleteBranch(ctx, branch, expected); err != nil {
 			result.KeptBranch, result.Detail = branch, err.Error()
+		} else {
+			result.Deleted = r.deletedBranch(ctx, branch, expected)
 		}
 	}
 	return result, nil
+}
+
+// deletedBranch is git's own sentence for a branch that is gone. The commit is
+// what brings it back.
+func (r *Repo) deletedBranch(ctx context.Context, branch, tip string) string {
+	short, err := r.line(ctx, "rev-parse", "--short", tip)
+	if err != nil || short == "" {
+		short = tip
+	}
+	return fmt.Sprintf("Deleted branch %s (was %s).", branch, short)
 }
 
 // heldElsewhere reports whether a worktree other than this checkout has branch.

@@ -60,7 +60,10 @@ func parseEventArgs(args []string) (a eventArgs, err error) {
 		}
 		i++
 		if i == len(args) || args[i] == "" || strings.HasPrefix(args[i], "--") {
-			return a, fmt.Errorf("unexpected argument or missing value: %s", key)
+			if slices.Contains([]string{"--issue", "--pr", "--role", "--event", "--last", "--kind", "--body-file", "--repo", "--since", "--transcript", "--session-dir", "--projects-dir"}, key) {
+				return a, fmt.Errorf("%s needs a value", key)
+			}
+			return a, fmt.Errorf("unknown option '%s'", key)
 		}
 		value := args[i]
 		switch {
@@ -100,8 +103,11 @@ func parseEventArgs(args []string) (a eventArgs, err error) {
 		case usage && key == "--projects-dir":
 			a.usage.Projects = append(a.usage.Projects, value)
 		default:
-			return a, fmt.Errorf("unknown option %s", key)
+			return a, fmt.Errorf("unknown option '%s'", key)
 		}
+	}
+	if note && !slices.Contains([]string{"spec-revised", "approval-posted", "unblocked", "relabelled", "code-pushed"}, a.kind) {
+		return a, errors.New("--kind must be one of spec-revised, approval-posted, unblocked, relabelled, code-pushed")
 	}
 	if note && a.issue == nil {
 		return a, errors.New("note needs --issue")
@@ -118,7 +124,7 @@ func runEventLog(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return 0
 	}
 	bad := func(err error) int {
-		fmt.Fprintln(stderr, "events:", err)
+		fmt.Fprintln(stderr, "pipeline-events:", err)
 		fmt.Fprintln(stderr, eventLogUsage)
 		return 2
 	}

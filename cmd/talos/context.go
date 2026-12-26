@@ -27,10 +27,13 @@ func runContextCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 			return pipelineStop(stdout, "usage", 2)
 		}
 		for i := 2; i < len(args); i += 2 {
-			issue, err = router.ParseIssue(args[i+1])
-			if args[i] != "--issue" || err != nil {
+			if args[i] != "--issue" {
 				return pipelineStop(stdout, "usage", 2)
 			}
+		}
+		issue, err = router.ParseIssue(args[len(args)-1])
+		if err != nil {
+			return pipelineStop(stdout, "usage", 2)
 		}
 		if os.Getenv("TALOS_RESULT_READONLY") == "1" {
 			return pipelineStop(stdout, "result-readonly", 1)
@@ -41,15 +44,12 @@ func runContextCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 	if ctx.Err() != nil {
 		return pipelineStop(stdout, "interrupted", 130)
 	}
-	env := os.Environ()
+	env := pipelineEnvironment(false)
 	cfg, code := loadConfig(ctx, env, stderr, true)
 	if code != 0 {
 		return pipelineStop(stdout, "config-unreadable", 1)
 	}
 	warn := func(line string) { fmt.Fprintln(stderr, line) }
-	for _, line := range cfg.Warnings() {
-		warn(line)
-	}
 	e, err := engine.Open(ctx, ".", env, cfg, warn)
 	if err != nil {
 		fmt.Fprintln(stderr, args[0]+":", err)

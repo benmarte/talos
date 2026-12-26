@@ -68,7 +68,7 @@ type StageFigures struct {
 	DurationS Figure
 }
 
-// RetroReport is the `talos.sh retro` report. Nothing in it comes from free
+// RetroReport is the `talos retro` report. Nothing in it comes from free
 // text of the log: only counts, issue numbers and names of a fixed shape.
 type RetroReport struct {
 	Repo                 string
@@ -755,7 +755,7 @@ func (c *Comparison) compare(log Log, repo, figure, cause string, merges []Merge
 		fmt.Sprintf("Proposed change: revert what #%d changed.", c.Issue),
 		"",
 		"---",
-		"Filed by `talos.sh retro`. Nothing applies it: a person approves this proposal or closes it.",
+		"Filed by `talos retro`. Nothing applies it: a person approves this proposal or closes it.",
 	}, "\n") + "\n"
 }
 
@@ -850,7 +850,7 @@ func RetroPrompt(report *RetroReport, log Log, token string) (string, error) {
 	}
 	blocks := [][2]string{
 		{"Figures you may cite (name, value now, issues behind it)", strings.Join(cited, "\n")},
-		{"Retro report (talos.sh retro --json)", report.JSON()},
+		{"Retro report (talos retro --json)", report.JSON()},
 		{"Blocking findings of those issues (finding_outcome events)", strings.Join(findings, "\n")},
 	}
 	for strings.Contains(blocks[0][1]+"\n"+blocks[1][1]+"\n"+blocks[2][1], token) {
@@ -1053,7 +1053,7 @@ func (p *Proposal) render(item object, cited []int64) {
 	}
 	body = append(body,
 		"**Cause:** `"+p.Cause+"`",
-		"**Figure:** `"+p.Figure+"` is "+p.Value.String()+" now (`talos.sh retro`)",
+		"**Figure:** `"+p.Figure+"` is "+p.Value.String()+" now (`talos retro`)",
 		"**Issues cited:** "+strings.Join(numbers, ", "),
 		"",
 		"**Proposed change** (the model's words):",
@@ -1063,7 +1063,7 @@ func (p *Proposal) render(item object, cited []int64) {
 		strings.Repeat("`", fence),
 		"",
 		"---",
-		"Filed by `talos.sh retro --propose`. Nothing applies it: a person approves this proposal or closes it.")
+		"Filed by `talos retro --propose`. Nothing applies it: a person approves this proposal or closes it.")
 	p.Title = "retro proposal: " + p.Cause + " on " + p.Figure
 	p.Body = strings.Join(body, "\n") + "\n"
 }
@@ -1073,7 +1073,7 @@ func universalNewlines(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
-// retro is `talos.sh retro`: the report, then the comparison of the landed
+// retro is `talos retro`: the report, then the comparison of the landed
 // proposals when a ledger exists; with --propose, the proposals of a reply the
 // caller already has.
 func (c *cli) retro(args []string) int {
@@ -1140,7 +1140,7 @@ func (c *cli) retro(args []string) int {
 }
 
 func (c *cli) propose(args []string) int {
-	const usage = "Usage: pipeline-retro.sh propose [--since YYYY-MM-DD] [--dry-run] | compare | every-merges\n"
+	const usage = "Usage: talos retro --propose [--since YYYY-MM-DD] [--dry-run]\n"
 	since, dryRun := "", false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -2201,9 +2201,9 @@ func rubricKey(read func(string) ([]byte, []byte, error), scorer, role string) (
 	return hex.EncodeToString(sum[:]), nil
 }
 
-const qualityUsage = "usage: talos.sh quality {run,schedule,due,status,disable} ...\n"
+const qualityUsage = "usage: talos quality {run,schedule,due,status,disable} ...\n"
 
-// quality is `talos.sh quality`. A preview, the schedule's status and a due
+// quality is `talos quality`. A preview, the schedule's status and a due
 // check with nothing due are read-only; the rest saves, installs or judges and
 // refuses.
 func (c *cli) quality(args []string) int {
@@ -2279,7 +2279,7 @@ func (c *cli) qualityFail(err error) int {
 }
 
 func (c *cli) qualityUsageError(message string) int {
-	c.errorf("%stalos.sh quality: error: %s\n", qualityUsage, message)
+	c.errorf("%stalos quality: error: %s\n", qualityUsage, message)
 	return 2
 }
 

@@ -559,6 +559,26 @@ func (s *Store) registry() (entries *object, problem string) {
 	return found, ""
 }
 
+// RegistryProblem says why the list of projects cannot be used, or "". What
+// v0.29.0 also refuses has its words; the stricter reasons have their own.
+func (s *Store) RegistryProblem() string {
+	_, problem := s.registry()
+	if problem == "" {
+		return ""
+	}
+	path := s.registryPath()
+	if data, _, err := readOwn(path); err == nil && data != nil {
+		value, err := parseBytes(data)
+		if err != nil {
+			return path + ": unreadable (" + typeOf(err) + ")"
+		}
+		if _, ok := value.(*object); !ok && value != nil {
+			return path + ": not a JSON object"
+		}
+	}
+	return problem
+}
+
 func entryText(entry *object, field string) string {
 	text, _ := entry.get(field).(string)
 	return text
@@ -621,6 +641,13 @@ func (s *Store) Unlinked() ([]string, error) {
 		return nil, bad(problem + ", fix it first")
 	}
 	return s.unlinked(entries), nil
+}
+
+// ShownUnlinked is Unlinked for the page beside the banner that names a broken
+// list. As in v0.29.0 it then holds every such file; Link still refuses them all.
+func (s *Store) ShownUnlinked() []string {
+	entries, _ := s.registry()
+	return s.unlinked(entries)
 }
 
 func (s *Store) unlinked(entries *object) []string {
@@ -1725,15 +1752,14 @@ type KeyDiff struct {
 }
 
 // CheckedFile is one file of a Check. Text is the draft's text, with hidden
-// values masked; Withheld says that the draft could not be made, so there is no
-// text that is safe to show.
+// values masked. It is null for a draft that could not be made: the page then
+// keeps what its editor holds.
 type CheckedFile struct {
-	File     string    `json:"file"`
-	Path     string    `json:"path"`
-	Text     string    `json:"text"`
-	Withheld bool      `json:"withheld,omitempty"`
-	Diff     []KeyDiff `json:"diff"`
-	SHA256   string    `json:"sha256"`
+	File   string    `json:"file"`
+	Path   string    `json:"path"`
+	Text   *string   `json:"text"`
+	Diff   []KeyDiff `json:"diff"`
+	SHA256 string    `json:"sha256"`
 }
 
 // CheckResult is what a save of the draft would say, without the save.
@@ -1821,13 +1847,21 @@ func (s *Store) checkBody(ctx context.Context, raw []byte) (*CheckResult, error)
 				entry.file = name
 				found = append(found, finding{entry, "error"})
 			}
-			file.Withheld = true
+			// The page's own typed text goes back to it as it came. Any other
+			// draft that cannot be made has no text at all: an empty one would
+			// replace the editor's.
+			if n := len(changes); n > 0 && dig(changes[n-1], []string{"op"}) == "replace" {
+				if text, ok := dig(changes[n-1], []string{"text"}).(string); ok {
+					file.Text = &text
+				}
+			}
 		} else {
 			payloads[name] = made.payload
-			file.Text, _ = s.schema.maskText(string(made.payload)) // it parsed, or it is no file
+			shown, _ := s.schema.maskText(string(made.payload)) // it parsed, or it is no file
+			file.Text = &shown
 			before, _ := parseOrNil(current[name]).(*object)
 			file.Diff = s.diff(orEmpty(before), made.data)
-			drafts = append(drafts, draftFile{name, made.data, file.Text})
+			drafts = append(drafts, draftFile{name, made.data, shown})
 		}
 		out.Files = append(out.Files, file)
 	}

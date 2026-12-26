@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/benmarte/talos/internal/provider/proposal"
 )
 
 const evidenceBranch = "talos-evidence"
@@ -79,8 +81,8 @@ func (c *call) run() error {
 		return c.comment("issues")
 	case "comment-pr":
 		return c.comment("merge_requests")
-	case "post-threat-model":
-		return c.postThreatModel()
+	case "post-threat-model", "post-design":
+		return c.postSection()
 	case "close-issue":
 		return c.closeIssue()
 	case "label-issue":
@@ -164,7 +166,7 @@ func (c *call) run() error {
 		return nil
 	case "rate-limit", "cancel-pr-runs", "cancel-ref-runs", "list-sprint":
 		return c.fail(2, "pipeline-vcs: %s: not implemented for provider 'gitlab'", c.verb)
-	case "capabilities", "check-approval-sha", "post-approval", "post-verdict", "required-roles", "post-design",
+	case "capabilities", "check-approval-sha", "post-approval", "post-verdict", "required-roles",
 		"draft-append", "slug-for", "assert-sync", "forbidden-files-patterns", "forbidden-files-judge",
 		"design-kit", "design-write", "design-copy", "design-serve":
 		return c.fail(2, "pipeline-vcs: %s: not an operation of the GitLab adapter; the caller's shared layer runs it", c.verb)
@@ -887,7 +889,7 @@ func (c *call) issueDocument(n string, spec bool) (*object, error) {
 	if !spec {
 		return c.deltaDocument(meta, comments), nil
 	}
-	doc, decided := c.specDocument(meta, comments)
+	doc, decided := c.specDocument(meta, comments, c.env("TALOS_DESIGN_REVIEW"))
 	if !decided {
 		return doc, nil
 	}
@@ -1039,11 +1041,12 @@ func (c *call) comment(kind string) error {
 }
 
 var threatHeading = regexp.MustCompile(`(?m)^[ \t]*## Threat model[ \t]*$`)
+var designHeading = regexp.MustCompile(`(?m)^[ \t]*## Design[ \t]*$`)
 
-func (c *call) postThreatModel() error {
+func (c *call) postSection() error {
 	n := c.arg(0)
 	if !isDigits(n) || len(c.args) != 3 || c.args[1] != "--body-file" {
-		return c.fail(2, "pipeline-vcs: post-threat-model: Usage: post-threat-model <n> --body-file <path|->")
+		return c.fail(2, "pipeline-vcs: %s: Usage: %s <n> --body-file <path|->", c.verb, c.verb)
 	}
 	section, err := c.source(c.args[2], "GitHub's limit")
 	if err != nil {
@@ -1051,8 +1054,15 @@ func (c *call) postThreatModel() error {
 	}
 	unix := strings.NewReplacer("\r\n", "\n", "\r", "\n")
 	section = strings.TrimRight(unix.Replace(section), "\n")
-	if !threatHeading.MatchString(section) {
-		return c.fail(1, "pipeline-vcs: post-threat-model: the body has no `## Threat model` line; nothing posted.")
+	design, heading, pattern := c.verb == "post-design", "## Threat model", threatHeading
+	if design {
+		heading, pattern = "## Design", designHeading
+	}
+	if !pattern.MatchString(section) {
+		return c.fail(1, "pipeline-vcs: %s: the body has no `%s` line; nothing posted.", c.verb, heading)
+	}
+	if design && proposal.HoldsThreat(section) {
+		return c.fail(1, "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted.")
 	}
 	if c.dry {
 		return c.dryRun("view-issue %s --spec; then comment-issue %s (the latest PM spec, a blank line, the section)", n, n)
@@ -1063,28 +1073,55 @@ func (c *call) postThreatModel() error {
 		if !errors.As(err, &status) {
 			c.report(err)
 		}
-		return c.fail(1, "pipeline-vcs: post-threat-model: could not read the spec of issue #%s; nothing posted.", n)
+		return c.fail(1, "pipeline-vcs: %s: could not read the spec of issue #%s; nothing posted.", c.verb, n)
 	}
-	reader := c.specReader(false)
+	mode := "0"
+	if design {
+		mode = proposal.ReviewMode(c.cfg("design.approval"))
+	}
+	doc, _ := c.specDocument(issue, comments, mode)
+	kept := asList(doc.get("comments"))
 	spec := ""
-	for _, comment := range comments {
-		if reader.isSpec(comment) && reader.trusted(comment) {
-			body := bodyOf(comment)
-			spec = body[strings.Index(body, "**PM spec:**"):]
+	if len(kept) > 0 {
+		text := bodyOf(asObject(kept[len(kept)-1]))
+		if at := strings.Index(text, "**PM spec:**"); at >= 0 {
+			spec = unix.Replace(text[at:])
 		}
 	}
 	if spec == "" {
-		return c.fail(1, "pipeline-vcs: post-threat-model: issue #%s has no PM spec comment; nothing posted.", n)
+		return c.fail(1, "pipeline-vcs: %s: issue #%s has no PM spec comment; nothing posted.", c.verb, n)
 	}
-	spec = unix.Replace(spec)
-	switch {
-	case strings.HasSuffix(spec, "\n\n"):
-	case strings.HasSuffix(spec, "\n"):
-		spec += "\n"
-	default:
-		spec += "\n\n"
+	var body string
+	if design {
+		version, _ := doc.get("design_version").(int)
+		history := proposal.History{Version: version, Owner: c.cfg("design.approval") == "owner", Base: c.baseBranch(), Git: func(args ...string) string {
+			out, err := c.git("", args...)
+			if err != nil {
+				return ""
+			}
+			return out
+		}}
+		for _, note := range asList(doc.get("design_comments")) {
+			history.Note(bodyOf(asObject(note)))
+		}
+		body, err = history.Publish(spec, section)
+		if err != nil {
+			return c.fail(1, "pipeline-vcs: post-design: %s", err)
+		}
+		if body == "" {
+			c.println("post-design: unchanged proposal for #" + n)
+			return nil
+		}
+	} else {
+		switch {
+		case strings.HasSuffix(spec, "\n\n"):
+		case strings.HasSuffix(spec, "\n"):
+			spec += "\n"
+		default:
+			spec += "\n\n"
+		}
+		body = spec + section
 	}
-	body := spec + section
 	if err := c.checkCaps(body, "GitHub's limit"); err != nil {
 		return err
 	}

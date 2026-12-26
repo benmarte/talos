@@ -27,6 +27,7 @@ type uiRecord struct {
 	Port       int    `json:"port"`
 	Token      string `json:"token"`
 	Writable   bool   `json:"writable"`
+	Fixed      bool   `json:"fixed,omitempty"` // ui.bind.json: the port was chosen by number
 	PID        int    `json:"pid,omitempty"`
 	RemotePort int    `json:"remote_port,omitempty"`
 }
@@ -56,6 +57,8 @@ func readUI(root *os.Root, name string) (uiRecord, os.FileInfo) {
 	fields := map[string]any{"port": &r.Port, "token": &r.Token, "writable": &r.Writable}
 	if name == uiLive {
 		fields["pid"], fields["remote_port"] = &r.PID, &r.RemotePort
+	} else {
+		fields["fixed"] = &r.Fixed
 	}
 	if !decodeFields(data[:n], fields) || r.Port < 1 || r.Port > 65535 || !uiToken.MatchString(r.Token) {
 		return uiRecord{}, nil

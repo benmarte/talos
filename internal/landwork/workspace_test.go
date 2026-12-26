@@ -1,6 +1,8 @@
 package landwork
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +31,33 @@ func TestHookPolicy(t *testing.T) {
 	if _, err := read("core.hooksPath", append(env, "GIT_CONFIG_COUNT=broken")); err == nil {
 		t.Fatal("malformed Git environment accepted")
 	}
+}
+
+// host answers the two reads that prove a pull request is still this one.
+type host func(verb string, args []string) ([]byte, error)
+
+func (h host) Do(_ context.Context, verb string, args []string, _ []byte) ([]byte, error) {
+	return h(verb, args)
+}
+
+func sameRepository(r request) host {
+	return func(verb string, args []string) ([]byte, error) {
+		switch verb {
+		case "list-prs":
+			return []byte(fmt.Sprintf(`[{"number":%d,"headRefName":%q,"baseRefName":%q,"isCrossRepository":false}]`, r.Number, r.Branch, r.Base)), nil
+		case "pr-head":
+			return []byte(r.Head + "\n"), nil
+		}
+		return nil, fmt.Errorf("unexpected %s %v", verb, args)
+	}
+}
+
+func syncPull(ctx context.Context, w *Workspace, r request, check func(context.Context, string) error) error {
+	policy, err := Resolve(w.cfg, "", false, nil)
+	if err != nil {
+		return err
+	}
+	return w.sync(ctx, r, &policy, check, new(Receipt))
 }
 
 func TestSync(t *testing.T) {
@@ -98,14 +127,17 @@ func TestSync(t *testing.T) {
 		{feature, "TALOS_SYNC_TREE=" + run("rev-parse", "HEAD^{tree}")},
 	} {
 		w := New(repo, cfg, nil, nil, append(env, tc.pin))
-		if err := w.sync(ctx, tc.pr); err == nil {
+		w.client = sameRepository(tc.pr)
+		if err := syncPull(ctx, w, tc.pr, nil); err == nil {
 			t.Fatalf("unsafe push allowed: %+v", tc)
 		}
 		if got := run("--git-dir", remote, "rev-parse", "refs/heads/"+tc.pr.Branch); got != tc.pr.Head {
 			t.Fatalf("remote changed to %s", got)
 		}
 	}
-	if err := New(repo, cfg, nil, nil, env).sync(ctx, feature); err != nil {
+	w := New(repo, cfg, nil, nil, env)
+	w.client = sameRepository(feature)
+	if err := syncPull(ctx, w, feature, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := run("--git-dir", remote, "show", "feature:CHANGELOG.md"); got != "feature\nbase\noriginal" {

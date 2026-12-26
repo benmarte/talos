@@ -34,6 +34,7 @@ type RunOptions struct {
 
 type RunResult struct {
 	Line                string
+	Failure             string // why a stage could not be run, in one word
 	Exit, Passes, Issue int
 }
 
@@ -51,6 +52,7 @@ type runProcess struct {
 	driver  *control.Driver
 	leases  *leases.Store
 	mapOff  bool
+	noted   []string // the configuration's warnings, each told once a run
 }
 
 func driverLine(line string) string {
@@ -167,7 +169,8 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 	if detached != (os.Getenv(control.EnvDetached) != "") {
 		return RunResult{Line: control.UnavailableLine, Exit: 1}
 	}
-	if envValue(env, "TALOS_RESULT_READONLY") == "1" {
+	// Refuse a nested stage before stripping the inherited dispatch identity.
+	if (&Engine{Env: env}).mergeReadOnly() {
 		return runRefusal("result-readonly")
 	}
 	env, ok := runEnvironment(root, env)
@@ -184,7 +187,7 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 			result = interruptedRun(admit, result)
 		}
 	}()
-	e, reason := discoverRun(admit, root, env, p.warn)
+	e, reason := p.discover(admit, root, env, p.warn)
 	if reason != "" {
 		return runRefusal(reason)
 	}
@@ -207,7 +210,7 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 			return RunResult{Line: "stop action=wait reason=no-free-lane"}
 		}
 		if p.lane.Path != e.Dir {
-			e, reason = discoverRun(admit, p.lane.Path, env, p.warn)
+			e, reason = p.discover(admit, p.lane.Path, env, p.warn)
 			if reason != "" {
 				return runRefusal(reason)
 			}
@@ -271,7 +274,9 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 		if detached {
 			return RunResult{Line: control.UnavailableLine, Exit: 1}
 		}
-		p.warn("talos: run control unavailable; use run --stop for this clone")
+		if len(start.Watcher) != 0 || !e.filePlan() {
+			p.warn("talos: run control unavailable; use run --stop for this clone")
+		}
 	}
 	if ctx.Err() != nil {
 		return interruptedRun(ctx, RunResult{})
@@ -293,7 +298,12 @@ func (p *runProcess) controlOptions(e *Engine, top, state, remote string) contro
 		Visible: text("map.enabled") == "true", Slug: control.ProjectSlug(text("vcs.provider"), text("vcs.repo"), remote,
 			text("vcs.azure.org_url"), text("vcs.azure.project"), top)}
 	if filepath.IsAbs(p.opt.Program) {
-		o.Watcher = []string{p.opt.Program, "_watch"}
+		// A plan's run ends at its first read, before any stage. In the
+		// foreground there is nothing to interrupt, so no process is started to
+		// watch it. A detached run answers through its watcher.
+		if !e.filePlan() || os.Getenv(control.EnvDetached) != "" {
+			o.Watcher = []string{p.opt.Program, "_watch"}
+		}
 		o.Program = []string{p.opt.Program, "run"}
 	}
 	return o
@@ -411,7 +421,11 @@ func (p *runProcess) finish(parent context.Context, e *Engine, r RunResult) {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	defer p.refreshMap(ctx, e, nil, &r)
-	end := control.End{StopLine: r.Line, ExitStatus: r.Exit, Unsaved: strings.HasPrefix(r.Line, "stop reason=work-unsaved")}
+	line := r.Line
+	if r.Failure != "" {
+		line = "" // which stage it was is no reason; the failure is
+	}
+	end := control.End{StopLine: line, Failure: r.Failure, ExitStatus: r.Exit, Unsaved: strings.HasPrefix(r.Line, "stop reason=work-unsaved")}
 	if p.page.Dir != "" {
 		if r.Issue > 0 && p.opt.Refill == "" {
 			p.point.Issue = r.Issue
@@ -423,7 +437,7 @@ func (p *runProcess) finish(parent context.Context, e *Engine, r RunResult) {
 			p.point.WIP = "unsaved"
 		}
 		end.Saved = p.point.Kept == "1"
-		p.point.Result = control.HandoffResult(strings.TrimPrefix(r.Line, "stop "), r.Exit, "", p.driver.Aborted())
+		p.point.Result = control.HandoffResult(strings.TrimPrefix(line, "stop "), r.Exit, r.Failure, p.driver.Aborted())
 		p.checkpoint()
 	}
 	if err := p.driver.Finish(end); err != nil {
@@ -436,7 +450,9 @@ func (p *runProcess) finish(parent context.Context, e *Engine, r RunResult) {
 		return
 	}
 	var issue *int64
-	if p.point.Issue > 0 {
+	// The stop line names the issue it is about. Otherwise only a run that was
+	// started for one issue ends for it, not for the last one it happened to see.
+	if p.point.Issue > 0 && p.point.Mode != "queue" {
 		issue = events.Count(int64(p.point.Issue))
 	}
 	repo, _ := e.Config.Text("vcs.repo")

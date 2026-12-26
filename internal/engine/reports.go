@@ -149,7 +149,7 @@ func (s ReportSource) Run(ctx context.Context, args []string, stdout, stderr io.
 	switch verb {
 	case "cost":
 		if slices.Contains(rest, "--markdown") {
-			env.Header, _ = cfg.Text("comments.header")
+			env.Header = spendHeader(cfg)
 			if (&stageLog{env: s.Env}).laneSecret(env.Header) {
 				env.Header = "<redacted>"
 			}
@@ -177,10 +177,10 @@ func (s ReportSource) Run(ctx context.Context, args []string, stdout, stderr io.
 	case "summary":
 		// A read-only caller can still obtain cost figures. With no local
 		// lane and landing guard, leave Worktrees nil: no sweep was made.
-		if !local.mergeReadOnly() && decisionKey(cfg, "vcs.provider") != "file" {
+		if !local.mergeReadOnly() {
 			e, err := Open(ctx, s.Dir, s.Env, cfg, local.Warn)
 			if err == nil && e.Lanes != nil && e.Landing != nil {
-				env.Worktrees = e.summaryWorktrees(ctx, issues)
+				env.Worktrees = e.summaryWorktrees(ctx, issues, stderr)
 			}
 		}
 		if ctx.Err() != nil {
@@ -220,8 +220,17 @@ func (s ReportSource) operator(ctx context.Context, cfg *config.Config, out, dia
 	return e, 0
 }
 
-func (e *Engine) summaryWorktrees(ctx context.Context, issues []int) *analytics.WorktreeResult {
+func (e *Engine) summaryWorktrees(ctx context.Context, issues []int, diag io.Writer) *analytics.WorktreeResult {
 	var result analytics.WorktreeResult
+	if e.filePlan() {
+		// The worktrees to keep are this run's and those of every open pull
+		// request. A plan can't name the second kind, so nothing is swept.
+		client := provider.WithNotices(ctx, func(line string) { planNote(diag, "summary", "list-prs", line) })
+		_, _ = e.Gate.Do(client, "list-prs", nil, nil)
+		result.PRsUnlisted = true
+		e.staleWorktrees(ctx, &result)
+		return &result
+	}
 	// SweepWorktrees holds the base lock and checks all open PR heads and
 	// live leases. A separate pre-read here would authorize a stale list.
 	sweep, err := e.SweepWorktrees(ctx, issues)
@@ -234,12 +243,16 @@ func (e *Engine) summaryWorktrees(ctx context.Context, issues []int) *analytics.
 	case !sweep.LanesShared:
 		result.Sweep = sweepSummary(sweep)
 	}
+	e.staleWorktrees(ctx, &result)
+	return &result
+}
+
+func (e *Engine) staleWorktrees(ctx context.Context, result *analytics.WorktreeResult) {
 	if list, err := e.Lanes.List(ctx); err == nil && list.Warn {
 		limit, _ := e.Config.Text("execution.worktree_warn_threshold")
 		result.Warning = fmt.Sprintf("pipeline-worktree: WARNING: %d stale worktrees exceed threshold %s", list.Stale, limit)
 		result.NotifyFailed = e.notice(ctx, bookkeeping.Notice{Name: "info", Ref: "worktrees", Text: result.Warning}) != nil
 	}
-	return &result
 }
 
 // RunRetro can file issues. Only pass it a command in one of the two

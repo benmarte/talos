@@ -1285,3 +1285,24 @@ func TestDocs(t *testing.T) {
 	check(t, os.Remove(f.l1+"/link.md"))
 	check(t, r.DocsPushed(ctx, issueBranch, "", false))
 }
+
+// A deleted branch is named with the commit that brings it back, as git does.
+func TestDeletedBranchesAreNamed(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	path := f.root + "/extra"
+	f.git(f.main, "worktree", "add", "-q", "-b", "feat/issue-31-x", path, "origin/main")
+	check(t, f.open(path).Tag(ctx, 31))
+	f.git(path, "push", "-q", "-u", "origin", "feat/issue-31-x")
+	short := f.git(path, "rev-parse", "--short", "HEAD")
+	result, err := f.open(f.main).Remove(ctx, 31)
+	check(t, err)
+	equal(t, "removed", len(result.Removed), 1)
+	equal(t, "deleted", strings.Join(result.Deleted, "|"), "Deleted branch feat/issue-31-x (was "+short+").")
+
+	f.git(f.l1, "checkout", "-q", issueBranch)
+	short = f.git(f.l1, "rev-parse", "--short", "HEAD")
+	back, err := f.open(f.l1).ToBase(ctx, 9, f.git(f.l1, "rev-parse", "HEAD"))
+	check(t, err)
+	equal(t, "after the merge", back.State+" "+back.Deleted, "returned Deleted branch "+issueBranch+" (was "+short+").")
+}

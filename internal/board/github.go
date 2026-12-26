@@ -214,7 +214,7 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 		}
 	}
 	if optionID == "" {
-		return errors.New("board: status option missing; item left on project")
+		return errNoOption
 	}
 	if value := found.FieldValueByName; value.Field.ID == fieldID && value.OptionID == optionID {
 		return nil

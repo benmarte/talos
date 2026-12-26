@@ -16,6 +16,27 @@ import (
 	"github.com/benmarte/talos/internal/router"
 )
 
+type landingDriverKey struct{}
+
+// Only a wait for the lock is interruptible by a graceful stop. Once a
+// merge has been sent its confirmation must finish or leave a durable intent.
+func landingPause(ctx context.Context, p landing.Pause) error {
+	f, _ := ctx.Value(landingDriverKey{}).(*foreground)
+	if f == nil || p.Reason != "landing-busy" {
+		timer := time.NewTimer(p.Duration)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+	seconds := int(p.Duration / time.Second)
+	fmt.Fprintf(f.opt.Stderr, "wait-retry sleep=%d reason=landing-busy attempt=%d issue=%s\n", seconds, p.Attempt, waitIssue(p.Issue))
+	return retrySleep(ctx, f.e.Env, seconds, func() bool { return f.driver != nil && f.driver.StopPending() })
+}
+
 func (f *foreground) warnings(warnings []landing.Warning) {
 	for _, w := range warnings {
 		io.WriteString(f.opt.Stdout, bookkeeping.Render([]bookkeeping.Line{{Key: "warn", Value: strings.TrimPrefix(w.String(), "warn ")}}))
@@ -35,10 +56,16 @@ func (f *foreground) postMerge(post *landing.PostMerge) {
 // Recovery never issues merge-pr. Even a successful recovery ends this walk:
 // the checkout and the target's open/closed state may both have changed.
 func (f *foreground) recoverLanding(ctx context.Context) bookkeeping.Step {
-	r, err := f.e.Landing.Recover(ctx, f.opt.Issue, f.opt.WaitRetry)
+	var notes landingTrouble
+	r, err := f.e.Landing.Recover(context.WithValue(notes.keep(ctx), landingDriverKey{}, f), f.opt.Issue, f.opt.WaitRetry)
+	switch r.State {
+	case landing.RecoveryNone, landing.RecoveryRetired, landing.RecoveryUnrelated, landing.RecoveryDone:
+	default:
+		notes.tell(f.e.Warn)
+	}
 	f.warnings(r.Warnings)
 	f.postMerge(r.Post)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) && f.driver != nil && f.driver.StopPending() {
 		return f.stopped(ctx)
 	}
 	if err == nil {
@@ -79,7 +106,7 @@ func (f *foreground) head(ctx context.Context, pr int) (string, bookkeeping.Step
 
 func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Step {
 	f.stage(ctx, "merge", a.Issue, a.PR)
-	if s := f.observe(ctx, f.keeper.RedCheckOwed(ctx, a.PR, a.Issue)); s.Kind != bookkeeping.StepNext {
+	if s := f.redOwed(ctx, a.PR, a.Issue); s.Kind != "" {
 		return s
 	}
 	head, s := f.head(ctx, a.PR)
@@ -89,7 +116,7 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 	if s := f.beforeWrite(ctx, a.Issue); s.Kind != "" {
 		return s
 	}
-	gate, err := f.e.MergeGate(ctx, a.PR, a.Issue, head)
+	gate, err := f.e.MergeGate(withoutNotes(ctx), a.PR, a.Issue, head)
 	if err != nil {
 		if ctx.Err() != nil {
 			return f.stopped(ctx)
@@ -137,17 +164,30 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 				return loopError("state-unavailable")
 			}
 		}
-		// The queue or a stamp recovery may have made a write. In particular,
-		// an enqueue failure must not be treated as permission to merge.
-		if f.opt.WaitRetry && gate.Queue == "" && len(gate.Warnings) == 0 {
-			switch gate.Reason {
-			case "ci-pending", "ci-rerun", "base-synced", "rate-limited", "conflict-check-unverified":
-				return f.wait(ctx, router.Action{Kind: router.Wait, Reason: gate.Reason, PR: a.PR, Issue: a.Issue, RetryAfter: int(gate.RetryAfter / time.Second)})
-			}
-		}
 	case landing.VerdictHandoff, landing.VerdictBlock:
 	default:
 		return loopError("state-unavailable")
+	}
+	return f.gateEnd(ctx, a, gate)
+}
+
+// Re-route, never reapply a gate's writes. An enqueue, an uncertain write
+// or an owner decision remains terminal even when its reason sounds transient.
+func (f *foreground) gateEnd(ctx context.Context, a router.Action, gate landing.GateResult) bookkeeping.Step {
+	if gate.Queue == "" && len(gate.Warnings) == 0 && len(gate.Writes) == 0 {
+		retry := false
+		switch gate.Verdict {
+		case landing.VerdictRedispatch:
+			retry = gate.Reason == "stale-approvals" || gate.Reason == "draft-pr"
+		case landing.VerdictWait:
+			switch gate.Reason {
+			case "ci-pending", "ci-rerun", "base-synced", "rate-limited", "conflict-check-unverified", "approvals-missing":
+				retry = true
+			}
+		}
+		if retry && (f.opt.WaitRetry || gate.Reason == "ci-pending" && f.opt.Issue == 0) {
+			return f.wait(ctx, router.Action{Kind: router.Wait, Reason: gate.Reason, PR: a.PR, Issue: a.Issue, RetryAfter: int(gate.RetryAfter / time.Second)})
+		}
 	}
 	return loopStop(gateLine(gate))
 }
@@ -186,12 +226,16 @@ func gateLine(r landing.GateResult) string {
 	}
 	switch r.Reason {
 	case "approvals-missing":
-		parts = append(parts, "missing="+strings.Join(r.Missing, ","))
+		if len(r.Missing) > 0 {
+			parts = append(parts, "missing="+strings.Join(r.Missing, ","))
+		}
 		if len(r.NeverApproved) > 0 {
 			parts = append(parts, "never_approved="+strings.Join(r.NeverApproved, ","))
 		}
 	case "stale-approvals":
-		parts = append(parts, "stale="+strings.Join(r.Stale, ","))
+		if len(r.Stale) > 0 {
+			parts = append(parts, "stale="+strings.Join(r.Stale, ","))
+		}
 	case "ci-rerun":
 		parts = append(parts, "attempt="+strconv.Itoa(r.Attempt))
 	case "rate-limited":
@@ -240,19 +284,37 @@ func (f *foreground) land(ctx context.Context, a router.Action, head string, gat
 	}
 	// Land owns locking, the second gate, the durable intent and the only
 	// merge request. Only a proven non-write may restart routing.
-	r, err := f.e.Landing.Land(ctx, auth, f.opt.Issue, f.opt.WaitRetry)
+	var notes landingTrouble
+	r, err := f.e.Landing.Land(context.WithValue(notes.keep(ctx), landingDriverKey{}, f), auth, f.opt.Issue, f.opt.WaitRetry)
+	if r.Outcome != landing.OutcomeLanded || r.Pending || err != nil {
+		notes.tell(f.e.Warn)
+	}
 	f.warnings(r.Warnings)
 	f.postMerge(r.Post)
 	if r.Merged {
 		fmt.Fprintf(f.opt.Stdout, "merged=pr=%d\n", a.PR)
 	}
-	if f.opt.WaitRetry && err == nil && !r.Merged && !r.Pending && len(r.Warnings) == 0 {
-		switch r.Outcome {
-		case landing.OutcomeWait, landing.OutcomeRegate:
-			return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "landing-busy", PR: a.PR, Issue: a.Issue})
-		case landing.OutcomeRateLimited:
-			return f.wait(ctx, router.Action{Kind: router.Wait, Reason: router.WaitRateLimited, PR: a.PR, Issue: a.Issue, RetryAfter: int(r.RetryAfter / time.Second)})
+	if !r.Merged && !r.Pending && !r.Sent {
+		if errors.Is(err, context.Canceled) {
+			if s := f.stopped(ctx); s.Kind != "" {
+				return s
+			}
 		}
+		if err == nil && (r.Outcome == landing.OutcomeWait || r.Outcome == landing.OutcomeRegate) {
+			// AcquireBase already waited up to five times and let go of the
+			// lease. If the holder left, start over with a fresh gate.
+			if r.Outcome == landing.OutcomeRegate && f.opt.WaitRetry && len(r.Warnings) == 0 {
+				f.retry.again = true
+				return loopNext()
+			}
+			return loopStop(fmt.Sprintf("action=wait reason=landing-busy pr=%d issue=%d", a.PR, a.Issue))
+		}
+	}
+	// An explicit rate-limit refusal retires the intent. No other sent
+	// request is eligible for automatic retry, even if the transport failed.
+	if f.opt.WaitRetry && err == nil && !r.Merged && !r.Pending && len(r.Warnings) == 0 && r.Outcome == landing.OutcomeRateLimited &&
+		(!r.Sent || r.ExitCode == landing.ExitRateLimited) {
+		return f.wait(ctx, router.Action{Kind: router.Wait, Reason: router.WaitRateLimited, PR: a.PR, Issue: a.Issue, RetryAfter: int(r.RetryAfter / time.Second)})
 	}
 	s := landingStep(a.PR, f.opt.Issue != 0, r, err)
 	if r.Outcome == landing.OutcomeLanded && r.Merged && !r.Pending && err == nil {

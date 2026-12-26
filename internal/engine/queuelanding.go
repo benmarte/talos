@@ -54,7 +54,7 @@ func (q queueLanding) Recover(ctx context.Context, base string, lock queue.BaseL
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	r := l.service.RecoverHeld(ctx, l.BaseLock, 0)
+	r := l.service.RecoverHeld(withNestedNotes(ctx, "gate"), l.BaseLock, 0)
 	out.Warnings = q.warnings(r.Warnings, r.Post)
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -95,7 +95,7 @@ func (q queueLanding) Land(ctx context.Context, req queue.LandRequest) queue.Lan
 	// Merge repeats the active approval checks, journals the intent, and
 	// guards the last reads under the same lock. Never reacquire it via Land.
 	l.recovered = false
-	r, err := l.service.Merge(ctx, l.BaseLock, auth)
+	r, err := l.service.Merge(withNestedNotes(ctx, "gate"), l.BaseLock, auth)
 	out := queue.LandResult{Reason: r.Reason, Warnings: q.warnings(r.Warnings, r.Post)}
 	switch r.Outcome {
 	case landing.OutcomeLanded, landing.OutcomeIncomplete:

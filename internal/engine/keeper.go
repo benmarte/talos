@@ -108,6 +108,10 @@ func (c keeperClient) Do(ctx context.Context, verb string, args []string, body [
 		}
 	}
 	if s == nil || verb != "post-approval" && verb != "post-verdict" {
+		if (verb == "label-issue" || verb == "label-pr") && c.e.Warn != nil && c.e.filePlan() {
+			// The write succeeds without a label: say where the state is.
+			ctx = provider.WithNotices(ctx, c.e.Warn)
+		}
 		return c.e.Gate.Do(ctx, verb, args, body)
 	}
 	want := []string{strconv.Itoa(s.pr), s.role}
@@ -189,6 +193,7 @@ func (e *Engine) Bookkeeper(ctx context.Context, store *leases.Store) (*bookkeep
 			d, err := resolveDecisions(ctx, e, false, nil)
 			return err == nil && (d.ReadyGate == "qa-local" || d.QueueCI == "candidate")
 		},
+		Redraw: e.redraw, Notices: provider.WithNotices,
 		QueueEjected: e.queueEjected, Stamp: e.startStamp, QAChecks: client.qaChecks,
 		Identity: func(ctx context.Context, issue int, role string) (string, error) {
 			s := evidence(ctx)
@@ -215,8 +220,12 @@ func (e *Engine) moveCard(ctx context.Context, issue int, column string) (bookke
 	if err := e.checkRoute(ctx); err != nil {
 		return bookkeeping.BoardAnswer{}, err
 	}
-	err := e.Board.Move(ctx, issue, column)
+	var told []string
+	err := e.Board.Move(provider.WithNotices(ctx, func(line string) { told = append(told, line) }), issue, column)
 	answer := bookkeeping.BoardAnswer{Unverified: err != nil}
+	if err == nil {
+		answer.Note = strings.Join(append(told, e.Board.Skipped(issue, column)), "\n")
+	}
 	if err != nil && strings.Contains(err.Error(), "reason=board-token-needed") {
 		answer.TokenNeeded = "issue=" + strconv.Itoa(issue)
 	}

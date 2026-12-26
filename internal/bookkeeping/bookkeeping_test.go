@@ -476,6 +476,31 @@ func TestRoundIsKeptAndResumed(t *testing.T) {
 	}
 }
 
+func TestFixRoundSurvivesInterruptedVerification(t *testing.T) {
+	for _, reason := range []string{"stop-requested", "verify-slot"} {
+		t.Run(reason, func(t *testing.T) {
+			w := newWorld(t)
+			w.cfg["admission.verify_slots"] = 1
+			w.say("pr-head", headA)
+			k := w.keeper(t)
+			fix := &Round{Issue: 42, PR: 57, Stage: "qa", Summary: []byte("FAIL: the suite broke\n")}
+			if s := k.OpenRound(t.Context(), fix); s.Kind != StepDevelop {
+				t.Fatalf("fix did not open: %+v", s)
+			}
+			before := w.calls("record-attempt")
+			run := StageRun{Issue: 42, PR: 57, Role: "developer", Shape: "fix-round", Head: headA, HeadBefore: headA, SlotState: "stop", Message: []byte("BLOCKED: environment: " + reason)}
+			result := k.Resolve(t.Context(), run)
+			if !result.Save || result.Step.Line != "action=wait reason=verify-slot retry_after_s=60" || w.calls("record-attempt") != before {
+				t.Fatalf("wait became a verdict: %+v", result)
+			}
+			s, ok := w.keeper(t).ResumeRound(t.Context(), 57, 42, true)
+			if !ok || s.Kind != StepRound || s.Round.Stage != "qa" || s.Round.Head != headA || !reflect.DeepEqual(s.Round.Summary, fix.Summary) {
+				t.Fatalf("fix lost across restart: %+v", s)
+			}
+		})
+	}
+}
+
 func TestRoundThatPushesNothingStops(t *testing.T) {
 	w := newWorld(t)
 	w.say("pr-head", headA)

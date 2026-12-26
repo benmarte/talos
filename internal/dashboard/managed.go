@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -24,20 +23,27 @@ func (o Options) variable(key string) string {
 	return ""
 }
 
+func (o Options) operator() error {
+	// A stage must not recover an operator's live bootstrap token, even if
+	// it asks for a read-only UI.
+	if o.variable("TALOS_RESULT_READONLY") == "1" {
+		return errors.New("reason=result-readonly")
+	}
+	for _, entry:=range o.Env {
+		key,value,_:=strings.Cut(entry,"=")
+		switch key{
+		case "TALOS_RUN_PID","TALOS_RUN_STARTED","TALOS_RUN_POLICY","TALOS_RUN_SEAL","TALOS_RUN_PROJECT","TALOS_RUN_BASE_BLOB","TALOS_RUN_DRAFT","TALOS_DISPATCH_ID","TALOS_ROLE","TALOS_RESULT_CONTEXT","TALOS_LANE_STOP","TALOS_DETACHED":
+			if o.AllowWrites || value!="" {return errors.New("ui: operator context required")}
+		}
+	}
+	return nil
+}
+
 func (o Options) acquire(ctx context.Context, requested int) (*uiOwner, error) {
 	if !o.Managed {
 		return nil, nil
 	}
-	// A stage must not recover an operator's live bootstrap token, even if
-	// it asks for the default read-only UI.
-	if o.variable("TALOS_RESULT_READONLY") == "1" {
-		return nil, errors.New("reason=result-readonly")
-	}
-	for _, k := range []string{"TALOS_RUN_PID", "TALOS_RUN_POLICY", "TALOS_ROLE", "TALOS_DISPATCH_ID", "TALOS_RESULT_CONTEXT"} {
-		if o.variable(k) != "" {
-			return nil, errors.New("ui: operator context required")
-		}
-	}
+	if err:=o.operator();err!=nil{return nil,err}
 	home := o.variable("TALOS_HOME")
 	if home == "" && o.variable("HOME") != "" {
 		home = filepath.Join(o.variable("HOME"), ".talos")
@@ -54,10 +60,7 @@ func (o Options) announce(out io.Writer, host, bootstrap string) error {
 	if o.Service {
 		return nil
 	}
-	verb, path := "ui", "/"
-	if o.SettingsPage {
-		verb, path = "settings", "/settings"
-	}
+	verb,path:=o.startPage()
 	link := "http://" + host + path + "?t=" + bootstrap
 	if _, err := fmt.Fprintf(out, "%s=%s\n", verb, link); err != nil {
 		return err
@@ -68,56 +71,64 @@ func (o Options) announce(out io.Writer, host, bootstrap string) error {
 	return nil
 }
 
+var (
+	errStopped=errors.New("stopped")
+	errIdle=errors.New("idle")
+)
+
 func (d *dashboard) shutdown(w http.ResponseWriter, r *http.Request) {
 	if d.owner == nil || d.cancel == nil {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if r.Method != "POST" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if r.Method != "POST" || r.ContentLength < 0 || r.ContentLength>256 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	tokens := r.Header.Values("X-Talos-Token")
 	csrf := r.Header.Values("X-CSRF-Token")
+	if r.ContentLength!=0 {
+		if len(csrf)!=0||len(tokens)!=0||r.Header.Get("Content-Type")!="application/x-www-form-urlencoded"||r.ParseForm()!=nil||len(r.PostForm)!=1 {refuse(w,403);return}
+		csrf=r.PostForm["csrf_token"]
+	}
 	cli := len(tokens) == 1 && len(r.Header.Values("Origin")) == 0 && d.bootstrap != "" && subtle.ConstantTimeCompare([]byte(d.bootstrap), []byte(tokens[0])) == 1
-	page := len(tokens) == 0 && d.authorized(r) && r.Header.Get("Origin") == "http://"+r.Host && len(csrf) == 1 && d.info.CSRF != "" && subtle.ConstantTimeCompare([]byte(d.info.CSRF), []byte(csrf[0])) == 1
+	page := d.info.Writable && len(tokens) == 0 && d.authorized(r) && r.Header.Get("Origin") == "http://"+r.Host && len(csrf) == 1 && d.info.CSRF != "" && subtle.ConstantTimeCompare([]byte(d.info.CSRF), []byte(csrf[0])) == 1
 	if !cli && !page {
-		w.WriteHeader(http.StatusForbidden)
+		refuse(w, http.StatusForbidden)
 		return
 	}
 	if err := d.owner.markStopped(); err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	d.cancel()
+	if page {
+		w.Header().Set("Content-Type","text/html; charset=utf-8")
+		io.WriteString(w,`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Talos dashboard</title></head><body><p>Dashboard turned off. Start it again with talos ui.</p></body></html>`)
+	} else {io.WriteString(w,"stopped\n")}
+	d.cancel(errStopped)
 }
-
-var remoteHTML = sync.OnceValue(func() []byte {
-	return bytes.Replace(indexHTML, []byte(`<html lang="en">`), []byte(`<html lang="en" data-remote>`), 1)
-})
 
 // Called only by the separate, authenticated Access listener. Never route a
 // remote request through the operator handler or issue a local credential.
 func (d *dashboard) readOnly(w http.ResponseWriter, r *http.Request) {
 	privacy(w.Header())
-	if r.Method != "GET" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if r.Method != "GET" || !remoteQuery(r) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if d.publicPage(w,r,true){return}
 	switch r.URL.Path {
-	case "/":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(remoteHTML())
 	case "/api/events", "/api/fleet":
-		d.stream(w, r)
+		// Without the gate's word on how long, there is no stream.
+		who, _ := r.Context().Value(signInKey{}).(*signIn)
+		if who == nil || who.over() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		d.streamFrom(w, r, d.logPath, who)
 	case "/api/maps":
 		d.listProjects(w)
 	default:
-		if file, ok := strings.CutPrefix(r.URL.Path, "/map/"); ok && mapFile(file) {
-			d.savedProject(w, file)
-			return
-		}
 		slug, ok := strings.CutPrefix(r.URL.Path, "/maps/")
 		if !ok || !projectName(slug) {
 			w.WriteHeader(404)
@@ -142,7 +153,7 @@ func (d *dashboard) withIdle(seconds string) (http.Handler, func()) {
 		mu.Lock()
 		defer mu.Unlock()
 		if active == 0 && !time.Now().Before(deadline) {
-			d.cancel()
+			d.cancel(errIdle)
 		}
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -168,6 +168,29 @@ func newTestGate(t *testing.T, f *fakePull, config map[string]any, more func(*Op
 	return gate
 }
 
+func TestPreviewStopsBeforeAnyProviderOperation(t *testing.T) {
+	f := newFake()
+	g := newTestGate(t, f, map[string]any{"vcs.provider": "github-api"}, nil)
+	for _, tc := range []struct {
+		verb string
+		args []string
+		want string
+	}{
+		{"post-verdict", []string{"5", "qa", "--fail", "--body-file", "-", "--dry-run"}, "ci-pending: no block"},
+		{"check-approval-sha", []string{"5", "--require-ci", "--dry-run"}, "current head SHA"},
+		{"post-approval", []string{"--dry-run", "5", "reviewer", "--body-file", "-"}, "role=reviewer"},
+		{"required-roles", []string{"5", "--dry-run"}, "read roles.required_when"},
+	} {
+		raw, err := g.Do(t.Context(), tc.verb, tc.args, []byte("FAIL: ci-pending\n"))
+		if err != nil || !strings.Contains(string(raw), tc.want) {
+			t.Errorf("%s preview: %s %v", tc.verb, raw, err)
+		}
+	}
+	if len(f.log) != 0 {
+		t.Fatalf("preview reached the provider: %v", f.log)
+	}
+}
+
 func covered(head string) string {
 	return "Coverage " + head + " | behavior=a.go:1 works | callers=b.go:2 checked | boundary=c.go:3 held | edges=d.go:4 tried"
 }
@@ -948,4 +971,33 @@ func TestPathMatching(t *testing.T) {
 	same(t, "odd entries", []any{files, err}, []any{[]ChangedFile{{Filename: "a", Status: "renamed", HasPrevious: true}, {}}, error(nil)})
 	detail, err := ParsePullDetail([]byte(`{"head":{"sha":"x"},"changed_files":"2","title":"t","labels":[{"name":"a"},{}]}`))
 	same(t, "a count that is text", []any{detail.ChangedFiles, detail.LabelsRead, err}, []any{-1, false, error(nil)})
+}
+
+// A review file that was posted is used up, so that it cannot approve the next
+// head as well. One that was refused, or that a gate reads again, stays.
+func TestPostedReviewIsUsedOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		role, body string
+		ok, kept   bool
+	}{
+		{"reviewer", "looks good\n" + covered(shaA), true, false},
+		{"security", "safe\n" + covered(shaA), true, false},
+		{"reviewer", " \n", false, true},
+		{"qa", "PASS", true, true},
+	} {
+		f := newFake()
+		gate := newTestGate(t, f, nil, nil)
+		path := filepath.Join(t.TempDir(), "review.md")
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := gate.Do(ctx, "post-approval", []string{"7", tc.role, "--body-file", path}, nil)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s %q: %v", tc.role, tc.body, err)
+		}
+		if _, err = os.Stat(path); (err == nil) != tc.kept {
+			t.Errorf("%s %q: the file is there: %t", tc.role, tc.body, err == nil)
+		}
+	}
 }

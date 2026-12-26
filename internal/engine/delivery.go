@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,11 +18,10 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
-	"github.com/benmarte/talos"
 	"github.com/benmarte/talos/internal/analytics"
 	"github.com/benmarte/talos/internal/bookkeeping"
+	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/events"
 	"github.com/benmarte/talos/internal/landing"
 	"github.com/benmarte/talos/internal/provider"
@@ -52,6 +50,16 @@ func (e *Engine) postStage(ctx context.Context, stage events.Stage, id events.Id
 		return err
 	}
 	stage.Repo = (&stageLog{e: e}).repo()
+	if stage.Runner == "" {
+		// The log names what the checkout is configured to run with where the
+		// caller doesn't know better, as it does for the orchestrator's events.
+		stage.Runner, _ = e.Config.Text("agents.runner")
+		if stage.Model == "" {
+			if stage.Model, _ = e.Config.Text("agents.roles." + stage.Role + ".model"); stage.Model == "" {
+				stage.Model, _ = e.Config.Text("agents.model")
+			}
+		}
+	}
 	id.RunID = envValue(e.Env, "PIPELINE_RUN_ID")
 	row := events.PostStage(stage, id, time.Now())
 	err := e.appendEvent(ctx, row)
@@ -77,7 +85,7 @@ func manualCount(n *int) *int64 {
 func (l *keeperLog) event(ctx context.Context, v bookkeeping.Event) error {
 	e := l.e
 	stage := events.Stage{Event: v.Name, Role: v.Role, Issue: events.Count(int64(v.Issue)), SHA: v.SHA,
-		Verdict: v.Verdict, Summary: string(v.Summary), Model: v.Model, CIPending: v.CIPending}
+		Verdict: v.Verdict, Summary: strings.TrimRight(string(v.Summary), "\n"), Model: v.Model, CIPending: v.CIPending}
 	if v.PR > 0 {
 		stage.PR = events.Count(int64(v.PR))
 	}
@@ -168,6 +176,13 @@ func (l *keeperLog) findings(ctx context.Context, v bookkeeping.FindingsReport) 
 	}
 }
 
+// spendHeader is the line above a spend report: only a comments.header that
+// somebody set. The default belongs to stage comments.
+func spendHeader(c *config.Config) string {
+	header, _ := c.ResolvedText("comments.header")
+	return strings.TrimRight(header, "\n")
+}
+
 func (e *Engine) spend(ctx context.Context, issue, pr int, markdown bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -215,8 +230,7 @@ func (e *Engine) spend(ctx context.Context, issue, pr int, markdown bool) (strin
 	if !markdown {
 		return analytics.CostLine(log, n, p, budget), nil
 	}
-	header, _ := e.Config.Text("comments.header")
-	return analytics.CostMarkdown(log, analytics.MarkdownOptions{Issue: n, PR: p, Header: header,
+	return analytics.CostMarkdown(log, analytics.MarkdownOptions{Issue: n, PR: p, Header: spendHeader(e.Config),
 		Budget: budget, WarnAt: decisionKey(e.Config, "limits.warn_at")}), nil
 }
 
@@ -320,265 +334,18 @@ var (
 	discordID        = regexp.MustCompile(`^[0-9]{1,25}$`)
 	buzzID           = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	slackID          = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
-	linkMarkdown     = regexp.MustCompile(`\[([^\]\n]+)\]\((https?://[^)\n]+)\)`)
 )
-
-// No template lookup ever consults arbitrary environment variables. In
-// particular ${TOKEN} in a checkout's template stays literal.
-type noticeData struct {
-	Event   string              `json:"event"`
-	Ref     string              `json:"ref"`
-	Message string              `json:"message"`
-	Thread  string              `json:"thread_key"`
-	Fields  []map[string]string `json:"fields"`
-	Repo    string              `json:"repo"`
-	Issue   *int                `json:"issue"`
-	values  map[string]string
-}
-
-func (e *Engine) noticeData(v bookkeeping.Notice) noticeData {
-	msg := v.Text
-	if v.Body != nil {
-		msg = strings.TrimRight(string(v.Body), "\n")
-	}
-	if len(msg) > 16384 {
-		cut := 16384
-		for !utf8.RuneStart(msg[cut]) {
-			cut--
-		}
-		msg = msg[:cut] + fmt.Sprintf("\n[message truncated to %d bytes]", cut)
-	}
-	n := noticeData{Event: v.Name, Ref: v.Ref, Thread: v.Ref, Repo: envValue(e.Env, "PIPELINE_REPO")}
-	if n.Repo == "" {
-		n.Repo = (&stageLog{e: e}).repo()
-	}
-	ref := v.Ref
-	if v.Issue > 0 {
-		n.Thread = strconv.Itoa(v.Issue)
-		n.Issue = &v.Issue
-	}
-	base := strings.TrimSuffix(envValue(e.Env, "PIPELINE_REPO_URL"), "/")
-	if base == "" && (decisionKey(e.Config, "vcs.provider") == "github" || decisionKey(e.Config, "vcs.provider") == "github-api") && strings.Count(n.Repo, "/") == 1 && !strings.ContainsAny(n.Repo, "@:? #") {
-		base = "https://github.com/" + n.Repo
-	}
-	pr := envValue(e.Env, "PIPELINE_PR")
-	if !discordID.MatchString(pr) {
-		pr = ""
-		if m := noticePR.FindStringSubmatch(msg); m != nil {
-			pr = m[1]
-		}
-	}
-	var issueURL, prURL string
-	if n.Issue != nil && base != "" {
-		issueURL = base + "/issues/" + n.Thread
-	}
-	if pr != "" && base != "" {
-		prURL = base + "/pull/" + pr
-	}
-	field := func(label, text, link string) {
-		if text != "" {
-			n.Fields = append(n.Fields, map[string]string{"label": label, "text": text, "url": link})
-		}
-	}
-	if pr != "" {
-		field("PR", "#"+pr, prURL)
-	}
-	if n.Issue != nil {
-		field("Issue", "#"+n.Thread, issueURL)
-	}
-	field("Stage", n.Event, "")
-	field("Repo", n.Repo, "")
-	link := func(text, url string) string {
-		if url == "" {
-			return text
-		}
-		return "[" + text + "](" + url + ")"
-	}
-	title, prTitle := envValue(e.Env, "PIPELINE_ISSUE_TITLE"), envValue(e.Env, "PIPELINE_PR_TITLE")
-	refTitle, prRef := strings.TrimSpace(ref+" "+title), ref
-	if pr != "" {
-		prRef = "PR #" + pr
-		if prTitle != "" {
-			prRef += ": " + prTitle
-		}
-	}
-	primary := issueURL
-	if (n.Event == "merged" || n.Event == "pr-opened") && prURL != "" {
-		primary = prURL
-	}
-	label := "Talos"
-	if slices.Contains(bookkeeping.Roles, n.Event) {
-		label = strings.ToUpper(n.Event[:1]) + n.Event[1:]
-		if n.Event == "qa" || n.Event == "pm" {
-			label = strings.ToUpper(n.Event)
-		}
-	}
-	role := n.Event
-	switch role {
-	case "pm":
-		role = "project-manager"
-	case "security":
-		role = "security-analyst"
-	case "docs":
-		role = "documentation"
-	}
-	verdict, summary := "", strings.TrimSpace(msg)
-	action := map[string]string{"merged": "merged", "blocked": "blocked", "issue-closed": "issue closed", "pr-opened": "PR opened", "pm": "spec posted", "docs": "docs updated", "info": "info", "dispatched": "dispatched"}[n.Event]
-	if action == "" {
-		action = "update"
-	}
-	if m := noticeVerdict.FindStringSubmatch(msg); m != nil {
-		verdict, summary = strings.ToUpper(m[1]), strings.TrimSpace(m[2])
-		action = verdict
-	} else if stage, rest, ok := strings.Cut(summary, ":"); n.Event == "blocked" && ok && slices.Contains(bookkeeping.Roles, strings.ToLower(stage)) {
-		action, summary = "blocked by "+strings.ToLower(stage), strings.TrimSpace(rest)
-	}
-	if prTitle != "" && (n.Event == "merged" || n.Event == "issue-closed" || n.Event == "pr-opened") {
-		summary = prTitle
-	}
-	headline := "**" + label + "** — " + action
-	if ref != "" {
-		headline += " · " + link(ref, primary)
-	}
-	n.values = map[string]string{"EVENT": n.Event, "REF": ref, "MSG": msg, "SUMMARY": summary, "VERDICT": verdict, "ROLE": role,
-		"HEADLINE": headline, "TITLE": title, "PR": pr, "PR_TITLE": prTitle, "REF_TITLE": refTitle, "PR_REF": prRef,
-		"REPO": n.Repo, "ISSUE_URL": issueURL, "PR_URL": prURL, "REF_LINK": link(refTitle, issueURL), "PR_LINK": link(prRef, prURL),
-		"BOARD": envValue(e.Env, "PIPELINE_BOARD"), "ROLE_LABEL": label, "ICON": "", "ROLE_ICON": ""}
-	return n
-}
-
-func (e *Engine) noticeTemplate(name, platform string) string {
-	folder, _ := e.Config.Text("notifications.templates_dir")
-	if folder == "" || !noticeEvent.MatchString(name) {
-		return ""
-	}
-	paths := []string{name + ".md"}
-	if platform != "" {
-		paths = []string{platform + "/" + name + ".md", name + ".md"}
-	}
-	if root, err := os.OpenRoot(e.Dir); err == nil {
-		defer root.Close()
-		for _, path := range paths {
-			path = filepath.Join(folder, path)
-			if !filepath.IsLocal(path) || !regularBelow(root, path) {
-				continue
-			}
-			f, err := root.Open(path)
-			if err != nil {
-				continue
-			}
-			data, err := io.ReadAll(io.LimitReader(f, 1<<20))
-			f.Close()
-			if err == nil && len(data) < 1<<20 && utf8.Valid(data) {
-				return string(data)
-			}
-		}
-	}
-	for _, path := range paths {
-		if data, err := fs.ReadFile(talos.Assets(), filepath.Join(folder, path)); err == nil {
-			return string(data)
-		}
-	}
-	return ""
-}
-
-func (n *noticeData) render(template string) string {
-	if template == "" {
-		template = "[talos] ${EVENT} ${REF} — ${MSG}"
-	}
-	return strings.TrimSpace(noticeVariable.ReplaceAllStringFunc(template, func(token string) string {
-		if token == "$$" {
-			return "$"
-		}
-		key := strings.Trim(token, "${}")
-		if val, ok := n.values[key]; ok {
-			return strings.ReplaceAll(val, "```", "`\u200b`\u200b`")
-		}
-		return token
-	}))
-}
-
-func noticeCut(text string, n int) string {
-	for i := range text {
-		if n == 0 {
-			return text[:i]
-		}
-		n--
-	}
-	return text
-}
-
-func (n *noticeData) payload(platform, channel, anchor string) map[string]any {
-	title, text, _ := strings.Cut(n.Message, "\n")
-	text = strings.TrimSpace(text)
-	plain := strings.ReplaceAll(linkMarkdown.ReplaceAllString(title, "$1"), "**", "")
-	if anchor != "" {
-		text = strings.TrimSpace(strings.TrimPrefix(text, n.values["REF_LINK"]))
-	}
-	if text == "" {
-		text = title
-	}
-	switch platform {
-	case "slack":
-		full := title
-		if text != title {
-			full += "\n\n" + text
-		}
-		full = strings.ReplaceAll(strings.ReplaceAll(full, "<", "&lt;"), ">", "&gt;")
-		full = linkMarkdown.ReplaceAllString(strings.ReplaceAll(full, "**", "*"), "<$2|$1>")
-		blocks := []any{map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": noticeCut(full, 3000)}}}
-		if anchor == "" {
-			var fields []map[string]string
-			for _, f := range n.Fields {
-				fields = append(fields, map[string]string{"type": "plain_text", "text": f["label"] + "\n" + f["text"]})
-			}
-			blocks = append(blocks, map[string]any{"type": "section", "fields": fields})
-		}
-		p := map[string]any{"text": plain, "blocks": blocks}
-		if channel != "" {
-			p["channel"] = channel
-		}
-		if anchor != "" {
-			p["thread_ts"] = anchor
-		}
-		return p
-	case "discord":
-		embed := map[string]any{"title": noticeCut(plain, 256), "description": noticeCut(text, 3900)}
-		if anchor == "" {
-			var fields []map[string]any
-			for _, f := range n.Fields {
-				fields = append(fields, map[string]any{"name": f["label"], "value": f["text"], "inline": true})
-			}
-			embed["fields"] = fields
-		}
-		p := map[string]any{"embeds": []any{embed}, "allowed_mentions": map[string]any{"parse": []string{}}}
-		if anchor != "" && channel == "" {
-			p["message_reference"] = map[string]any{"message_id": anchor, "fail_if_not_exists": false}
-		}
-		return p
-	default:
-		facts := make([]map[string]string, 0, len(n.Fields))
-		for _, f := range n.Fields {
-			facts = append(facts, map[string]string{"title": f["label"], "value": f["text"]})
-		}
-		body := []any{map[string]any{"type": "TextBlock", "weight": "Bolder", "wrap": true, "text": title},
-			map[string]any{"type": "TextBlock", "wrap": true, "text": text}, map[string]any{"type": "FactSet", "facts": facts}}
-		return map[string]any{"type": "message", "attachments": []any{map[string]any{"contentType": "application/vnd.microsoft.card.adaptive",
-			"content": map[string]any{"type": "AdaptiveCard", "version": "1.4", "body": body}}}}
-	}
-}
 
 var errDelivery = errors.New("notification delivery failed")
 
 // Never surface a transport error or API response: either can include the
 // webhook URL or credentials. A redirect is not a second authorized target.
-func postNotice(ctx context.Context, address, auth string, body any) ([]byte, error) {
+func postNotice(ctx context.Context, address, auth string, data []byte) ([]byte, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return nil, errDelivery
 	}
-	data, err := json.Marshal(body)
-	if err != nil {
+	if len(data) == 0 {
 		return nil, errDelivery
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(data))
@@ -673,7 +440,7 @@ func (e *Engine) noticeSecrets(ctx context.Context) func(string, string) string 
 // Store only platform-issued IDs. Refuse linked, foreign or shared-writable
 // files; lock across the read/merge/replace so concurrent lanes keep each other.
 func (e *Engine) threadState(n *noticeData, change map[string]string) map[string]string {
-	if decisionKey(e.Config, "notifications.threading") != "true" || n.Thread == "" || n.Repo == "" {
+	if decisionKey(e.Config, "notifications.threading") != "true" || n.Thread == "" {
 		return nil
 	}
 	path := envValue(e.Env, "PIPELINE_THREAD_STATE")
@@ -681,22 +448,33 @@ func (e *Engine) threadState(n *noticeData, change map[string]string) map[string
 		path = filepath.Join(envValue(e.Env, "HOME"), ".talos", "threads.json")
 	}
 	dir := filepath.Dir(path)
-	if !filepath.IsAbs(path) || os.MkdirAll(dir, 0700) != nil {
+	if !filepath.IsAbs(path) || change != nil && os.MkdirAll(dir, 0700) != nil {
 		return nil
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return nil
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return nil
+	// Reads see an atomic snapshot; debug never creates a lock or directory.
+	if change != nil {
+		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+		if err != nil {
+			return nil
+		}
+		defer lock.Close()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+				return nil
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
-	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return nil
-	}
-	key := strings.ReplaceAll(n.Repo, "/", "-") + ":" + n.Thread
+	key := n.stateKey()
 	state := map[string]map[string]string{}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err == nil {
@@ -706,8 +484,11 @@ func (e *Engine) threadState(n *noticeData, change map[string]string) map[string
 			return nil
 		}
 		data, err := io.ReadAll(io.LimitReader(f, 4<<20))
-		if err != nil || json.Unmarshal(data, &state) != nil || state == nil {
+		if err != nil {
 			return nil
+		}
+		if json.Unmarshal(data, &state) != nil || state == nil {
+			state = map[string]map[string]string{}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -719,50 +500,67 @@ func (e *Engine) threadState(n *noticeData, change map[string]string) map[string
 		state[key] = map[string]string{}
 	}
 	for name, id := range change {
-		state[key][name] = id
+		if id == "" {
+			delete(state[key], name)
+		} else {
+			state[key][name] = id
+		}
+	}
+	if len(state[key]) == 0 {
+		delete(state, key)
 	}
 	out, err := os.CreateTemp(dir, ".threads-*")
 	if err != nil {
 		return nil
 	}
 	defer os.Remove(out.Name())
-	if errors.Join(json.NewEncoder(out).Encode(state), out.Close()) != nil || os.Rename(out.Name(), path) != nil {
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	if errors.Join(encoder.Encode(state), out.Close()) != nil || os.Rename(out.Name(), path) != nil {
 		return nil
 	}
 	return state[key]
 }
 
-func (e *Engine) sendBot(ctx context.Context, n *noticeData, platform, token, channel string) error {
+func (e *Engine) sendBot(ctx context.Context, n *noticeData, platform, token, channel string, debug io.Writer) error {
 	state := e.threadState(n, nil)
 	var answer struct {
 		ID, TS, Error string
 		OK            bool
 	}
+	failed := errors.New(platform + " api delivery failed")
 	if platform == "slack" {
 		anchor := state["slack_ts"]
 		if !slackID.MatchString(anchor) {
 			anchor = ""
 		}
 		for {
-			data, err := postNotice(ctx, "https://slack.com/api/chat.postMessage", "Bearer "+token, n.payload(platform, channel, anchor))
+			payload := noticeJSON(n.slack(&channel, anchor), false)
+			if debug != nil {
+				noticeDebug(debug, "SLACK (bot) state_key=%s", n.stateKey())
+				noticeDebug(debug, "SLACK thread_anchor=%s", noticeAnchor(anchor))
+				noticeDebug(debug, "SLACK payload=%s", payload)
+				return nil
+			}
+			data, err := postNotice(ctx, "https://slack.com/api/chat.postMessage", "Bearer "+token, payload)
 			if err != nil || json.Unmarshal(data, &answer) != nil {
-				return errDelivery
+				return failed
 			}
 			if !answer.OK && anchor != "" && answer.Error == "thread_not_found" {
+				e.threadState(n, map[string]string{"slack_ts": ""})
+				answer.Error, answer.TS = "", ""
 				anchor = ""
+				failed = errors.New("slack retry (stale anchor recovery) failed")
 				continue
 			}
 			if !answer.OK {
-				return errDelivery
+				return failed
 			}
 			if anchor == "" && slackID.MatchString(answer.TS) {
 				e.threadState(n, map[string]string{"slack_ts": answer.TS})
 			}
 			return nil
 		}
-	}
-	if !discordID.MatchString(channel) {
-		return errDelivery
 	}
 	thread, anchor := state["discord_thread_id"], state["discord_msg_id"]
 	if discordID.MatchString(thread) {
@@ -773,122 +571,103 @@ func (e *Engine) sendBot(ctx context.Context, n *noticeData, platform, token, ch
 	if !discordID.MatchString(anchor) {
 		anchor = ""
 	}
+	payload := noticeJSON(n.discord(thread, anchor), false)
+	if debug != nil {
+		noticeDebug(debug, "DISCORD (bot) state_key=%s", n.stateKey())
+		if thread == "" {
+			thread = "(none — will create from root)"
+		}
+		noticeDebug(debug, "DISCORD thread=%s", thread)
+		noticeDebug(debug, "DISCORD payload=%s", payload)
+		return nil
+	}
+	if !discordID.MatchString(channel) {
+		return errors.New("discord api delivery failed: the channel is not a numeric ID")
+	}
 	address, auth := "https://discord.com/api/v10/channels/"+channel+"/messages", "Bot "+token
-	data, err := postNotice(ctx, address, auth, n.payload(platform, thread, anchor))
+	data, err := postNotice(ctx, address, auth, payload)
 	if err != nil || json.Unmarshal(data, &answer) != nil || !discordID.MatchString(answer.ID) {
-		return errDelivery
+		return failed
 	}
 	if thread == "" && anchor == "" && decisionKey(e.Config, "notifications.threading") == "true" {
 		change := map[string]string{"discord_msg_id": answer.ID}
-		title, _, _ := strings.Cut(n.Message, "\n")
-		data, err = postNotice(ctx, address+"/"+answer.ID+"/threads", auth, map[string]any{"name": noticeCut(n.Ref+" — "+title, 95), "auto_archive_duration": 1440})
+		data, err = postNotice(ctx, address+"/"+answer.ID+"/threads", auth, noticeJSON(n.discordThread(), true))
 		answer.ID = ""
 		if err == nil && json.Unmarshal(data, &answer) == nil && discordID.MatchString(answer.ID) {
 			change["discord_thread_id"] = answer.ID
+		} else {
+			decisionWarning(e.Warn, "pipeline-notify: discord thread creation failed, falling back to inline replies")
 		}
 		e.threadState(n, change)
 	}
 	return nil
 }
 
-func (e *Engine) buzz(ctx context.Context, n *noticeData, key, relay, channel string) error {
+func (e *Engine) buzz(ctx context.Context, n *noticeData, key, relay, channel string, debug io.Writer) error {
 	u, err := url.Parse(relay)
-	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return errDelivery
+	if err != nil || (u.Scheme != "wss" && !(u.Scheme == "ws" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("buzz publish failed: the relay must be a plain wss:// URL, or ws:// on this machine")
 	}
+	failed := errors.New("buzz publish failed")
 	anchor := e.threadState(n, nil)["buzz_event_id"]
-	args := []string{"nak", "event", "--auth", "-k", "9", "-c", n.Message, "-t", "h=" + channel}
-	if buzzID.MatchString(anchor) {
-		args = append(args, "-t", "e="+anchor+";;reply")
-	} else {
+	if !buzzID.MatchString(anchor) {
 		anchor = ""
 	}
-	var out, diagnostic bytes.Buffer
-	cmd := runner.Command{Argv: append(args, relay), Dir: e.Dir, Env: []string{"PATH=" + envValue(e.Env, "PATH"), "NOSTR_SECRET_KEY=" + key}, Stdout: &out, Stderr: &diagnostic}
-	result, err := runner.Bounded(ctx, e.deliveryTimeout("notifications.buzz_timeout_s", 15), cmd)
-	if err != nil || result.ExitCode != 0 || result.Canceled || result.TimedOut || result.GroupAlive || bytes.Contains(diagnostic.Bytes(), []byte("failed:")) || bytes.Contains(diagnostic.Bytes(), []byte("auth error")) || bytes.Contains(diagnostic.Bytes(), []byte("CLOSED:")) {
-		return errDelivery
+	for {
+		text := strings.TrimRight(n.buzzText(anchor), "\n")
+		if debug != nil {
+			noticeDebug(debug, "BUZZ state_key=%s", n.stateKey())
+			noticeDebug(debug, "BUZZ thread_anchor=%s", noticeAnchor(anchor))
+			noticeDebug(debug, "BUZZ relay=%s channel=%s kind=9 text=%s", relay, channel, text)
+			return nil
+		}
+		args := []string{"nak", "event", "--auth", "-k", "9", "-c", text, "-t", "h=" + channel}
+		if anchor != "" {
+			args = append(args, "-t", "e="+anchor+";;reply")
+		}
+		var out, diagnostic bytes.Buffer
+		cmd := runner.Command{Argv: append(args, relay), Dir: e.Dir, Env: []string{"PATH=" + envValue(e.Env, "PATH"), "NOSTR_SECRET_KEY=" + key}, Stdout: &out, Stderr: &diagnostic}
+		timeout := e.deliveryTimeout("notifications.buzz_timeout_s", 15)
+		result, err := runner.Bounded(ctx, timeout, cmd)
+		if result.TimedOut {
+			return fmt.Errorf("buzz relay timed out after %s: %s", timeout, relay)
+		}
+		if err != nil && result.ExitCode == 127 {
+			return errors.New("buzz configured but 'nak' CLI not found — skipping (brew install nak)")
+		}
+		if err != nil || result.Canceled || result.GroupAlive {
+			return failed
+		}
+		rejected := bytes.Contains(diagnostic.Bytes(), []byte("failed:")) || bytes.Contains(diagnostic.Bytes(), []byte("auth error")) || bytes.Contains(diagnostic.Bytes(), []byte("CLOSED:"))
+		if result.ExitCode != 0 || rejected {
+			// The relay's own words can hold anything: repeat only a known reason.
+			if bytes.Contains(diagnostic.Bytes(), []byte("not a relay member")) {
+				decisionWarning(e.Warn, "pipeline-notify: buzz relay rejected publish: not a relay member")
+			} else if rejected {
+				decisionWarning(e.Warn, "pipeline-notify: buzz relay rejected publish")
+			}
+			if anchor != "" {
+				e.threadState(n, map[string]string{"buzz_event_id": ""})
+				anchor, failed = "", errors.New("buzz retry (stale anchor recovery) failed")
+				continue
+			}
+			return failed
+		}
+		var event struct{ ID string }
+		if json.NewDecoder(&out).Decode(&event) != nil || !buzzID.MatchString(event.ID) {
+			return failed
+		}
+		if anchor == "" {
+			e.threadState(n, map[string]string{"buzz_event_id": event.ID})
+		}
+		return nil
 	}
-	var event struct{ ID string }
-	if json.NewDecoder(&out).Decode(&event) != nil || !buzzID.MatchString(event.ID) {
-		return errDelivery
-	}
-	if anchor == "" {
-		e.threadState(n, map[string]string{"buzz_event_id": event.ID})
-	}
-	return nil
 }
 
 func (e *Engine) notice(ctx context.Context, v bookkeeping.Notice) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	thread := v.Ref
+	if v.Issue > 0 {
+		thread = strconv.Itoa(v.Issue)
 	}
-	filter, _ := e.Config.Text("notifications.events")
-	if filter != "" && !slices.Contains(strings.Split(filter, "\n"), v.Name) {
-		return nil
-	}
-	if !noticeEvent.MatchString(v.Name) || envValue(e.Env, "TALOS_RESULT_READONLY") == "1" {
-		return errDelivery
-	}
-	if envValue(e.Env, "PIPELINE_NOTIFY_DEBUG") == "1" {
-		decisionWarning(e.Warn, "pipeline-notify DEBUG event="+v.Name+" (delivery disabled)")
-		return nil
-	}
-	if err := e.checkRoute(ctx); err != nil {
-		return err
-	}
-	var n noticeData
-	prepare := func(platform string) {
-		if n.Event == "" {
-			n = e.noticeData(v)
-		}
-		n.Message = n.render(e.noticeTemplate(v.Name, platform))
-	}
-	var failure error
-	secret := e.noticeSecrets(ctx)
-	for _, platform := range []string{"slack", "discord", "teams"} {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		upper := strings.ToUpper(platform)
-		if hook := secret("notifications."+platform+".webhook", upper+"_WEBHOOK_URL"); hook != "" {
-			prepare(platform)
-			if _, err := postNotice(ctx, hook, "", n.payload(platform, "", "")); err != nil {
-				failure = errDelivery
-			}
-			continue
-		}
-		channel, _ := e.Config.Text("notifications." + platform + "_channel")
-		if platform != "teams" && channel != "" {
-			if token := secret("notifications."+platform+".bot_token", upper+"_BOT_TOKEN"); token != "" {
-				prepare(platform)
-				if err := e.sendBot(ctx, &n, platform, token, channel); err != nil {
-					failure = errDelivery
-				}
-			}
-		}
-	}
-	if channel, _ := e.Config.Text("notifications.buzz_channel"); channel != "" {
-		relay := secret("", "BUZZ_RELAY_URL")
-		if relay == "" {
-			relay, _ = e.Config.Text("notifications.buzz_relay")
-		}
-		if key := secret("notifications.buzz.bot_key", "BUZZ_BOT_PRIVATE_KEY"); relay != "" && key != "" {
-			prepare("buzz")
-			if err := e.buzz(ctx, &n, key, relay, channel); err != nil {
-				failure = errDelivery
-			}
-		}
-	}
-	if cmd, _ := e.Config.Text("notifications.cmd"); cmd != "" {
-		prepare("")
-		body, err := json.Marshal(n)
-		if err != nil {
-			return errDelivery
-		}
-		if _, err := e.deliveryCommand(ctx, cmd, e.Env, e.deliveryTimeout("notifications.cmd_timeout_s", 10), body); err != nil {
-			failure = errDelivery
-		}
-	}
-	return failure
+	return e.notify(ctx, v, thread, "", nil)
 }

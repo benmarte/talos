@@ -5,26 +5,24 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/events"
 )
-
-//go:embed index.html
-var indexHTML []byte
 
 const (
 	cookieName   = "talos_settings"
@@ -38,11 +36,13 @@ type dashboard struct {
 	logPath         string
 	fleet           fleetFeed
 	settings        http.Handler
+	editor          http.Handler
 	projects        projectAccess
 	info            sessionInfo
 	runs            control.Store
+	stamps          stampCache
 	owner           *uiOwner
-	cancel          context.CancelFunc
+	cancel          context.CancelCauseFunc
 }
 
 func token() string {
@@ -61,16 +61,32 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 	if ctx.Err() != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	owner, err := opt.acquire(ctx, int(ap.Port()))
 	if err != nil {
 		return err
+	}
+	// The running dashboard belongs to this home, but it is not the one asked
+	// for: neither its address nor its bookmark answers for another port.
+	if owner != nil && owner.reuse && ap.Port() != 0 && owner.port != int(ap.Port()) {
+		defer owner.close()
+		if opt.Service {
+			fmt.Fprintf(out, "ui: already running on 127.0.0.1:%d, so 127.0.0.1:%d was not opened\n", owner.port, ap.Port())
+			return nil
+		}
+		return fmt.Errorf("this dashboard already runs on 127.0.0.1:%d, not on 127.0.0.1:%d; open it with --port %d, or run talos ui --stop first", owner.port, ap.Port(), owner.port)
+	}
+	// A local operator launch refreshes this checkout before choosing the
+	// bookmark, even for a reused listener. Broken config must remain editable.
+	if owner != nil && !owner.stopped && !opt.Service && opt.AllowWrites && (!owner.reuse || owner.writable) {
+		opt.refreshCheckout(ctx)
 	}
 	address := net.TCPAddrFromAddrPort(ap)
 	if owner != nil {
 		defer owner.close()
 		if owner.stopped {
+			fmt.Fprintln(out, "ui: stopped by the user; run talos ui to start it")
 			return nil
 		}
 		if owner.reuse {
@@ -88,6 +104,9 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 	if err != nil && ap.Port() == 0 && address.Port != 0 {
 		address.Port = 0
 		ln, err = net.ListenTCP("tcp4", address)
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return fmt.Errorf("127.0.0.1:%d is already in use, and no other port was opened; stop the program that has it, or choose a port with --port or dashboard.port", address.Port)
 	}
 	if err != nil {
 		return err
@@ -111,6 +130,7 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 		}
 		if closeRemote != nil {
 			defer closeRemote()
+			opt.Env = append(opt.Env, "TALOS_SETTINGS_IDLE_S=")
 		}
 		if err := owner.publish(remotePort); err != nil {
 			return err
@@ -142,6 +162,9 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+		if cause := context.Cause(ctx); cause == errStopped || cause == errIdle {
+			defer fmt.Fprintf(out, "settings: closed reason=%s\n", cause)
+		}
 		// BaseContext also cancels idle streams. Force-close slow peers if
 		// they cannot drain before the shutdown deadline.
 		drain, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -162,8 +185,16 @@ func privacy(h http.Header) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
-	h.Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+}
 
+// refuse answers an address that a person may have opened, or a form they sent,
+// with the plain words v0.29.0 has. Without a body the browser shows an error
+// page of its own, which says nothing about this server.
+func refuse(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	io.WriteString(w, strings.ToLower(http.StatusText(status))+"\n")
 }
 
 func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -173,15 +204,28 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	origins := r.Header.Values("Origin")
 	if err != nil || !peer.Addr().IsLoopback() || (r.Host != d.host && r.Host != d.localhost) ||
 		len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+r.Host) {
-		w.WriteHeader(http.StatusForbidden)
+		refuse(w, http.StatusForbidden)
 		return
 	}
 	if r.URL.Path == "/shutdown" {
 		d.shutdown(w, r)
 		return
 	}
-	if r.URL.Path == "/api/projects/add" || r.URL.Path == "/api/projects/forget" || r.URL.Path == "/api/projects/choose" {
+	if !d.info.Writable && editorRoute(r.URL.Path) {
+		// A read-only dashboard has no editor: not a disabled one, none.
+		status := http.StatusForbidden
+		if r.Method == http.MethodGet && d.authorized(r) {
+			status = http.StatusNotFound
+		}
+		refuse(w, status)
+		return
+	}
+	switch r.URL.Path {
+	case "/add", "/forget", "/choose-folder", "/api/projects/add", "/api/projects/forget", "/api/projects/choose":
 		d.changeProjects(w, r)
+		return
+	case "/save", "/link", "/profile", "/json/check", "/json/move":
+		d.editor.ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == "/stop-lane" {
@@ -192,8 +236,8 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.settings.ServeHTTP(w, r)
 		return
 	}
-	if r.Method != http.MethodGet {
-		h.Set("Allow", http.MethodGet)
+	if r.Method != http.MethodGet && (r.Method != http.MethodHead || strings.HasPrefix(r.URL.Path, "/api/")) {
+		h.Set("Allow", "GET, HEAD")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -201,14 +245,15 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if r.URL.ForceQuery || r.URL.RawQuery != "" && (r.URL.Query().Has("t") || !pageQuery(r.URL.Path)) {
 		// Accept exactly the printed query, never a token on the stream or
 		// mixed with other parameters. Do not reflect the request URL.
 		value, ok := strings.CutPrefix(r.URL.RawQuery, "t=")
 		slug, isMap := strings.CutPrefix(r.URL.Path, "/maps/")
 		file, saved := strings.CutPrefix(r.URL.Path, "/map/")
-		if (r.URL.Path != "/" && r.URL.Path != "/settings" && !(isMap && projectName(slug)) && !(saved && mapFile(file))) || !ok || d.bootstrap == "" || subtle.ConstantTimeCompare([]byte(value), []byte(d.bootstrap)) != 1 {
-			w.WriteHeader(http.StatusForbidden)
+		project, isProject := strings.CutPrefix(r.URL.Path, "/project/")
+		if (r.URL.Path != "/" && r.URL.Path != "/global" && !(isProject && projectName(project)) && !(isMap && projectName(slug)) && !(saved && mapFile(file))) || !ok || d.bootstrap == "" || subtle.ConstantTimeCompare([]byte(value), []byte(d.bootstrap)) != 1 {
+			refuse(w, http.StatusForbidden)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
@@ -220,23 +265,28 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.authorized(r) {
-		w.WriteHeader(http.StatusForbidden)
+		refuse(w, http.StatusForbidden)
+		return
+	}
+	if d.publicPage(w, r, false) {
 		return
 	}
 	switch r.URL.Path {
-	case "/":
-		h.Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(indexHTML)
-	case "/settings":
-		h.Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(settingsHTML)
+	case "/global", "/json":
+		d.editorPage(w, r)
+	case "/picker":
+		d.searchPicker(w, r)
 	case "/api/projects":
 		d.listProjects(w)
 	case "/api/runs":
 		d.visibleRuns(w)
 	case "/api/session":
 		h.Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(d.info)
+		info := d.info
+		if !info.Writable {
+			info.CSRF = ""
+		}
+		json.NewEncoder(w).Encode(info)
 	case "/api/events", "/api/fleet":
 		d.stream(w, r)
 	default:
@@ -246,21 +296,36 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(404)
 				return
 			}
-			d.streamFrom(w, r, path)
+			d.streamFrom(w, r, path, nil)
 			return
 		}
-		// Previously printed project bookmarks name a saved file, not a
-		// slug. Resolve through the private registry, never a path join.
-		if file, ok := strings.CutPrefix(r.URL.Path, "/map/"); ok && mapFile(file) {
-			d.savedProject(w, file)
+		if strings.HasPrefix(r.URL.Path, "/project/") || strings.HasPrefix(r.URL.Path, "/agent/") {
+			d.editorPage(w, r)
 			return
 		}
 		if slug, ok := strings.CutPrefix(r.URL.Path, "/maps/"); ok {
 			d.projectPage(w, r, slug, false)
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
+		refuse(w, http.StatusNotFound)
 	}
+}
+
+// editorRoute lists every address that shows or changes settings, the project
+// list or a run. /shutdown is not one: talos ui --stop has its own credential.
+func editorRoute(path string) bool {
+	switch path {
+	case "/global", "/json", "/json/check", "/json/move", "/save", "/link", "/profile", "/picker",
+		"/add", "/forget", "/choose-folder", "/api/projects/add", "/api/projects/forget", "/api/projects/choose",
+		"/stop-lane", "/api/runs":
+		return true
+	}
+	for _, prefix := range []string{"/project/", "/agent/", "/api/settings/"} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // The watcher owns cursor semantics. The transport only accepts bounded,
@@ -278,10 +343,13 @@ func validCursor(id string) bool {
 }
 
 func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
-	d.streamFrom(w, r, d.logPath)
+	d.streamFrom(w, r, d.logPath, nil)
 }
 
-func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path string) {
+// streamFrom sends until the reader leaves or the server stops. With remote, the
+// sign-in of a visitor on the second listener, it also ends when that is over,
+// and leaves out the names that the remote pages leave out.
+func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path string, remote *signIn) {
 	after := r.Header.Get("Last-Event-ID")
 	if len(r.Header.Values("Last-Event-ID")) > 1 || !validCursor(after) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -292,7 +360,7 @@ func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path stri
 	var updates <-chan events.Update
 	var fleet <-chan []byte
 	if r.URL.Path == "/api/fleet" {
-		snapshots, unsubscribe := d.fleet.subscribe()
+		snapshots, unsubscribe := d.fleet.join(remote != nil)
 		if snapshots == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -314,24 +382,39 @@ func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path stri
 	}
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	var end <-chan time.Time
+	if remote != nil {
+		end = remote.end()
+	}
+	// Whatever woke the loop, nothing is written once the sign-in is over.
+	over := func() bool { return remote != nil && remote.over() }
 	var err error
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-end:
+			if over() {
+				return
+			}
+			end = remote.end()
+			continue
 		case <-heartbeat.C:
-			if rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
+			if over() || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
 				return
 			}
 			_, err = io.WriteString(w, ": keepalive\n\n")
 		case snapshot := <-fleet:
-			if rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
+			if over() || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
 				return
 			}
 			_, err = w.Write(snapshot)
 		case update, ok := <-updates:
-			if !ok || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
+			if !ok || over() || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
 				return
+			}
+			if remote != nil {
+				update.Event = remoteEvent(update.Event)
 			}
 			err = writeUpdate(w, update)
 		}
@@ -365,6 +448,16 @@ var (
 	model      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*(/[A-Za-z0-9][A-Za-z0-9._+-]*)*(:[A-Za-z0-9._+-]+)?$`)
 	credential = regexp.MustCompile(`(?i)(^|[./_:+-])(gh[pousr]_|github_pat_|glpat-|sk-|xox[baprs]-|AKIA|ASIA[A-Z0-9]{16}|AIza|nsec1|eyJ[a-z0-9_-]+\.|env:)|[A-Za-z0-9]{40}`)
 )
+
+// remoteEvent leaves out what the remote pages do not show either: which program,
+// model and profile a stage runs with. The issue and the stage stay.
+func remoteEvent(event events.Event) events.Event {
+	out := maps.Clone(event)
+	for _, name := range []string{"runner", "model", "profile"} {
+		delete(out, name)
+	}
+	return out
+}
 
 // Treat even allowed fields as untrusted: never forward nested values, free
 // text, file paths, URLs or credential-shaped identifiers from the journal.

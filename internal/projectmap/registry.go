@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/benmarte/talos/internal/config"
+	"github.com/benmarte/talos/internal/mission"
+	"github.com/benmarte/talos/internal/webui"
 )
 
 // Entry is private checkout metadata. In particular, never serve Root or Config
@@ -275,6 +277,30 @@ func Entries(home string) (map[string]Entry, error) {
 	return r.entries, err
 }
 
+func (r registry) observations() map[string]mission.Entry {
+	entries := make(map[string]mission.Entry, len(r.entries))
+	for slug, e := range r.entries {
+		entries[slug] = mission.Entry{Root: e.Root, Config: e.Config, File: e.File, Raw: r.raw[slug]}
+	}
+	return entries
+}
+
+// MissionEntries keeps display facts and checkout bindings in one generation.
+func MissionEntries(home string) (map[string]mission.Entry, error) {
+	dir, err := mapDir(home, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]mission.Entry{}, nil
+	}
+	if err != nil {
+		return nil, errUnsafe
+	}
+	r, err := loadRegistry(dir)
+	if err != nil {
+		return nil, err
+	}
+	return r.observations(), nil
+}
+
 // Read returns only a registry-named, owned, bounded regular HTML file. The
 // server must sandbox the page even when it was saved by an older version.
 func Read(home, slug string) ([]byte, error) {
@@ -307,8 +333,8 @@ func Read(home, slug string) ([]byte, error) {
 
 // LivePage only renders the embedded template. Never grant script privileges
 // to a saved file, even one from the same user's private registry.
-func LivePage(ctx context.Context, home, slug string, env []string, remote bool, nonce string) ([]byte, error) {
-	entries, err := Entries(home)
+func LivePage(ctx context.Context, home, slug string, env []string, remote, writable bool, stamp string, shared []mission.SharedLane) ([]byte, error) {
+	entries, err := MissionEntries(home)
 	if err != nil {
 		return nil, err
 	}
@@ -316,40 +342,53 @@ func LivePage(ctx context.Context, home, slug string, env []string, remote bool,
 	if !ok || entry.File == "" || !filepath.IsAbs(entry.Root) {
 		return nil, ErrUnknown
 	}
+	// A registered checkout can be drawn before its first saved copy exists.
+	// An existing untrusted entry, including a dangling link, is not absence.
 	info, err := os.Lstat(filepath.Join(home, "maps", entry.File))
-	if err != nil || !owned(info, false) || info.Size() > maxMapBytes {
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || !owned(info, false) || info.Size() > maxMapBytes) {
 		return nil, errUnsafe
 	}
-	if entry.Config != "" {
+	if pointer := variable(env, "PIPELINE_CONFIG"); pointer != "" {
+		entry.Config = pointer
+		entries[slug] = entry
+	} else if entry.Config != "" {
 		env = append(slices.Clip(env), "PIPELINE_CONFIG="+entry.Config)
 	}
 	cfg, err := config.Load(ctx, entry.Root, env)
 	if err != nil || len(cfg.LoadErrors()) != 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// The records are still there to show, with the layers that can be
+		// read, or with the defaults when the settings cannot be resolved.
+		// Only the operator sees that page.
+		if remote {
+			return nil, ErrUnknown
+		}
+		if err != nil {
+			cfg = nil
+		}
+	}
+	p, err := resolve(ctx, entry.Root, env, cfg, slug)
+	if err != nil || !sameRoot(entry.Root, p.root) || remote && p.slug != slug {
 		return nil, ErrUnknown
 	}
-	p, err := Resolve(ctx, entry.Root, env, cfg)
-	if err != nil || p.slug != slug || !sameRoot(entry.Root, p.root) {
-		return nil, ErrUnknown
+	// A checkout whose repository was renamed keeps its page under the name
+	// the registry has, until the operator maps it again.
+	p.slug = slug
+	if remote {
+		shared = nil
 	}
-	pg, err := p.build(ctx, false)
+	pg, err := p.build(ctx, false, shared...)
 	if err != nil {
 		return nil, err
 	}
-	pg.Remote, pg.Nonce = remote, nonce
+	pg.Remote, pg.Entry = remote, Entry{Root: entry.Root, Config: entry.Config, File: entry.File}
 	if remote {
 		pg.Profile = ""
 	}
-	for other, e := range entries {
-		if e.File != "" && other != slug {
-			pg.Projects = append(pg.Projects, fleetCard{Slug: other})
-		}
-	}
-	slices.SortFunc(pg.Projects, func(a, b fleetCard) int { return strings.Compare(a.Slug, b.Slug) })
-	var buf bytes.Buffer
-	if err = mapTemplate.Execute(&buf, pg); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	pg.Projects = entries
+	return p.render(ctx, pg, env, writable && !remote, stamp, shared)
 }
 
 func (r registry) pageName(slug string) (string, error) {
@@ -402,33 +441,46 @@ func (r registry) bind(p *Project, rebind bool) error {
 	return nil
 }
 
-func (r registry) save(dir string) error {
+func (r registry) save(ctx context.Context, lock *os.File, dir, root string, env []string, now time.Time) error {
 	data, err := json.MarshalIndent(r.raw, "", " ")
 	if err != nil {
 		return err
 	}
-	if err = replace(filepath.Join(dir, "index.json"), data); err != nil {
+	index := filepath.Join(dir, "index.json")
+	if err = replace(index, data); err != nil {
 		return err
 	}
 	legacy := filepath.Join(dir, "index.html")
 	if st, err := os.Lstat(legacy); err == nil && owned(st, false) {
 		_ = os.Remove(legacy)
 	}
-	// The saved Fleet is a derived view; a refusal here cannot undo a
-	// successful registry update. Never read another checkout's config.
-	cards := make([]fleetCard, 0, len(r.raw))
-	for slug, raw := range r.raw {
-		var c fleetCard
-		if json.Unmarshal(raw, &c) != nil {
-			continue
-		}
-		c.Slug, c.File = slug, r.entries[slug].File
-		cards = append(cards, c)
+	// The registry is committed. Don't hold its lock while reading every
+	// checkout. Keep the inode open so a later rename can't recycle it and
+	// let a slower draw resurrect a project that was forgotten meanwhile.
+	if ctx.Err() != nil {
+		return nil
 	}
-	slices.SortFunc(cards, func(a, b fleetCard) int { return strings.Compare(a.Slug, b.Slug) })
-	var buf bytes.Buffer
-	if fleetTemplate.Execute(&buf, cards) == nil {
-		_ = replace(filepath.Join(dir, "fleet.html"), buf.Bytes())
+	generation, err := os.OpenFile(index, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer generation.Close()
+	before, err := generation.Stat()
+	if err != nil || !owned(before, false) || syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) != nil {
+		return nil
+	}
+	deck := mission.Build(ctx, mission.Options{Home: filepath.Dir(dir), ServerRoot: root, Now: now, Env: env, Entries: r.observations()})
+	if ctx.Err() != nil {
+		return nil
+	}
+	body := `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Talos projects</title><style>` + webui.MapCSS + webui.MissionCSS + `</style></head><body><div class="wrap">` + plainTimes(deck.Fleet("")) + "</div></body></html>\n"
+	publish, err := registryLock(ctx, dir, false)
+	if err != nil {
+		return nil
+	}
+	defer publish.Close()
+	if current, err := os.Lstat(index); err == nil && os.SameFile(before, current) && ctx.Err() == nil {
+		_ = replace(filepath.Join(dir, "fleet.html"), []byte(body))
 	}
 	return nil
 }
@@ -460,7 +512,7 @@ func Forget(home, slug string) error {
 	}
 	delete(r.entries, slug)
 	delete(r.raw, slug)
-	return r.save(dir)
+	return r.save(context.Background(), lock, dir, "", []string{"TALOS_HOME=" + home, "HOME=" + filepath.Dir(home), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, time.Now().UTC())
 }
 
 // Publish binds and renders from local records. It never opens a provider or
@@ -513,22 +565,16 @@ func (p *Project) Publish(ctx context.Context, rebind bool) (string, error) {
 		return "", err
 	}
 	page.Entry = Entry{Root: p.root, Config: p.config, File: name}
-	page.Projects = make([]fleetCard, 0, len(r.entries))
-	for slug, e := range r.entries {
-		if e.File != "" && slug != p.slug {
-			page.Projects = append(page.Projects, fleetCard{Slug: slug, File: e.File})
-		}
-	}
-	slices.SortFunc(page.Projects, func(a, b fleetCard) int { return strings.Compare(a.Slug, b.Slug) })
-	var buf bytes.Buffer
-	if err = mapTemplate.Execute(&buf, page); err != nil {
+	page.Projects = r.observations()
+	body, err := p.render(ctx, page, p.env, false, "", nil)
+	if err != nil {
 		return "", err
 	}
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, name)
-	if err = replace(path, buf.Bytes()); err != nil {
+	if err = replace(path, body); err != nil {
 		return "", err
 	}
 	if busy {
@@ -539,7 +585,7 @@ func (p *Project) Publish(ctx context.Context, rebind bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = r.save(dir); err != nil {
+	if err = r.save(ctx, lock, dir, p.root, p.env, p.now); err != nil {
 		return "", err
 	}
 	return path, nil

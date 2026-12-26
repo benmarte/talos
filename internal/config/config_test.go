@@ -171,6 +171,27 @@ func wantLine(t *testing.T, text, line string) {
 	}
 }
 
+func TestSecureEdgeKeysBelongToTheUserFile(t *testing.T) {
+	const section = `{"dashboard":{"remote":{"port":7411,"issuer":"https://id.example.invalid","assertion_header":"Authorization"}}}`
+	s := newSandbox(t)
+	s.user(section)
+	s.project(`{}`)
+	c := s.load()
+	want(t, c, "dashboard.remote.issuer", "https://id.example.invalid", "global")
+	if all := warningsOf(c); strings.Contains(all, "dashboard") {
+		t.Errorf("the user file's own keys are questioned: %s", all)
+	}
+	s.user(`{}`)
+	s.project(section)
+	c = s.load()
+	if value, _ := c.Text("dashboard.remote.issuer"); value != "" {
+		t.Errorf("a checkout chose the issuer %q", value)
+	}
+	if all := warningsOf(c); !strings.Contains(all, "dashboard.remote") {
+		t.Errorf("no warning about a checkout's remote section: %s", all)
+	}
+}
+
 // ── The table ───────────────────────────────────────────────────────────────
 
 func TestDefaultsTableIsTheReferenceTable(t *testing.T) {
@@ -180,8 +201,12 @@ func TestDefaultsTableIsTheReferenceTable(t *testing.T) {
 		t.Errorf("table digest = %s, want %s", got, reference)
 	}
 	lines := strings.Split(strings.TrimSuffix(DefaultsTSV, "\n"), "\n")
-	if len(lines) != 219 || len(Keys()) != 219 {
-		t.Fatalf("got %d lines and %d rows, want 219", len(lines), len(Keys()))
+	if len(lines) != 219 || len(Keys()) != 219+2 {
+		t.Fatalf("got %d lines and %d rows, want 219 and two native ones", len(lines), len(Keys()))
+	}
+	// The native keys follow the reference rows and are no other than these.
+	if !slices.Equal(Keys()[219:], []string{"dashboard.remote.issuer", "dashboard.remote.assertion_header"}) {
+		t.Errorf("native rows: %q", Keys()[219:])
 	}
 	for _, line := range lines {
 		if strings.Count(line, "\t") != 5 {

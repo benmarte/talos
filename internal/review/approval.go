@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1659,17 +1660,31 @@ func needsHuman(body, summary string) (string, qaState) {
 // to the client, so a Gate can stand where a Client stands. An error's
 // ExitCode() is the verb's status; stdout is returned beside it.
 func (g *Gate) Do(ctx context.Context, verb string, args []string, stdin []byte) ([]byte, error) {
+	// A dry run is a property of the whole operation. Never drop the flag
+	// in a composite verb and then dispatch ordinary provider writes.
+	dry := slices.Contains(args, "--dry-run")
+	if dry {
+		switch verb {
+		case "check-approval-sha", "post-approval", "post-verdict", "required-roles":
+			args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--dry-run" })
+		case "previous-comment":
+			return nil, refuse(2, "pipeline-vcs: previous-comment needs a provider read; cannot preview")
+		}
+	}
 	switch verb {
 	case "check-approval-sha":
-		return g.doCheck(ctx, args)
+		return g.doCheck(ctx, args, dry)
 	case "post-approval":
-		return g.doApproval(ctx, args, stdin)
+		return g.doApproval(ctx, args, stdin, dry)
 	case "post-verdict":
-		return g.doVerdict(ctx, args, stdin)
+		return g.doVerdict(ctx, args, stdin, dry)
 	case "required-roles":
 		pr, err := verbNumber(verb, args)
 		if err != nil {
 			return nil, err
+		}
+		if dry {
+			return fmt.Appendf(nil, "[dry-run] required-roles %d: read roles.required_when; GET <repo>/pulls/%d (head sha) and <repo>/pulls/%d/files?per_page=100 (paginated); print the decision\n", pr, pr, pr), nil
 		}
 		decision, err := g.RequiredRoles(ctx, pr, nil)
 		if err != nil {
@@ -1725,7 +1740,7 @@ func verbNumber(verb string, args []string) (int, error) {
 	return n, nil
 }
 
-func (g *Gate) doCheck(ctx context.Context, args []string) ([]byte, error) {
+func (g *Gate) doCheck(ctx context.Context, args []string, dry bool) ([]byte, error) {
 	pr, err := verbNumber("check-approval-sha", args)
 	if err != nil {
 		return nil, err
@@ -1754,6 +1769,9 @@ func (g *Gate) doCheck(ctx context.Context, args []string) ([]byte, error) {
 	}
 	if list != "" && (opts.RequireRoles || opts.ActiveOnly) {
 		return nil, refuse(2, "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list or --verdict-list)")
+	}
+	if dry {
+		return fmt.Appendf(nil, "[dry-run] check-approval-sha %d: verify all approval labels match current head SHA\n", pr), nil
 	}
 	if list != "" && opts.RequireCI {
 		if kind, names := g.readCI(ctx, pr, -1); kind != ciGreen {
@@ -1822,9 +1840,9 @@ func readBody(verb, name string, stdin []byte) (body []byte, modified time.Time,
 	return append([]byte{}, body...), modified, nil
 }
 
-func (g *Gate) doApproval(ctx context.Context, args []string, stdin []byte) ([]byte, error) {
+func (g *Gate) doApproval(ctx context.Context, args []string, stdin []byte, dry bool) ([]byte, error) {
 	const verb = "post-approval"
-	req, name := ApprovalRequest{}, ""
+	req, name := ApprovalRequest{DryRun: dry}, ""
 	for i := 2; i < len(args); i++ {
 		switch args[i] {
 		case "--recover-only":
@@ -1861,18 +1879,26 @@ func (g *Gate) doApproval(ctx context.Context, args []string, stdin []byte) ([]b
 		if req.Body, req.BodyModified, err = readBody(verb, name, stdin); err != nil {
 			return nil, err
 		}
-		if req.Judgment, err = LoadJudgment(g.opts.StateDir, verb, req.PR, req.Role, g.opts.Dispatch); err != nil {
-			return nil, err
+		if !dry {
+			if req.Judgment, err = LoadJudgment(g.opts.StateDir, verb, req.PR, req.Role, g.opts.Dispatch); err != nil {
+				return nil, err
+			}
 		}
 	}
 	res, err := g.PostApproval(ctx, req)
+	if res.Posted && (req.Role == "reviewer" || req.Role == "security") && !req.BodyModified.IsZero() {
+		// The review is on the pull request now. Its file must not stamp the
+		// next head, or another pull request, with the same words. The verdicts
+		// of docs and QA stay: their own gates read them again.
+		_ = os.Remove(name)
+	}
 	return g.answer(res, err)
 }
 
-func (g *Gate) doVerdict(ctx context.Context, args []string, stdin []byte) ([]byte, error) {
+func (g *Gate) doVerdict(ctx context.Context, args []string, stdin []byte, dry bool) ([]byte, error) {
 	const verb = "post-verdict"
 	const usage = "usage: post-verdict <pr> qa --fail [--issue <n>] [--summary <one line>] --body-file <path|->"
-	req, name, issue, failed := VerdictRequest{}, "", "", false
+	req, name, issue, failed := VerdictRequest{DryRun: dry}, "", "", false
 	for i := 2; i < len(args); i++ {
 		switch args[i] {
 		case "--fail":
@@ -1924,8 +1950,10 @@ func (g *Gate) doVerdict(ctx context.Context, args []string, stdin []byte) ([]by
 	if req.Body, _, err = readBody(verb, name, stdin); err != nil {
 		return nil, err
 	}
-	if req.Judgment, err = LoadJudgment(g.opts.StateDir, verb, req.PR, "qa", g.opts.Dispatch); err != nil {
-		return nil, err
+	if !dry {
+		if req.Judgment, err = LoadJudgment(g.opts.StateDir, verb, req.PR, "qa", g.opts.Dispatch); err != nil {
+			return nil, err
+		}
 	}
 	res, err := g.PostVerdict(ctx, req)
 	return g.answer(res, err)
@@ -1959,7 +1987,7 @@ func (g *Gate) doLabel(ctx context.Context, args []string, stdin []byte) ([]byte
 			}
 		}
 	}
-	if len(adding) == 0 || !g.config.github() {
+	if len(adding) == 0 || !g.config.github() || slices.Contains(kept, "--dry-run") {
 		return g.opts.Client.Do(ctx, "label-pr", kept, stdin)
 	}
 	pr, err := verbNumber("label-pr", kept)

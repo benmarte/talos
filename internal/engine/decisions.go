@@ -3,16 +3,15 @@ package engine
 import (
 	"context"
 	"errors"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
-	"syscall"
-	"unicode/utf8"
 
 	"github.com/benmarte/talos/internal/config"
+	"github.com/benmarte/talos/internal/draftcheck"
+	"github.com/benmarte/talos/internal/landing"
+	"github.com/benmarte/talos/internal/lanes"
+	"github.com/benmarte/talos/internal/provider"
 )
 
 // Decisions are effective modes, not just the switches requested by a project.
@@ -43,6 +42,83 @@ func decisionWarning(warn func(string), line string) {
 // The approval gate sometimes needs just the parallel-CI answer. When a local
 // prerequisite already rules that out it must not query base protection.
 func resolveDecisions(ctx context.Context, e *Engine, parallelOnly bool, warn func(string)) (Decisions, error) {
+	scope := allDecisions
+	if parallelOnly {
+		scope = parallelDecision
+	}
+	return decide(ctx, e, scope, decisionNotes{warn, warn, warn, warn})
+}
+
+// collectDecisions are Decisions for a collect. A run, a gate and talos env say
+// which settings do not apply; state and next stay silent about them, and name
+// only a base whose protection moved the CI wait.
+func collectDecisions(ctx context.Context, e *Engine) (Decisions, error) {
+	return decide(ctx, e, allDecisions, decisionNotes{queue: func(line string) {
+		if strings.HasPrefix(line, "note ") {
+			decisionWarning(e.Warn, line)
+		}
+	}})
+}
+
+// Only the queue and parallel answers may read base protection.
+type decisionScope int
+
+const (
+	allDecisions decisionScope = iota
+	parallelDecision
+	draftDecisions
+)
+
+// Where each decision explains itself. A nil note is silent.
+type decisionNotes struct{ draft, gate, queue, parallel func(string) }
+
+// DraftDecision answers one mode of talos draft-check, with only that mode's
+// notes. It needs neither a complete engine nor a checkout, and an unreadable
+// base protection keeps the PR's own CI, as it does for a run.
+func DraftDecision(ctx context.Context, dir string, env []string, c *config.Config, mode string, warn func(string)) (string, error) {
+	e := &Engine{Dir: dir, Env: env, Config: c}
+	scope := draftDecisions
+	var notes decisionNotes
+	switch mode {
+	case "resolve":
+		notes.draft = warn
+	case "ready-gate":
+		notes.gate = warn
+	case "queue-ci":
+		scope, notes.queue = allDecisions, warn
+	case "ci-parallel":
+		scope, notes.parallel = parallelDecision, warn
+	default:
+		return "", errors.New("unknown draft decision")
+	}
+	if scope != draftDecisions {
+		var err error
+		if e.Base, _ = c.Text("base_branch"); e.Base == "" {
+			e.Base, err = landing.GitCLI{Dir: dir, Env: lanes.GitEnv(env)}.OriginHead(ctx)
+		}
+		if e.Base == "" {
+			e.Base = "main"
+		}
+		if err == nil { // never ask about main in place of a base git failed to name
+			e.Provider, _ = provider.Open(ctx, dir, env, c)
+		}
+	}
+	d, err := decide(ctx, e, scope, notes)
+	if err != nil {
+		return "", err
+	}
+	switch mode {
+	case "ready-gate":
+		return d.ReadyGate, nil
+	case "queue-ci":
+		return d.QueueCI, nil
+	case "ci-parallel":
+		return strconv.FormatBool(d.ParallelCI), nil
+	}
+	return strconv.FormatBool(d.Draft), nil
+}
+
+func decide(ctx context.Context, e *Engine, scope decisionScope, notes decisionNotes) (Decisions, error) {
 	if err := ctx.Err(); err != nil {
 		return Decisions{}, err
 	}
@@ -56,7 +132,7 @@ func resolveDecisions(ctx context.Context, e *Engine, parallelOnly bool, warn fu
 		}
 		d.Draft = pinned == "true"
 	} else {
-		d.Draft = draftMode(e.Dir, host, decisionKey(c, "pr.draft"), warn)
+		d.Draft = draftMode(e.Dir, host, decisionKey(c, "pr.draft"), envValue(e.Env, "TALOS_DRAFT_CHECK_NO_YAML") == "1", notes.draft)
 	}
 	const noDraft = "pr.draft is off, so there is no draft window"
 	const noQA = "roles.qa is off, so there is no QA stage"
@@ -74,14 +150,14 @@ func resolveDecisions(ctx context.Context, e *Engine, parallelOnly bool, warn fu
 		case blocked == "":
 			d.ReadyGate = "qa-local"
 		case host == "file" || host == "github-api":
-			decisionWarning(warn, "pipeline: pr.ready_gate ignored: provider "+host+" cannot open draft PRs")
+			decisionWarning(notes.gate, "pipeline: pr.ready_gate ignored: provider "+host+" cannot open draft PRs")
 		case blocked == noQA:
-			decisionWarning(warn, "pipeline: pr.ready_gate ignored: "+noQA+" to gate on")
+			decisionWarning(notes.gate, "pipeline: pr.ready_gate ignored: "+noQA+" to gate on")
 		default:
-			decisionWarning(warn, "pipeline: pr.ready_gate ignored: "+blocked)
+			decisionWarning(notes.gate, "pipeline: pr.ready_gate ignored: "+blocked)
 		}
 	default:
-		decisionWarning(warn, "pipeline: pr.ready_gate: unknown value, reading it as off (use qa-local or off)")
+		decisionWarning(notes.gate, "pipeline: pr.ready_gate: unknown value, reading it as off (use qa-local or off)")
 	}
 	parallel := decisionKey(c, "ci.parallel_with_qa")
 	asked := parallel == "" || parallel == "true"
@@ -95,8 +171,8 @@ func resolveDecisions(ctx context.Context, e *Engine, parallelOnly bool, warn fu
 			reason = "pr.ready_gate is qa-local, which runs QA before CI"
 		}
 	}
-	if !parallelOnly || asked && reason == "" {
-		d.QueueCI = queueMode(ctx, e, host, blocked, warn)
+	if scope == allDecisions || scope == parallelDecision && asked && reason == "" {
+		d.QueueCI = queueMode(ctx, e, host, blocked, notes.queue)
 	}
 	if err := ctx.Err(); err != nil {
 		return Decisions{}, err
@@ -105,9 +181,9 @@ func resolveDecisions(ctx context.Context, e *Engine, parallelOnly bool, warn fu
 		reason = "merge.queue_ci is candidate, the merge-queue candidate is the CI gate"
 	}
 	d.ParallelCI = asked && reason == ""
-	if warn != nil && asked && reason != "" {
+	if notes.parallel != nil && asked && reason != "" {
 		if explicit, _ := c.Has("ci.parallel_with_qa"); explicit {
-			warn("pipeline: ci.parallel_with_qa ignored: " + reason)
+			notes.parallel("pipeline: ci.parallel_with_qa ignored: " + reason)
 		}
 	}
 	return d, nil
@@ -148,7 +224,7 @@ func queueMode(ctx context.Context, e *Engine, host, blocked string, warn func(s
 	}
 	// Only GitHub has a base-protection reader. A supported bypass is a
 	// nonzero verdict with stdout, not a failed or unavailable protection read.
-	if host == "github" || host == "github-api" {
+	if e.Provider != nil && (host == "github" || host == "github-api") {
 		out, err := e.Provider.Do(ctx, "base-protection", []string{e.Base}, nil)
 		if candidateAllowed(out, err) {
 			return "candidate"
@@ -169,7 +245,7 @@ func candidateAllowed(out []byte, err error) bool {
 	return false
 }
 
-func draftMode(dir, host, key string, warn func(string)) bool {
+func draftMode(dir, host, key string, lineOnly bool, warn func(string)) bool {
 	if key == "false" {
 		return false
 	}
@@ -183,233 +259,18 @@ func draftMode(dir, host, key string, warn func(string)) bool {
 		if key == "true" && warn == nil {
 			return true
 		}
-		switch workflowCheck(dir) {
-		case noReady:
+		switch draftcheck.Check(dir, lineOnly) {
+		case draftcheck.NoReadyTrigger:
 			if key != "true" {
 				decisionWarning(warn, "pipeline: CI skips draft PRs but has no ready_for_review trigger, so QA would wait for a run that never starts; using the ready PR flow for this run. Add ready_for_review to on.pull_request.types (templates/ci/github-tests.yml) or set pr.draft: false")
 				return false
 			}
 			decisionWarning(warn, "pipeline: pr.draft is true but CI skips draft PRs without a ready_for_review trigger; QA will wait for a run that never starts. Add ready_for_review to on.pull_request.types (templates/ci/github-tests.yml)")
-		case noSkip:
+		case draftcheck.NoSkip:
 			decisionWarning(warn, "pipeline: CI does not skip draft PRs; CI will still run on every push. See templates/ci/github-tests.yml")
-		case workflowUnknown:
+		case draftcheck.Unknown:
 			decisionWarning(warn, "pipeline: could not verify that CI skips draft PRs; see templates/ci/github-tests.yml")
 		}
 	}
 	return true
-}
-
-// Worst answer wins across workflows; an unrelated or unreadable workflow
-// must not hide a draft skip that would leave QA waiting forever.
-type draftCheck int
-
-const (
-	workflowNone draftCheck = iota
-	workflowUnknown
-	workflowOK
-	noSkip
-	noReady
-)
-
-func workflowCheck(dir string) draftCheck {
-	const folder = ".github/workflows"
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return workflowUnknown
-	}
-	defer root.Close()
-	for _, path := range []string{".github", folder} {
-		info, err := root.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return workflowNone
-		}
-		if err != nil || !info.IsDir() {
-			return workflowUnknown
-		}
-	}
-	f, err := root.Open(folder)
-	if err != nil {
-		return workflowUnknown
-	}
-	entries, err := f.ReadDir(-1)
-	f.Close()
-	result := workflowNone
-	if err != nil {
-		result = workflowUnknown
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
-			continue
-		}
-		result = max(result, checkWorkflow(root, filepath.Join(folder, name)))
-		if result == noReady {
-			break
-		}
-	}
-	return result
-}
-
-func checkWorkflow(root *os.Root, path string) draftCheck {
-	const limit = 1 << 20
-	info, err := root.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
-		return workflowUnknown
-	}
-	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return workflowUnknown
-	}
-	defer f.Close()
-	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		return workflowUnknown
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || len(data) > limit || !utf8.Valid(data) {
-		return workflowUnknown
-	}
-	return workflowSignals(string(data))
-}
-
-var (
-	prTrigger = regexp.MustCompile(`(^|[\s\[,{])['"]?pull_request['"]?($|[\s\],}:])`)
-	readyType = regexp.MustCompile(`\bready_for_review\b`)
-)
-
-// Read the signals used by pipeline-draft-check's no-YAML path. Track the
-// mapping depth so neither a step's if: nor shell text is a job condition.
-func workflowSignals(text string) draftCheck {
-	var trigger, ready, skip, uncertain, reusable, otherEvent bool
-	var section string
-	job, field, pr, types, condition := -1, -1, -1, -1, -1
-	for raw := range strings.Lines(text) {
-		raw, _, _ = strings.Cut(raw, "#")
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
-		if condition >= 0 && indent > condition {
-			uncertain = true
-		}
-		condition = -1
-		key, value, _ := strings.Cut(line, ":")
-		key, value = strings.Trim(strings.TrimSpace(key), `"'`), strings.TrimSpace(value)
-		if indent == 0 && !strings.HasPrefix(line, "- ") {
-			section = key
-		}
-		switch section {
-		case "on", "true":
-			if strings.Contains(line, "pull_request_target") || strings.Contains(line, "workflow_call") {
-				otherEvent = true
-			}
-			if strings.HasPrefix(value, "{") && !strings.HasSuffix(value, "}") {
-				return workflowUnknown
-			}
-			if pr >= 0 && indent <= pr {
-				pr, types = -1, -1
-			}
-			if prTrigger.MatchString(line) {
-				trigger, pr = true, indent
-				ready = ready || strings.Contains(value, "types:") && readyType.MatchString(value)
-			} else if pr >= 0 && key == "types" {
-				types = indent
-				ready = ready || readyType.MatchString(value)
-			} else if types >= 0 && indent >= types && strings.HasPrefix(line, "-") {
-				ready = ready || readyType.MatchString(line)
-			}
-			continue
-		case "jobs":
-			if indent == 0 {
-				continue
-			}
-			if job < 0 || indent <= job {
-				job, field = indent, -1
-				continue
-			}
-			if field < 0 {
-				field = indent
-			}
-			if indent != field {
-				continue
-			}
-			if key == "uses" {
-				reusable = true
-			}
-		}
-		if key == "if" && (indent == 0 || section == "jobs") {
-			condition = indent
-			if value == "" || value[0] == '>' || value[0] == '|' {
-				uncertain = true
-			} else {
-				skip = skip || skipsDraft(value)
-			}
-		}
-	}
-	switch {
-	case !trigger && !otherEvent:
-		return workflowNone
-	case !trigger || uncertain || !skip && reusable:
-		return workflowUnknown
-	case !skip:
-		return noSkip
-	case !ready:
-		return noReady
-	default:
-		return workflowOK
-	}
-}
-
-func skipsDraft(value string) bool {
-	const draft = "github.event.pull_request.draft"
-	if !strings.Contains(value, draft) {
-		return false
-	}
-	expr := strings.Join(strings.Fields(strings.Trim(value, `"'`)), "")
-	if strings.HasPrefix(expr, "${{") && strings.HasSuffix(expr, "}}") {
-		expr = expr[3 : len(expr)-2]
-	}
-	return draftCondition(expr, 0)
-}
-
-// A skip must be a necessary condition: one conjunct suffices, but never
-// accept a disjunction. Bound nesting on untrusted workflow text.
-func draftCondition(expr string, level int) bool {
-	if level > 64 {
-		return false
-	}
-	const draft = "github.event.pull_request.draft"
-	depth, start := 0, 0
-	found := false
-	for i := 0; i < len(expr); i++ {
-		switch expr[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth < 0 {
-				return false
-			}
-		case '|':
-			if depth == 0 && strings.HasPrefix(expr[i:], "||") {
-				return false
-			}
-		case '&':
-			if depth == 0 && strings.HasPrefix(expr[i:], "&&") {
-				found = found || draftCondition(expr[start:i], level+1)
-				i++
-				start = i + 1
-			}
-		}
-	}
-	if depth != 0 {
-		return false
-	}
-	if start != 0 {
-		return found || draftCondition(expr[start:], level+1)
-	}
-	if strings.HasPrefix(expr, "(") && strings.HasSuffix(expr, ")") {
-		return draftCondition(expr[1:len(expr)-1], level+1)
-	}
-	return expr == draft+"!=true" || expr == draft+"==false" || expr == "!"+draft || expr == "!("+draft+")"
 }

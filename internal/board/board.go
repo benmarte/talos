@@ -154,6 +154,10 @@ func New(dir string, env []string, c *config.Config, client *provider.Client) (*
 // Move takes a pipeline display name, not an already mapped column. Claiming
 // an unassigned issue is independent of whether there is a board (#299).
 func (b *Board) Move(ctx context.Context, issue int, status string) error {
+	return b.move(ctx, issue, status, nil)
+}
+
+func (b *Board) move(ctx context.Context, issue int, status string, result *azureResult) error {
 	if issue <= 0 || !valid(status) || b.client == nil {
 		return errors.New("board: invalid move")
 	}
@@ -168,7 +172,7 @@ func (b *Board) Move(ctx context.Context, issue int, status string) error {
 		return nil
 	}
 	if b.host == "azure" {
-		return b.azure(ctx, issue, status)
+		return b.azureMove(ctx, issue, status, result, false, false)
 	}
 	return b.github(ctx, issue, status)
 }

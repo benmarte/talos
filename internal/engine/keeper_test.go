@@ -186,11 +186,40 @@ func TestKeeperDeliveryPreservesCIAndSkipsCanceledOrHandledActions(t *testing.T)
 	}
 }
 
+// The comment that a merge posts is the same report that events cost prints.
+func TestSpendCommentHasOnlyAConfiguredHeader(t *testing.T) {
+	for policy, want := range map[string]string{
+		`{}`:                                    "### Token spend — #7\n",
+		`{"comments":{"header":"By {role}\n"}}`: "By orchestrator\n\n### Token spend — #7\n",
+	} {
+		e, _ := leaseEngine(t, policy)
+		if err := e.appendEvent(t.Context(), events.Event{"event": "developer", "role": "developer", "issue": 7, "pr": 12, "tokens": 500}); err != nil {
+			t.Fatal(err)
+		}
+		var body string
+		nextGate(t, e, nextClient(func(verb string, args []string, data []byte) ([]byte, error) {
+			if verb != "upsert-pr-comment" {
+				t.Fatalf("unexpected %s %q", verb, args)
+			}
+			body = string(data)
+			return nil, nil
+		}))
+		if err := e.Deliver(t.Context(), landing.Due{Kind: landing.DueSpend, Issue: 7, PR: 12}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(body, want) {
+			t.Errorf("%s: comment %q", policy, body)
+		}
+	}
+}
+
 func TestKeeperNotificationTemplateCannotReadPrivateValues(t *testing.T) {
 	e, _ := leaseEngine(t, `{"notifications":{"events":["merged"]}}`, "PIPELINE_REPO=demo/project", "PRIVATE_SETTING=private-value", "PIPELINE_ISSUE_TITLE=Title")
 	v := bookkeeping.Notice{Name: "qa", Issue: 7, Ref: "#7", Body: []byte("PASS: ${PRIVATE_SETTING} and ```data```")}
-	n := e.noticeData(v)
-	text := n.render("${VERDICT} ${TITLE} ${SUMMARY} ${PRIVATE_SETTING}")
+	v.Text, v.Body = e.noticeText(v), nil
+	n := e.noticeData(t.Context(), v, "7", false)
+	n.prepare("", "", "${VERDICT} ${TITLE} ${SUMMARY} ${PRIVATE_SETTING}")
+	text := n.Message
 	if !strings.HasPrefix(text, "PASS Title ") || strings.Contains(text, "private-value") || strings.Contains(text, "```") || strings.Count(text, "${PRIVATE_SETTING}") != 2 {
 		t.Fatalf("unsafe template substitution: %q", text)
 	}
@@ -201,7 +230,7 @@ func TestKeeperNotificationTemplateCannotReadPrivateValues(t *testing.T) {
 	if err := os.Symlink(filepath.Join(e.Dir, "private"), filepath.Join(e.Dir, "templates/notifications/qa.md")); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.noticeTemplate("qa", "slack"); strings.Contains(got, "not a template") {
+	if _, got := e.noticeTemplate("qa", "slack"); strings.Contains(got, "not a template") {
 		t.Fatalf("read a linked override: %q", got)
 	}
 }

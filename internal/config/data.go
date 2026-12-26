@@ -248,11 +248,19 @@ type schemaRow struct {
 	typ     string
 	def     string
 	derived bool
+	native  bool   // not in v0.29.0
 	env     string // "" when the key has no environment override
 	scope   string
 }
 
 func (r *schemaRow) wildcard() bool { return strings.Contains(r.key, "*") }
+
+// nativeTSV holds the keys that v0.29.0 does not have, in the same columns. The
+// release's table above stays as it is. The settings form is drawn from that
+// table, so these two are written in the user file or in its Raw JSON page.
+const nativeTSV = `dashboard.remote.issuer	str		-	-	user
+dashboard.remote.assertion_header	str		-	-	user
+`
 
 type schemaTable struct {
 	rows  []*schemaRow
@@ -262,7 +270,7 @@ type schemaTable struct {
 // schema parses the table on first use, so importing the package does nothing.
 var schema = sync.OnceValue(func() *schemaTable {
 	t := &schemaTable{exact: map[string]*schemaRow{}}
-	for _, line := range strings.Split(DefaultsTSV, "\n") {
+	for _, line := range strings.Split(DefaultsTSV+nativeTSV, "\n") {
 		f := strings.Split(line, "\t")
 		if len(f) != 6 || f[0] == "" {
 			continue
@@ -271,6 +279,7 @@ var schema = sync.OnceValue(func() *schemaTable {
 			key: f[0], parts: strings.Split(f[0], "."), typ: f[1], def: f[2],
 			derived: f[3] == "derived", env: f[4], scope: f[5],
 		}
+		r.native = len(t.rows) >= strings.Count(DefaultsTSV, "\n")
 		if r.env == "-" {
 			r.env = ""
 		}

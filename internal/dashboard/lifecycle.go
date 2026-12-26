@@ -10,6 +10,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/benmarte/talos/internal/edge"
 )
 
 type uiOwner struct {
@@ -22,6 +24,7 @@ type uiOwner struct {
 	port      int
 	bootstrap string
 	writable  bool
+	fixed     bool
 	reuse     bool
 	stopped   bool
 }
@@ -49,8 +52,10 @@ func acquireUI(ctx context.Context, home string, requested int, service bool) (*
 		}
 	}
 	o.record, _ = readUI(o.root, uiBind)
-	o.port, o.writable = requested, o.record.Writable
-	if o.port == 0 {
+	o.port, o.writable, o.fixed = requested, o.record.Writable, requested != 0
+	// Port 0 asks for an ephemeral listener. It may come back to the one it had,
+	// never to a port that somebody chose by number or to the editor's own.
+	if !o.fixed && !o.record.Fixed && o.record.Port != edge.EditorPort {
 		o.port = o.record.Port
 	}
 	if o.port == o.record.Port {
@@ -145,11 +150,11 @@ func (o *uiOwner) publish(remotePort int) error {
 	if o.bootstrap == "" || o.bootstrap == o.record.Token && (o.port != o.record.Port || o.writable != o.record.Writable) {
 		o.bootstrap = token()
 	}
-	r := uiRecord{Port: o.port, Token: o.bootstrap, Writable: o.writable}
+	r := uiRecord{Port: o.port, Token: o.bootstrap, Writable: o.writable, Fixed: o.fixed}
 	if err := o.write(uiBind, r); err != nil {
 		return err
 	}
-	r.PID, r.RemotePort = os.Getpid(), remotePort
+	r.PID, r.RemotePort, r.Fixed = os.Getpid(), remotePort, false
 	if err := o.write(uiLive, r); err != nil {
 		return err
 	}

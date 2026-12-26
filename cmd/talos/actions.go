@@ -117,14 +117,16 @@ type manualAction struct {
 
 func (a manualAction) run(ctx context.Context, e *engine.Engine, verb string, args []string, stdout, stderr io.Writer) int {
 	if a.done != nil {
-		text, err := readSummary(a.file, os.Stdin)
-		if err != nil {
-			return pipelineStop(stdout, "file-unreadable", 1)
+		if a.file == "-" {
+			text, err := readSummary(a.file, os.Stdin)
+			if err != nil {
+				return pipelineStop(stdout, "file-unreadable", 1)
+			}
+			a.done.Summary = text
 		}
-		if len(text) == 0 {
+		if len(a.done.Summary) == 0 {
 			return pipelineStop(stdout, "summary-empty", 1)
 		}
-		a.done.Summary = text
 		a.done.Dispatch = os.Getenv("TALOS_DISPATCH_ID")
 		a.done.FixRound = os.Getenv("TALOS_DONE_SHAPE") == "fix-round"
 	}

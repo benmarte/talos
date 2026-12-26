@@ -368,6 +368,9 @@ func (a worktreeArgs) run(ctx context.Context, e *engine.Engine, out, diag io.Wr
 		for _, w := range result.Preserved {
 			printPreserved(out, a.verb, w)
 		}
+		for _, line := range result.Deleted {
+			fmt.Fprintln(out, worktreeText(line))
+		}
 		for _, w := range result.Removed {
 			fmt.Fprintf(out, "pipeline-worktree: removed worktree for issue #%d (%s, %s)\n", a.issue, worktreeText(w.Path), worktreeText(w.Branch))
 		}
@@ -464,9 +467,20 @@ func (a worktreeArgs) run(ctx context.Context, e *engine.Engine, out, diag io.Wr
 		fmt.Fprintf(out, "talos:checkout state=%s", result.State)
 		if result.Reason != "" {
 			fmt.Fprint(out, " reason="+result.Reason)
-			fmt.Fprintf(diag, "pipeline-worktree: to-base: %s; checkout left for recovery\n", result.Reason)
+			if result.Reason == "dirty" {
+				from := result.KeptBranch
+				if from == "" {
+					from = "the detached HEAD"
+				}
+				fmt.Fprintf(diag, "pipeline-worktree: to-base: %s has changes to tracked files; checkout left as it is\n", worktreeText(from))
+			} else {
+				fmt.Fprintf(diag, "pipeline-worktree: to-base: %s; checkout left for recovery\n", result.Reason)
+			}
 		}
 		fmt.Fprintln(out)
+		if result.Deleted != "" {
+			fmt.Fprintln(diag, worktreeText(result.Deleted))
+		}
 		if result.Saved != "" {
 			fmt.Fprintln(diag, "pipeline-worktree: to-base: kept local commits under", result.Saved)
 		}

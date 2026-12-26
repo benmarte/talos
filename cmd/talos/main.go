@@ -19,9 +19,11 @@ import (
 	"syscall"
 
 	"github.com/benmarte/talos"
+	"github.com/benmarte/talos/internal/analytics"
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/dashboard"
+	"github.com/benmarte/talos/internal/edge"
 	"github.com/benmarte/talos/internal/events"
 	"github.com/benmarte/talos/internal/lanes"
 )
@@ -36,20 +38,24 @@ Usage:
   talos template NAME.md
   talos config show [--origin-only] [--profiles] [KEY-PREFIX]  (also: config --show)
   talos config explain KEY
-  talos config get KEY
-  talos config --dump
+  talos config get KEY | KEY [DEFAULT]
+  talos config --dump [--strict]
   talos config --has KEY
+  talos config --stage-policy | --vcs-policy
+  talos config --project-layer | --guard-digest USER_FILE
   talos config validate
   talos agents --resolve ROLE
-  talos vcs VERB [ARGS...]
+  talos vcs [--repo OWNER/REPO] [--dry-run] [--allow-closed] VERB [ARGS...]
   talos env
   talos docs-gate PR --issue ISSUE
   talos test-audit [--file-issues] [--max N]
   talos map [--refresh | --forget SLUG]
   talos doctor
-  talos tunnel VERB [ARGS...]
+  talos tunnel setup HOSTNAME --team TEAM --aud AUD --email EMAIL [--email ...] [--port N]
+  talos tunnel verify | remove | configured
   talos git-credential get | store | erase
-  talos github-app [ARGS...]
+  talos github-app create [--name NAME] | token [--repo OWNER/NAME] | doctor
+  talos github-app protect [--repo OWNER/NAME | --all] [--yes]
   talos state [--summary]
   talos run [--issue N] [--max-iterations N] [--lane auto|DIR] [--wait-retry]
   talos run --lane auto|DIR --refill N,N,... [--max-iterations N]
@@ -89,20 +95,31 @@ Usage:
                [--all | --guards] [-- COMMAND...]
   talos queue list | status | run
   talos summary [ISSUE...]
-  talos cost | scoreboard | retro | quality | score | bench | evidence [ARGS...]
+  talos cost | scoreboard [ARGS...]
+  talos retro [--since YYYY-MM-DD] [--json]
+  talos retro --propose [--since YYYY-MM-DD] [--dry-run]
+  talos quality run [--days N] [--dry-run] [--scorer S --role R [--limit N]]
+  talos quality schedule [--weekday fri | --anchor YYYY-MM-DD --every-days N]
+                 [--at HH:MM] [--install] [--scorer S --role R [--limit N]]
+  talos quality due | status | disable
+  talos score ISSUE [--role R] [--scorer S]
+  talos score ISSUE --pr N --role R --scorer S --batch-id 32hex
+  talos bench --suite FILE [--measurements NEW.jsonl]
+  talos evidence prune [--merged] [--older-than DAYS] [--dry-run]
   talos replay | effectiveness [ARGS...]
   talos events summary FILE
   talos events path | list | tail | note | import-usage [ARGS...]
   talos events cost | scoreboard | retro | replay | effectiveness [ARGS...]
-  talos ui [--repo DIR] [--events FILE] [--port N] [--edit] [--no-open] [--service]
+  talos ui [--repo DIR] [--events FILE] [--port N] [--edit=false] [--no-open] [--service]
   talos ui --stop | --install-service | --uninstall-service
   talos settings [--repo DIR] [--port N] [--no-open]
 
 --profiles appends profile names when no prefix is given. --has checks
 files only, without printing a value (0 present, 1 absent, 3 unreadable).
-get prints the resolved text without a trailing newline (empty if unset).
---dump emits NUL-delimited key/value pairs. Both are unmasked; use show
-for redacted output. agents --resolve does not run an agent.
+get and KEY print the resolved text without a trailing newline. DEFAULT
+replaces the schema fallback only. --dump emits NUL-delimited key/value
+pairs. These reads and --project-layer are unmasked; use show for redacted
+output. agents --resolve does not run an agent.
 
 vcs sends the verb to the configured provider. Pipe a comment body with
 --body-file - (for example: talos vcs comment-issue 42 --body-file -).
@@ -117,11 +134,19 @@ pipeline. prompt writes the stage instructions and prints prompt_file=<path>.
 gate merge checks the bound head and reports a verdict. It may update the
 PR or enqueue it, but does not run merge-pr.
 
-The UI listens on 127.0.0.1 only. Without --events, run inside a Git
-checkout to use events.path in the Git common directory. The port defaults
-to dashboard.port or the last available port. ui is read-only unless --edit
-is specified. settings opens the editor. Stop with Ctrl+C or talos ui --stop.
-`
+The UI listens on 127.0.0.1 only. Open the current project or Fleet with
+ui, or its editor with settings. Its port is --port N, else dashboard.port in
+the user file, else 7410; a project file cannot choose it. A busy port is an
+error and no other one is opened. --port 0 takes any free port.
+--edit=false serves the same status without any settings, forms or controls.
+Stop with Ctrl+C or talos ui --stop.
+
+dashboard.remote in the user file opens a second, read-only listener (usually
+127.0.0.1:7411) for a tunnel or proxy that signs people in. It never edits and
+is off by default. Use team, aud and emails for Cloudflare Access (talos tunnel
+setup writes them), or issuer, aud, emails, certs_url and assertion_header for
+another edge. Point the tunnel at that port, never at the editor's.
+` + auxiliaryUsage
 
 func main() {
 	args := os.Args[1:]
@@ -143,9 +168,20 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if len(args) == 0 || args[0] == "" {
+		fmt.Fprint(stderr, protocolHelp)
+		return 2
+	}
+	if args[0] == "help" {
+		fmt.Fprint(stdout, protocolHelp)
+		return 0
+	}
+	if args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprint(stdout, usage)
 		return 0
+	}
+	if code, ok := runAux(ctx, args, stdout, stderr); ok {
+		return code
 	}
 	switch args[0] {
 	case "version", "--version", "config", "agents", "vcs", "events", "ui", "settings", "run", "status", "template",
@@ -153,9 +189,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"env", "docs-gate", "test-audit", "map", "doctor", "tunnel", "git-credential", "github-app",
 		"state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify":
 	default:
-		fmt.Fprintf(stderr, "talos: unknown command %q\n", args[0])
-		fmt.Fprint(stderr, usage)
-		return 2
+		return pipelineStop(stdout, "unknown-verb", 2)
 	}
 	for _, arg := range args[1:] {
 		if arg == "--" {
@@ -180,10 +214,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	case "status":
-		if len(args) == 1 || len(args) == 2 && args[1] == "--line" {
+		// Prompt hooks must stay silent on unrecognized harness arguments.
+		if len(args) == 1 || args[1] == "--line" {
 			runStatus(ctx, os.Stdin, stdout)
-			return 0
 		}
+		return 0
 	case "version", "--version":
 		if len(args) == 1 {
 			fmt.Fprintln(stdout, version)
@@ -231,6 +266,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			return 0
 		}
+		fmt.Fprint(stderr, analytics.EventsUsage())
+		return 2
 	case "ui", "settings":
 		return runUI(ctx, args, stdout, stderr)
 	}
@@ -241,8 +278,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func configLoadError(stderr io.Writer, err error) int {
 	var refusal *config.Error
 	if errors.As(err, &refusal) {
-		// The detailed message can include profile names or invalid values.
-		fmt.Fprintln(stderr, "config:", refusal.Reason)
+		// File-selection refusals identify the paths the operator must
+		// fix. Other messages can include profile names or rejected values.
+		switch refusal.Reason {
+		case "config-pointer-missing", "config-legacy-file", "config-shadowed", "has-unknown":
+			fmt.Fprintln(stderr, refusal.Message)
+		default:
+			fmt.Fprintln(stderr, "config:", refusal.Reason)
+		}
 		return refusal.ExitCode
 	}
 	fmt.Fprintln(stderr, "config:", err)
@@ -250,10 +293,15 @@ func configLoadError(stderr io.Writer, err error) int {
 }
 
 func loadConfig(ctx context.Context, env []string, stderr io.Writer, requireComplete bool) (*config.Config, int) {
+	return loadConfigFor(ctx, env, stderr, requireComplete, nil)
+}
+
+func loadConfigFor(ctx context.Context, env []string, stderr io.Writer, requireComplete bool, wanted func(string) bool) (*config.Config, int) {
 	cfg, err := config.Load(ctx, ".", env)
 	if err != nil {
 		return nil, configLoadError(stderr, err)
 	}
+	tellConfig(stderr, cfg, wanted)
 	if layers := cfg.LoadErrors(); len(layers) != 0 {
 		fmt.Fprintf(stderr, "config: unreadable configuration: %s\n", strings.Join(layers, ", "))
 		if requireComplete {
@@ -270,36 +318,65 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	verb, rest := args[0], args[1:]
 	var key string
-	var originOnly, profiles bool
+	var originOnly, profiles, strict bool
 	switch verb {
 	case "show", "--show":
-		for i, arg := range rest {
+		for _, arg := range rest {
 			switch {
-			case arg == "--origin-only" && !originOnly:
+			case arg == "--origin-only":
 				originOnly = true
-			case arg == "--profiles" && !profiles:
+			case arg == "--profiles":
 				profiles = true
-			case i == len(rest)-1 && !strings.HasPrefix(arg, "-"):
+			case !strings.HasPrefix(arg, "-"):
 				key = arg
 			default:
-				fmt.Fprintln(stderr, "usage: talos config show [--origin-only] [--profiles] [KEY-PREFIX]")
+				if verb == "--show" {
+					fmt.Fprintln(stderr, "pipeline-config: --show: unknown option (usage: --show [--origin-only] [--profiles] [KEY-PREFIX])")
+				} else {
+					fmt.Fprintln(stderr, "usage: talos config show [--origin-only] [--profiles] [KEY-PREFIX]")
+				}
 				return 2
 			}
 		}
 	case "explain", "get", "--has":
+		if verb == "--has" && (len(rest) == 0 || len(rest) == 1 && rest[0] == "") {
+			// Empty keys are absent, but a dirty set must still fail closed.
+			break
+		}
 		if len(rest) != 1 || rest[0] == "" || strings.HasPrefix(rest[0], "-") {
 			fmt.Fprintf(stderr, "usage: talos config %s KEY\n", verb)
 			return 2
 		}
 		key = rest[0]
-	case "validate", "--dump":
+	case "--dump":
+		strict = len(rest) > 0 && rest[0] == "--strict"
+		if len(rest) == 2 && strict && rest[1] == "--local-save" {
+			cfg, err := config.LoadForSave(ctx, ".", nil)
+			if err != nil {
+				return configLoadError(stderr, err)
+			}
+			if err := cfg.Dump(stdout); err != nil {
+				return 1
+			}
+			return 0
+		}
+		if len(rest) > 1 || len(rest) == 1 && !strict {
+			fmt.Fprintln(stderr, "usage: talos config --dump [--strict]")
+			return 2
+		}
+	case "validate", "--stage-policy", "--vcs-policy":
 		if len(rest) != 0 {
 			fmt.Fprintf(stderr, "usage: talos config %s\n", verb)
 			return 2
 		}
+	case "--project-layer", "--guard-digest", "--pin-run", "--seal-run", "--move-run", "--run-check":
+		return runConfigPolicy(ctx, verb, rest, os.Stdin, stdout, stderr)
 	default:
-		fmt.Fprint(stderr, usage)
-		return 2
+		if strings.HasPrefix(verb, "-") || len(rest) > 1 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		key, verb = verb, "lookup"
 	}
 
 	if verb == "--has" {
@@ -307,6 +384,7 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		if err != nil {
 			return configLoadError(stderr, err)
 		}
+		tellConfig(stderr, cfg, configVerbNotes(verb, key))
 		present, err := cfg.Has(key)
 		if err != nil {
 			return configLoadError(stderr, err)
@@ -317,7 +395,7 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 0
 	}
 
-	cfg, code := loadConfig(ctx, nil, stderr, verb == "validate")
+	cfg, code := loadConfigFor(ctx, nil, stderr, verb == "validate" || strict, configVerbNotes(verb, key))
 	if code != 0 {
 		return code
 	}
@@ -327,7 +405,21 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		_, err = fmt.Fprintln(stdout, "config: valid")
 	case verb == "explain":
 		err = explain(cfg, key, stdout)
-	case verb == "get":
+	case verb == "--stage-policy":
+		policy, policyErr := cfg.StagePolicy()
+		if policyErr != nil {
+			return configLoadError(stderr, policyErr)
+		}
+		err = json.NewEncoder(stdout).Encode(policy)
+	case verb == "--vcs-policy":
+		_, err = fmt.Fprintln(stdout, cfg.RunnerPolicy())
+	case verb == "lookup" && len(rest) == 1:
+		text, ok := cfg.ResolvedText(key)
+		if !ok {
+			text = rest[0]
+		}
+		_, err = io.WriteString(stdout, text)
+	case verb == "get" || verb == "lookup":
 		text, _ := cfg.Text(key)
 		_, err = io.WriteString(stdout, text)
 	case verb == "--dump":
@@ -419,6 +511,9 @@ func summarize(path string, out io.Writer) error {
 	return err
 }
 
+// serveUI is replaced in tests, which must not take the ports of this machine.
+var serveUI = dashboard.Serve
+
 func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	settingsPage := args[0] == "settings"
 	home := os.Getenv("TALOS_HOME")
@@ -428,7 +523,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !settingsPage && len(args) == 2 {
 		switch args[1] {
 		case "--stop", "--install-service", "--uninstall-service":
-			if !filepath.IsAbs(home) || os.Getenv("TALOS_RESULT_READONLY") == "1" || os.Getenv("TALOS_DISPATCH_ID") != "" || os.Getenv("TALOS_RUN_PID") != "" || os.Getenv("TALOS_ROLE") != "" {
+			if !filepath.IsAbs(home) || !operatorContext() {
 				fmt.Fprintln(stderr, "ui: operator context required")
 				return 1
 			}
@@ -450,7 +545,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	flags.SetOutput(stderr)
 	var path, port string
-	edit := flags.Bool("edit", settingsPage, "allow authenticated settings saves and lane control")
+	edit := flags.Bool("edit", true, "settings pages, saves and lane control for the local operator; --edit=false serves none of them")
 	noOpen := flags.Bool("no-open", false, "print the local URL without launching a browser")
 	flags.Func("events", "event log file", func(s string) error {
 		if s == "" || strings.HasPrefix(s, "-") {
@@ -459,7 +554,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		path = s
 		return nil
 	})
-	flags.Func("port", "loopback port (0-65535)", func(s string) error {
+	flags.Func("port", "port on 127.0.0.1; overrides dashboard.port (default 7410), 0 takes any free port", func(s string) error {
 		n, err := strconv.ParseUint(s, 10, 16)
 		if err != nil {
 			return errors.New("expected a port from 0 to 65535")
@@ -474,6 +569,10 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: talos ui [--events FILE] [--port N] [--edit] [--no-open]")
 		return 2
 	}
+	if settingsPage && !*edit {
+		fmt.Fprintln(stderr, "settings: a read-only dashboard has no settings pages; use talos ui --edit=false for the read-only view")
+		return 2
+	}
 	dir, err := filepath.Abs(*repo)
 	if err != nil || *repo == "" || strings.HasPrefix(*repo, "-") {
 		return 2
@@ -482,21 +581,25 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "ui: expected a directory")
 		return 1
 	}
-	env := lanes.GitEnv(os.Environ())
+	env := append(lanes.GitEnv(os.Environ()), "TALOS_PROFILE_RUNNER_OPTIONAL=1")
+	// Say what is wrong with the user's own settings, such as a profile that is
+	// not there, and start all the same: these pages are where that is repaired.
+	if _, err := config.LoadGlobal(ctx, dir, env); err != nil {
+		configLoadError(stderr, err)
+		if *edit {
+			fmt.Fprintln(stderr, args[0]+": starting anyway; repair it under Global settings")
+		}
+	}
 	if port == "" {
-		port = "0"
-		global, err := config.LoadGlobal(ctx, dir, env)
+		n, note, err := edge.Local(filepath.Join(home, "talos.pipeline.json"))
 		if err != nil {
-			return configLoadError(stderr, err)
+			fmt.Fprintf(stderr, "%s: %v; correct it in the user file, or pass --port %d to repair it in the editor\n", args[0], err, edge.EditorPort)
+			return 3
 		}
-		if value, ok := global.Get("dashboard.port"); ok && (global.Origin("dashboard.port") != "default" || value != nil && value != "") {
-			n, valid := count(value)
-			if !valid || n < 1024 || n > 65535 {
-				fmt.Fprintln(stderr, "ui: dashboard.port must be an integer 1024-65535")
-				return 3
-			}
-			port = strconv.FormatUint(n, 10)
+		if note != "" {
+			fmt.Fprintf(stderr, "%s: %s; using %d\n", args[0], note, n)
 		}
+		port = strconv.Itoa(n)
 	}
 	if path == "" {
 		cfg, err := config.Load(ctx, dir, env)
@@ -504,9 +607,10 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			configured, _ := cfg.Text("events.path")
 			path, err = checkoutLog(ctx, dir, env, configured)
 		}
-		if err != nil && !settingsPage && !service {
-			fmt.Fprintln(stderr, "ui:", err)
-			return 1
+		// Fleet and the editor work without a checkout or a valid project
+		// file; the operator can repair that file from Raw JSON.
+		if err != nil {
+			path = ""
 		}
 	}
 	options := dashboard.Options{Dir: dir, Env: env, AllowWrites: *edit, SettingsPage: settingsPage, Managed: true, Service: service}
@@ -524,7 +628,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	if err := dashboard.Serve(ctx, "127.0.0.1:"+port, path, stdout, options); err != nil && !errors.Is(err, context.Canceled) {
+	if err := serveUI(ctx, "127.0.0.1:"+port, path, stdout, options); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "ui:", err)
 		return 1
 	}

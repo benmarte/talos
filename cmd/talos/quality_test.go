@@ -16,6 +16,22 @@ import (
 	"github.com/benmarte/talos/internal/analytics"
 )
 
+func TestQualityPreviewRejectsAmbiguousOptions(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for _, args := range [][]string{
+		{"run", "--dry-run=false"}, {"schedule", "--install=true"}, {"schedule", "-install"},
+		{"run", "--days", "0x14"}, {"run", "--scorer", "fixture", "--role", "qa", "--limit", "0x10"},
+	} {
+		if _, err := parseQuality(args, now); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+	opt, err := parseQuality([]string{"run", "--dry-run", "--days=010", "--role", "qa", "--scorer", "fixture", "--limit", "08"}, now)
+	if err != nil || !opt.preview || opt.plan.Days != 10 || opt.plan.Limit != 8 {
+		t.Fatalf("decimal preview: %+v: %v", opt, err)
+	}
+}
+
 func TestQualityLocalReviewIsOncePerWindow(t *testing.T) {
 	root := configDir(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

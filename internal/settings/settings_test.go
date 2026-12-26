@@ -407,6 +407,15 @@ func TestSchemaTypesWarnOrRefuse(t *testing.T) {
 	f.mustSave("global", set("merge.auto", "true")) // the old mistake blocks nothing
 }
 
+func TestAmbiguousCredentialsSurviveUnrelatedEdits(t *testing.T) {
+	const original=`{"agents":{"model":"old","profiles":{"dev":{"base_url":"https://user:8080/p'w@host/v1","runner_args":"--header 'Authorization: Bearer private-literal'"}}}}`
+	f:=setup(t,original,`{}`)
+	raw,err:=f.store.Raw("")
+	if err!=nil||!raw.Masked||strings.Contains(raw.Text,"private-literal")||strings.Contains(raw.Text,"8080"){t.Fatal("credential appeared in raw JSON",err)}
+	f.mustSave("global",replace(strings.Replace(raw.Text,`"old"`,`"new"`,1)))
+	wantText(t,load(t,f.global),strings.Replace(original,`"old"`,`"new"`,1)+"\n")
+}
+
 func TestSecretsStayInTheFile(t *testing.T) {
 	text := `{"notifications": {"slack": {"webhook": "` + literal + `"}, "discord": {"webhook": "env:DISCORD_HOOK"}},
  "agents": {"model": "sonnet", "profiles": {"p": {"base_url": "http://user:` + literal + ` x@host:8080/v1"}}},

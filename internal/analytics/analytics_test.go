@@ -361,7 +361,7 @@ func TestScoreboard(t *testing.T) {
 	for _, args := range [][]string{{"--since", "yesterday"}, {"--since", "2026-13-45"}, {"--since", ""}, {"--since"}, {"--repo"}} {
 		code, out, errs = run(env, "scoreboard", args...)
 		equal(t, "bad option", []any{code, out}, []any{2, ""})
-		holds(t, "usage", errs, "Usage: pipeline-events.sh")
+		holds(t, "usage", errs, "Usage: talos events")
 	}
 }
 

@@ -396,27 +396,7 @@ func (s *sink) close() {
 
 // slotWaited sums the seconds that claims have recorded in dir.
 func slotWaited(dir string) time.Duration {
-	if dir == "" {
-		return 0
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
-	var total int64
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		seconds, _, ok := strings.Cut(string(data), " ")
-		if n, err := strconv.ParseUint(seconds, 10, 31); ok && err == nil {
-			total += int64(n)
-		}
-	}
+	total, _ := WaitStatus(dir)
 	return time.Duration(total) * time.Second
 }
 

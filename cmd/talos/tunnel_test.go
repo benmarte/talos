@@ -33,7 +33,7 @@ func TestTunnelOperatorCLI(t *testing.T) {
 	check(0, "doctor: tunnel skipped (dashboard.remote is not set)\ndoctor: ok\n", "doctor")
 	check(3, "", "tunnel", "configured")
 	check(1, "dashboard.remote is not set", "tunnel", "verify")
-	check(2, "usage:", "doctor", "verify")
+	check(2, "stop reason=usage\n", "doctor", "verify")
 	check(2, "usage:", "tunnel", "remove", "extra")
 	check(1, "brew install cloudflared", "tunnel", "setup", "dash.example.com", "--team", "acme", "--email", "me@example.com", "--aud", "tag")
 	if files, err := os.ReadDir(home); err != nil || len(files) != 0 {

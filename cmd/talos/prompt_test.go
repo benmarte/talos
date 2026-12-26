@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +49,14 @@ func promptFile(t *testing.T, dir, name, text string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func runPromptCommand(ctx context.Context, e *engine.Engine, args []string, stdout, stderr io.Writer) int {
+	req, tmp, err := promptArgs(e.Dir, e.Env, args)
+	if err != nil {
+		return promptStop(stdout, err, "usage")
+	}
+	return renderPrompt(ctx, e, req, tmp, stdout, stderr)
 }
 
 func promptOutput(t *testing.T, e *engine.Engine, tmp string, args ...string) string {

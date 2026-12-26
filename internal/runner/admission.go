@@ -174,26 +174,87 @@ func StopFile(path string, since int64) func() bool {
 // WaitStatus sums the waits recorded in dir, in seconds, and gives the state of
 // the latest: held, waiting, ready, timeout, stop, or none without a record.
 func WaitStatus(dir string) (seconds int, latest string) {
+	if dir == "" {
+		return 0, "none"
+	}
+	before, err := os.Lstat(dir)
+	if err != nil || !before.IsDir() {
+		return 0, "none"
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, "none"
+	}
+	defer root.Close()
+	list, err := root.Open(".")
+	if err != nil {
+		return 0, "none"
+	}
+	defer list.Close()
+	if info, err := list.Stat(); err != nil || !os.SameFile(info, before) {
+		return 0, "none"
+	}
+	// The stage can write here. A FIFO, link, huge file or directory flood
+	// must not hang the driver when its timeout has already expired.
 	latest = "none"
-	entries, _ := os.ReadDir(dir) // sorted by name, so by time
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".") {
-			continue
+	newest := ""
+	for scanned := 0; scanned <= 4096; {
+		entries, err := list.ReadDir(128)
+		scanned += len(entries)
+		if scanned > 4096 || err != nil && err != io.EOF {
+			return 0, "none"
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		words := strings.Fields(string(data))
-		if len(words) != 2 {
-			continue
-		}
-		latest = words[1]
-		if n, err := strconv.Atoi(words[0]); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.Type().IsRegular() || !waitName.MatchString(name) {
+				continue
+			}
+			n, state := readWait(root, name)
+			if state == "" {
+				continue
+			}
+			if n > math.MaxInt32-seconds {
+				return 0, "none"
+			}
 			seconds += n
+			if name > newest {
+				newest, latest = name, state
+			}
+		}
+		if err == io.EOF {
+			break
 		}
 	}
 	return seconds, latest
+}
+
+var waitName = regexp.MustCompile(`^[0-9]{20}-[1-9][0-9]{0,9}$`)
+
+func readWait(root *os.Root, name string) (int, string) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, ""
+	}
+	defer f.Close()
+	var buf [32]byte
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() >= int64(len(buf)) {
+		return 0, ""
+	}
+	n, err := io.ReadFull(f, buf[:])
+	if err != io.ErrUnexpectedEOF || int64(n) != info.Size() {
+		return 0, ""
+	}
+	value, state, ok := strings.Cut(strings.TrimSuffix(string(buf[:n]), "\n"), " ")
+	seconds, err := strconv.ParseUint(value, 10, 31)
+	if !ok || err != nil {
+		return 0, ""
+	}
+	switch state {
+	case "ready", "held", "waiting", "timeout", "stop":
+		return int(seconds), state
+	}
+	return 0, ""
 }
 
 // Run runs cmd in a slot, under limits. A command inside one that already holds
@@ -577,9 +638,13 @@ func (r waitRecord) write(waited int, state string) {
 	if os.MkdirAll(dir, 0o755) != nil {
 		return
 	}
-	temporary := filepath.Join(dir, "."+name+".tmp")
-	if os.WriteFile(temporary, fmt.Appendf(nil, "%d %s\n", waited, state), 0o644) == nil {
-		_ = os.Rename(temporary, r.path)
+	f, err := os.CreateTemp(dir, "."+name+".*")
+	if err != nil {
+		return
+	}
+	_, err = fmt.Fprintf(f, "%d %s\n", waited, state)
+	if closeErr := f.Close(); err != nil || closeErr != nil || os.Rename(f.Name(), r.path) != nil {
+		_ = os.Remove(f.Name())
 	}
 }
 

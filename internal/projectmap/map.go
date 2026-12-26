@@ -1,4 +1,4 @@
-// Package projectmap renders the local, script-free view of a checkout. It
+// Package projectmap renders the saved and live views of a checkout. It
 // reads observations only; the CLI owns the optional provider refresh.
 package projectmap
 
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"maps"
 	"net/url"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/events"
 	"github.com/benmarte/talos/internal/lanes"
+	"github.com/benmarte/talos/internal/mission"
 	"github.com/benmarte/talos/internal/router"
 )
 
@@ -50,6 +50,7 @@ func Home(env []string) string {
 }
 
 type Project struct {
+	env                              []string
 	root, common, slug, home, config string
 	provider, issueBase, prBase      string
 	titles, titleKey                 string
@@ -58,10 +59,18 @@ type Project struct {
 	now                              time.Time
 }
 
-func (p *Project) StateDir() string          { return filepath.Join(p.common, "talos") }
-func (p *Project) Slug() string              { return p.slug }
-func (p *Project) Root() string              { return p.root }
-func (p *Project) setting(key string) string { v, _ := p.cfg.Text(key); return v }
+func (p *Project) StateDir() string { return filepath.Join(p.common, "talos") }
+func (p *Project) Slug() string     { return p.slug }
+func (p *Project) Root() string     { return p.root }
+
+// setting is empty without a readable configuration: the page draws defaults.
+func (p *Project) setting(key string) string {
+	if p.cfg == nil {
+		return ""
+	}
+	v, _ := p.cfg.Text(key)
+	return v
+}
 
 var scp = regexp.MustCompile(`^(?:[^/@:]+@)?([A-Za-z0-9.-]+):([^/].*)$`)
 var titleUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
@@ -138,8 +147,8 @@ func (p *Project) locate(raw string) error {
 		base := "https://" + cmp.Or(host, "github.com") + "/" + p.slug
 		p.issueBase, p.prBase = base+"/issues/", base+"/pull/"
 	case "gitlab":
-		if host != "" {
-			base := "https://" + host + "/" + p.slug + "/-/"
+		if host != "" && len(parts) > 0 {
+			base := "https://" + host + "/" + strings.Join(parts, "/") + "/-/"
 			p.issueBase, p.prBase = base+"issues/", base+"merge_requests/"
 		}
 	case "azure":
@@ -170,6 +179,12 @@ func Resolve(ctx context.Context, dir string, env []string, cfg *config.Config) 
 	if cfg == nil || len(cfg.LoadErrors()) != 0 {
 		return nil, os.ErrInvalid
 	}
+	return resolve(ctx, dir, env, cfg, "")
+}
+
+// resolve without a configuration draws a page whose settings cannot be read.
+// The registry then names the project, not the origin.
+func resolve(ctx context.Context, dir string, env []string, cfg *config.Config, registered string) (*Project, error) {
 	if env == nil {
 		env = os.Environ()
 	}
@@ -238,6 +253,7 @@ func Resolve(ctx context.Context, dir string, env []string, cfg *config.Config) 
 		}
 	}
 	p := &Project{root: root, common: common, cfg: cfg, home: Home(env), now: time.Now().UTC(), inRun: variable(env, "TALOS_RUN_PID") != "" || variable(env, "TALOS_DISPATCH_ID") != "" || variable(env, "TALOS_ROLE") != ""}
+	p.env = gitEnv
 	if !validPath(p.home) {
 		return nil, errUnsafe
 	}
@@ -263,8 +279,11 @@ func Resolve(ctx context.Context, dir string, env []string, cfg *config.Config) 
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err = p.locate(remote); err != nil {
+	if err = p.locate(remote); err != nil && cfg != nil {
 		return nil, err
+	}
+	if cfg == nil {
+		p.slug = registered
 	}
 	return p, nil
 }
@@ -295,6 +314,31 @@ func (p *Project) title(n int) string {
 		return ""
 	}
 	return clip(t, 300)
+}
+
+// RefreshTitle is the stage_start title cache. Unlike a collect, the hook
+// needs a provider read only when its private copy is missing or stale.
+func (p *Project) RefreshTitle(ctx context.Context, issue int, fetch func(context.Context, int) (string, error)) {
+	if issue <= 0 || ctx.Err() != nil || !p.cacheDir(true) {
+		return
+	}
+	path := p.titleFile(issue)
+	if info, err := os.Lstat(path); err == nil {
+		if !owned(info, false) {
+			return
+		}
+		if p.now.Sub(info.ModTime()) < 6*time.Hour && p.title(issue) != "" {
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	title, err := fetch(ctx, issue)
+	if err != nil || ctx.Err() != nil || !goodTitle(title) || len(title) >= 64<<10 {
+		return
+	}
+	// A successful refresh renews the timestamp even for an unchanged title.
+	_ = replace(path, []byte(title+"\n"))
 }
 
 // CacheTitles consumes a successful collect's titles without fetching them
@@ -363,7 +407,13 @@ func clip(s string, n int) string {
 	}
 	return s
 }
-func stamp(s string) time.Time { t, _ := time.Parse(time.RFC3339, s); return t.UTC() }
+func stamp(s string) time.Time {
+	if len(s) < 19 {
+		return time.Time{}
+	}
+	t, _ := time.Parse("2006-01-02T15:04:05", s[:19])
+	return t
+}
 func iso(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -460,19 +510,13 @@ type facts struct {
 	Run       runCard `json:"run"`
 	StateRead *string `json:"state_read"`
 }
-type fleetCard struct {
-	Slug, File              string
-	Line, Updated, Provider string
-	Run                     runCard
-	Needs                   []need
-	Tiles                   tiles
-}
 type lane struct {
 	PID, Issue, PR     int
 	Worktree, Role, TS string
 	Start              string `json:"stage_start"`
 	Number             int
 	Age, URL           string
+	participating      bool
 }
 
 var laneSuffix = regexp.MustCompile(`([0-9]+)$`)
@@ -484,13 +528,13 @@ func alive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
-func (p *Project) lanes() (live []lane, seen map[int]bool) {
+func (p *Project) lanes(shared []mission.SharedLane) (live []lane, seen map[int]bool) {
 	seen = map[int]bool{}
 	dir := filepath.Join(p.StateDir(), "lanes")
-	if checkDir(dir, false) != nil {
-		return
+	var files []os.DirEntry
+	if checkDir(dir, false) == nil {
+		files, _ = os.ReadDir(dir)
 	}
-	files, _ := os.ReadDir(dir)
 	for _, file := range files {
 		if !strings.HasSuffix(file.Name(), ".json") {
 			continue
@@ -504,15 +548,41 @@ func (p *Project) lanes() (live []lane, seen map[int]bool) {
 		if p.now.Sub(stamp(l.TS)) > 6*time.Hour || !alive(l.PID) {
 			continue
 		}
+		l.PR = 0 // Only the authenticated local overlay supplies a lane's PR.
+		live = append(live, l)
+	}
+	if len(shared) > 0 {
+		local := map[string]int{}
+		for i, l := range live {
+			local[l.Worktree] = i
+		}
+		extra := map[string]lane{}
+		for _, s := range shared {
+			if s.Repo != p.slug {
+				continue
+			}
+			if idx, ok := local[s.Worktree]; ok {
+				l := &live[idx]
+				if l.PID == s.PID && l.TS == s.UpdatedAt && l.Issue == s.Issue && l.Role == s.Stage {
+					l.participating, l.PR = true, s.PR
+				}
+				continue
+			}
+			extra[s.Worktree] = lane{Issue: s.Issue, Worktree: s.Worktree, Role: s.Stage, Start: s.StartedAt, PR: s.PR, participating: true}
+		}
+		for _, l := range extra {
+			live = append(live, l)
+			seen[l.Issue] = true
+		}
+	}
+	slices.SortStableFunc(live, func(a, b lane) int { return strings.Compare(a.Worktree, b.Worktree) })
+	for i := range live {
+		l := &live[i]
 		l.URL = link(p.issueBase, l.Issue)
 		l.Age = ""
 		if at := stamp(l.Start); !at.IsZero() {
 			l.Age = duration(p.now.Sub(at))
 		}
-		live = append(live, l)
-	}
-	slices.SortFunc(live, func(a, b lane) int { return strings.Compare(a.Worktree, b.Worktree) })
-	for i := range live {
 		live[i].Number = i + 1
 		if digits := laneSuffix.FindString(filepath.Base(live[i].Worktree)); len(digits) > 0 && len(digits) <= 9 {
 			live[i].Number, _ = strconv.Atoi(digits)
@@ -528,121 +598,39 @@ type mergeRecord struct {
 type step struct{ Name, Status string }
 type issue struct {
 	need
-	PR, Position, Rounds                                          int
-	Scale                                                         int64
-	PRURL, Stage, Place, Tag, Last, Question, Age, Priority, Wait string
-	Tokens                                                        *int64
-	Steps                                                         []step
-	Elsewhere                                                     bool
-	merged, queued, inflight, held, blocked, asked                bool
-	at                                                            time.Time
-	rows                                                          []events.Event
+	PR, Position, Rounds, remotePR                         int
+	PRURL, Stage, Tag, Last, Question, Age, Priority, Wait string
+	began, blockAt                                         time.Time
+	stalled                                                bool
+	Tokens                                                 *int64
+	Steps                                                  []step
+	Elsewhere                                              bool
+	merged, queued, inflight, held, blocked, asked         bool
+	at                                                     time.Time
+	rows                                                   []events.Event
 }
 type activity struct {
-	Issue                int
-	URL, At, What, Class string
+	Issue                         int
+	URL, At, What, Class, Verdict string
 }
 type metric struct {
 	Name        string
 	Total, Done int
-	Tokens      *int64
 	Current     bool
 }
 type page struct {
 	facts
-	Remote                                  bool
-	Nonce                                   string
-	Slug, Profile, When, Status, Next, AsOf string
-	Projects                                []fleetCard
-	Stuck, Flight, Queued, Merged, Spend    []*issue
-	Lanes                                   []lane
-	Feed                                    []activity
-	RunStarted                              bool
-	Tiers, Stages, Days, Pipeline           []metric
-	Passed, Failed                          int
-	Quality                                 string
-	Scores                                  map[string]map[string]*scoreGroup
-}
-
-// The quality file may contain paths and free text. Only a report for this
-// exact project contributes counts, never its raw contents.
-func (p *Project) quality() string {
-	dir := filepath.Join(p.StateDir(), "quality")
-	if checkDir(dir, false) != nil {
-		return ""
-	}
-	data, err := readOwned(filepath.Join(dir, "latest.json"), 64<<10)
-	if err != nil {
-		return ""
-	}
-	var q struct {
-		Version        int
-		Repo           string
-		End            string `json:"period_end"`
-		Merged, Scores *int32
-		Judging        struct{ Recorded, Skipped, Failed int32 }
-	}
-	if json.Unmarshal(data, &q) != nil || q.Version != 1 || q.Repo != p.slug || q.Merged == nil || q.Scores == nil {
-		return ""
-	}
-	at, err := time.Parse(time.RFC3339, q.End)
-	if err != nil || *q.Merged < 0 || *q.Scores < 0 || q.Judging.Recorded < 0 || q.Judging.Skipped < 0 || q.Judging.Failed < 0 {
-		return ""
-	}
-	return fmt.Sprintf("Latest report · window ending %s · %d merged · %d scores · judging: %d recorded, %d skipped, %d failed", at.Format(time.DateOnly), *q.Merged, *q.Scores, q.Judging.Recorded, q.Judging.Skipped, q.Judging.Failed)
-}
-
-type scoreGroup struct {
-	sum   float64
-	count int
-}
-
-func (s *scoreGroup) Average() string { return fmt.Sprintf("%.2f", s.sum/float64(s.count)) }
-
-func (pg *page) score(e events.Event) {
-	n, ok := e.Amount("score")
-	if !ok || n > 1 {
-		return
-	}
-	if pg.Scores == nil {
-		pg.Scores = map[string]map[string]*scoreGroup{"stage": {}, "profile": {}, "model": {}}
-	}
-	for group, name := range map[string]string{"stage": cmp.Or(text(e, "stage"), "several stages"), "profile": cmp.Or(text(e, "stage_profile"), "none"), "model": cmp.Or(text(e, "model"), "unknown")} {
-		m := pg.Scores[group]
-		s := m[name]
-		if s == nil {
-			s = &scoreGroup{}
-			m[name] = s
-		}
-		s.sum += n
-		s.count++
-	}
-}
-
-func (pg *page) pipeline(cfg *config.Config) {
-	policy, err := router.PolicyFromLookup(cfg.Get)
-	if err != nil {
-		return
-	}
-	places := map[string]int{}
-	for _, rows := range [][]*issue{pg.Flight, pg.Stuck} {
-		for _, v := range rows {
-			place := v.Place
-			switch place {
-			case "ready", "ci", "human-merge":
-				place = "merge"
-			}
-			if place != "" {
-				places[place]++
-			}
-		}
-	}
-	for _, name := range policy.Stages {
-		if policy.Enabled[name] {
-			pg.Pipeline = append(pg.Pipeline, metric{Name: name, Total: places[name]})
-		}
-	}
-	pg.Pipeline = append(pg.Pipeline, metric{Name: "merge", Total: places["merge"]})
+	Remote                               bool
+	Slug, Profile, When, Next, Log       string
+	collected                            bool
+	run                                  Run
+	runEnd                               time.Time
+	widest                               int64
+	Projects                             map[string]mission.Entry
+	Stuck, Flight, Queued, Merged, Spend []*issue
+	Lanes                                []lane
+	Feed                                 []activity
+	Tiers                                []metric
 }
 
 var stageNames = []string{"validator", "pm", "dev", "review", "qa", "docs", "merge"}
@@ -662,8 +650,29 @@ func pass(verdict string) bool {
 	}
 	return false
 }
-func text(e events.Event, k string) string { s, _ := e.Text(k); return s }
-func number(e events.Event, k string) int  { n, _ := e.Int(k); return int(n) }
+
+// text is a scalar field as the records' older readers print it. A string is
+// itself; any other value counts only when it is true in Python's sense, so a
+// verdict of 7 is shown and one of 0 is not. A list or mapping reads as absent.
+func text(e events.Event, k string) string {
+	switch v := e[k].(type) {
+	case string:
+		return v
+	case bool:
+		if !v {
+			return ""
+		}
+	case json.Number:
+		if n, err := v.Float64(); err == nil && n == 0 {
+			return ""
+		}
+	default:
+		return ""
+	}
+	s, _ := e.Key(k)
+	return s
+}
+func number(e events.Event, k string) int { n, _ := e.Int(k); return int(n) }
 func blocked(e events.Event) bool {
 	if text(e, "verdict") == "BLOCKED" {
 		return true
@@ -687,6 +696,7 @@ func (v *issue) judgeBlocks(collected bool, read time.Time, driving bool) (stuck
 				if !stuck || failed != "" {
 					by = failed
 				}
+				v.blockAt, _ = e.Time()
 				failed = ""
 				stuck = true
 			}
@@ -694,6 +704,7 @@ func (v *issue) judgeBlocks(collected bool, read time.Time, driving bool) (stuck
 			stuck = false
 		case blocked(e):
 			stuck, hard, failed, by = true, true, role, role
+			v.blockAt, _ = e.Time()
 		case kind == "stage_start" || kind != "" && kind == role && kind != "stage_complete":
 			stage := role
 			if kind == "stage_start" {
@@ -755,7 +766,8 @@ func (p *Project) describe(v *issue, read, runEnd time.Time, live *lane, seen bo
 	ended, stopped, qa := false, false, false
 	failed := map[string]bool{}
 	blockRole := ""
-	var lastAt, blockAt time.Time
+	var lastAt time.Time
+	blockAt := v.blockAt
 	ci, ciAt := v.Stage == "ci", read
 	for i, e := range v.rows {
 		kind, role, verdict := e.Kind(), e.Role(), text(e, "verdict")
@@ -767,21 +779,27 @@ func (p *Project) describe(v *issue, read, runEnd time.Time, live *lane, seen bo
 		line, _, _ := strings.Cut(strings.TrimSpace(text(e, "summary")), "\n")
 		if line != "" {
 			v.Last = clip(line, 120)
+			if len(line) > len(v.Last) {
+				v.Last = clip(line, 119) + "…"
+			}
 		}
 		if kind == "blocked" || blocked(e) || failing(verdict) {
-			v.Why = cmp.Or(line, verdict)
+			v.Why = clip(cmp.Or(line, verdict), 200)
 		}
 		if kind == "blocked" || blocked(e) {
-			blockRole, blockAt = role, at
+			blockRole = role
 		}
 		isCI := text(e, "reason") == "ci" || text(e, "reason") == "ci-pending"
-		if (kind == "stage_start" || kind == role && kind != "orchestrator" || kind == "run_end" && isCI) && at.After(ciAt) {
-			ci, ciAt = isCI, at
+		if kind == "stage_start" || kind == role && kind != "" && kind != "orchestrator" || kind == "run_end" && isCI {
+			ci, ciAt = v.Stage == "ci", read
+			if at.After(read) {
+				ci, ciAt = isCI, at
+			}
 		}
 		switch {
 		case kind == "stage_start":
 			lastStart, ended, stopped = i, false, false
-			if stage := text(e, "stage"); stage != "" {
+			if stage, _ := e.Text("stage"); stage != "" {
 				open[stage] = i
 			}
 		case kind == "stage_complete":
@@ -791,7 +809,6 @@ func (p *Project) describe(v *issue, read, runEnd time.Time, live *lane, seen bo
 		case kind == "blocked":
 			stopped = true
 		case kind == role && role != "orchestrator":
-			v.Place = role
 			delete(open, role)
 			if id, ok := stageID[role]; ok {
 				bad[id] = failing(verdict)
@@ -838,20 +855,20 @@ func (p *Project) describe(v *issue, read, runEnd time.Time, live *lane, seen bo
 	}
 	active := ""
 	running := false
-	if live != nil {
-		active = live.Role
-		v.Tag = active + " · running " + live.Age
+	if live != nil && live.participating {
+		active, v.Tag, v.began = live.Role, live.Role, stamp(live.Start)
 		running = true
-	}
-	if lastStart >= 0 && !ended && live == nil {
+	} else if lastStart >= 0 && !ended {
 		e := v.rows[lastStart]
 		stage := text(e, "stage")
 		at, ok := e.Time()
-		if idx, exists := open[stage]; exists && idx == lastStart && !seen {
+		if idx, exists := open[stage]; exists && idx == lastStart {
 			limit := p.timeout(stage)
 			switch {
+			case seen:
+				running = live != nil && !stopped
 			case ok && limit > 0 && int64(p.now.Sub(at).Seconds()) > limit:
-				v.Tag = stage + " · stalled since " + at.Format(time.DateOnly) + " · data may be stale — run `talos map --refresh`"
+				v.Tag, v.began, v.stalled = stage, at, true
 				clear(open)
 			case !stopped && (!ok || !at.Before(read) && !at.Before(runEnd)):
 				active = stage
@@ -868,27 +885,17 @@ func (p *Project) describe(v *issue, read, runEnd time.Time, live *lane, seen bo
 		}
 		if newest >= 0 {
 			v.Tag = active
-			if t, ok := v.rows[newest].Time(); ok {
-				v.Tag += " · running " + duration(p.now.Sub(t))
-			}
+			v.began, _ = v.rows[newest].Time()
 		}
 	}
-	if v.Stage != "" && v.Stage != "blocked" && v.Stage != "unverified" {
-		v.Place = v.Stage
+	if v.Tag == "qa" {
+		v.Tag = "QA"
 	}
-	if blockRole != "" && v.blocked {
-		v.Place = blockRole
-	}
-	if running {
-		v.Place = active
-	}
-	if strings.HasPrefix(v.Tag, "qa · ") {
-		v.Tag = "QA" + v.Tag[2:]
-	}
-	if ci && !running && p.now.Sub(ciAt) <= 6*time.Hour {
+	if ci && live == nil && !running && !ciAt.IsZero() && p.now.Sub(ciAt) <= 6*time.Hour {
 		v.Tag = "waiting for CI"
 	}
-	if active == "developer" && qa && len(failed) == 0 {
+	_, developing := open["developer"]
+	if (developing || live != nil && live.Role == "developer") && qa && len(failed) == 0 {
 		v.Rounds++
 	}
 	mergeFailed := true
@@ -954,7 +961,7 @@ func (p *Project) feed(rows []events.Event, since time.Time) []activity {
 		}
 		v := text(e, "verdict")
 		a := activity{Issue: n, URL: link(p.issueBase, n), At: display(at)}
-		if at.Format(time.DateOnly) == p.now.Format(time.DateOnly) {
+		if !at.Before(p.now.Truncate(24 * time.Hour)) {
 			a.At = at.Format("15:04")
 		}
 		switch {
@@ -964,14 +971,14 @@ func (p *Project) feed(rows []events.Event, since time.Time) []activity {
 				a.What += fmt.Sprintf(" PR #%d", pr)
 			}
 		case e.Kind() == "blocked":
-			a.Class = "failed"
-			a.What = "blocked: " + clip(text(e, "summary"), 160)
+			a.Class = "v-bad"
+			a.Verdict, a.What = "blocked", clip(text(e, "summary"), 160)
 		case e.Kind() == e.Role() && v != "":
-			a.What = e.Role() + " " + v
-			if pass(v) {
-				a.Class = "done"
+			a.What, a.Verdict = e.Role(), v
+			if v == "PASS" || v == "APPROVED" || v == "CLEAR" || v == "CONFIRMED" {
+				a.Class = "v-ok"
 			} else if failing(v) {
-				a.Class = "failed"
+				a.Class = "v-bad"
 			}
 		default:
 			continue
@@ -981,7 +988,7 @@ func (p *Project) feed(rows []events.Event, since time.Time) []activity {
 	return out
 }
 
-func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
+func (p *Project) build(ctx context.Context, explicit bool, shared ...mission.SharedLane) (*page, error) {
 	if err := checkDir(p.StateDir(), false); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -990,7 +997,10 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 		return nil, err
 	}
 	var col router.State
-	var run Run
+	var run struct {
+		Run
+		PID *int `json:"pid"`
+	}
 	var history []mergeRecord
 	var readAt, updated string
 	var priority map[int]int
@@ -1004,17 +1014,20 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 		_ = json.Unmarshal(snap["collect_ts"], &readAt)
 	}
 	read := stamp(readAt)
-	pg := &page{Slug: p.slug, Profile: p.setting("agents.profile"), When: display(p.now), RunStarted: run.Started != ""}
+	pg := &page{Slug: p.slug, Profile: p.setting("agents.profile"), When: display(p.now), run: run.Run, collected: collected, widest: 1}
 	pg.Updated, pg.Provider, pg.Needs = iso(p.now), p.provider, []need{}
 	if !read.IsZero() {
 		t := iso(read)
 		pg.StateRead = &t
-		pg.AsOf = display(read) + " (" + p.age(read) + ")"
 	}
 	var rows []events.Event
 	path := p.setting("events.path")
+	if p.cfg == nil {
+		path = events.DefaultPath
+	}
 	if path != "" && (explicit || !filepath.IsAbs(path)) {
 		if file, err := events.ResolvePath(p.common, path); err == nil {
+			pg.Log = file
 			rows, _, err = events.Read(file)
 			if err != nil && !errors.Is(err, events.ErrUntrustedPath) {
 				return nil, err
@@ -1025,47 +1038,23 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 		return nil, err
 	}
 	pg.Feed = p.feed(rows, stamp(run.Started))
-	pg.Quality = p.quality()
-	live, seen := p.lanes()
+	live, seen := p.lanes(shared)
 	pg.Lanes = live
 	lanesByIssue := map[int]*lane{}
 	pg.Run.Lanes = len(live)
 	pg.Run.Going = len(live) > 0
 	for i := range live {
 		l := &live[i]
-		lanesByIssue[l.Issue] = l
+		if current := lanesByIssue[l.Issue]; current == nil || l.participating || !current.participating && l.Role == "developer" {
+			lanesByIssue[l.Issue] = l
+		}
 		if pg.Run.Issue == 0 || stamp(l.Start).After(stamp(pg.Run.Since)) {
 			pg.Run.Issue, pg.Run.Role, pg.Run.Since = l.Issue, l.Role, l.Start
 		}
 	}
 	if len(seen) == 0 {
-		pg.Run.Going = run.Active && (run.PID == 0 || alive(run.PID)) && (updated == "" || p.now.Sub(stamp(updated)) <= 6*time.Hour)
-	}
-	switch {
-	case pg.Run.Going:
-		pg.Status = "Run going"
-		if len(live) > 1 {
-			pg.Status += fmt.Sprintf(" · %d lanes", len(live))
-		}
-		if at := stamp(run.Started); !at.IsZero() {
-			pg.Status += " · started " + duration(p.now.Sub(at)) + " ago"
-		}
-	case run.End != "":
-		line := run.End
-		if strings.HasPrefix(line, "stop ") {
-			words := strings.Fields(line)
-			for _, w := range words {
-				if strings.HasPrefix(w, "reason=") {
-					line = "stop " + w
-					break
-				}
-			}
-		}
-		pg.Status = "Idle · last run ended: " + clip(line, 300)
-	case run.Active:
-		pg.Status = "Idle · last run ended (no end line: it stopped without one)"
-	default:
-		pg.Status = "Idle · no run recorded"
+		at := stamp(updated)
+		pg.Run.Going = run.Active && (run.PID == nil || alive(*run.PID)) && (at.IsZero() || p.now.Sub(at) <= 6*time.Hour)
 	}
 	items := map[int]*issue{}
 	get := func(n int) *issue {
@@ -1077,19 +1066,12 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 		return v
 	}
 	start := p.now.Truncate(24*time.Hour).AddDate(0, 0, -6)
-	for i := range 7 {
-		pg.Days = append(pg.Days, metric{Name: start.AddDate(0, 0, i).Format("Jan 2")})
-	}
 	var runEnd time.Time
 	localPRs := map[int]bool{}
-	stages := map[string]*metric{}
 	for _, e := range rows {
 		at, _ := e.Time()
 		if e.Kind() == "run_end" && at.After(runEnd) {
 			runEnd = at
-		}
-		if e.Kind() == "scorer" {
-			pg.score(e)
 		}
 		n := number(e, "issue")
 		if n <= 0 {
@@ -1107,30 +1089,8 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 				localPRs[pr] = true
 			}
 		}
-		if role := e.Role(); role != "" && role != "orchestrator" && !at.Before(start) {
-			m := stages[role]
-			if m == nil {
-				m = &metric{Name: role}
-				stages[role] = m
-			}
-			if t, ok := e.Int("tokens"); ok && t >= 0 {
-				addTokens(&m.Tokens, t)
-			}
-			if role == e.Kind() {
-				if pass(text(e, "verdict")) {
-					m.Total++
-					m.Done++
-					pg.Passed++
-				} else if failing(text(e, "verdict")) {
-					m.Total++
-					pg.Failed++
-				}
-			}
-		}
 	}
-	for _, role := range slices.Sorted(maps.Keys(stages)) {
-		pg.Stages = append(pg.Stages, *stages[role])
-	}
+	pg.runEnd = runEnd
 	orphans := map[int]*issue{}
 	for _, m := range history {
 		at := stamp(m.MergedAt)
@@ -1150,11 +1110,13 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 				orphans[m.Number] = v
 			}
 		}
-		if at.After(v.at) {
-			v.merged, v.Elsewhere, v.PR, v.at, v.Title = true, true, m.Number, at, m.Title
+		if m.Issue <= 0 || at.After(v.at) {
+			v.remotePR = m.Number
+			v.merged, v.Elsewhere, v.at, v.Title = true, true, at, m.Title
 		}
 	}
 	for _, v := range orphans {
+		v.PR = v.remotePR
 		v.PRURL = link(p.prBase, v.PR)
 		v.Age = p.age(v.at)
 		v.Title = cmp.Or(v.Title, "(no title)")
@@ -1164,8 +1126,11 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 	for _, pr := range col.PRs {
 		if pr.Issue > 0 {
 			v := get(pr.Issue)
-			v.PR, v.Stage, v.inflight = pr.N, pr.Stage, true
-			prIssues[pr.N] = pr.Issue
+			v.Stage, v.inflight = pr.Stage, true
+			if pr.N > 0 {
+				v.PR = pr.N
+				prIssues[pr.N] = pr.Issue
+			}
 		}
 	}
 	for _, n := range col.Inflight {
@@ -1225,13 +1190,20 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 			v.Title = cmp.Or(p.title(n), v.Title)
 		}
 		v.Title = cmp.Or(v.Title, "(title not cached)")
+		v.PR = cmp.Or(v.PR, v.remotePR)
 		v.PRURL = link(p.prBase, v.PR)
-		tier := 3
-		if t, ok := priority[n]; ok && t >= 0 && t < 3 {
-			tier = t
-			v.Priority = tiers[t].Name
+		tier, labelled := priority[n]
+		if !labelled {
+			tier = 3
+		} else if tier >= 0 {
+			v.Priority = "p" + strconv.Itoa(tier)
 		}
-		tiers[tier].Total++
+		if !labelled || tier >= 0 && tier < 3 {
+			tiers[tier].Total++
+			if v.merged {
+				tiers[tier].Done++
+			}
+		}
 		if v.Tokens != nil {
 			addTokens(&pg.Tiles.Tokens, *v.Tokens)
 			if *v.Tokens > 0 {
@@ -1240,7 +1212,6 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 		}
 		switch {
 		case v.merged:
-			tiers[tier].Done++
 			v.Age = p.age(v.at)
 			pg.Merged = append(pg.Merged, v)
 		case stuck:
@@ -1276,11 +1247,6 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 			}
 		}
 	}
-	for _, v := range pg.Merged {
-		if !v.at.Before(start) && !v.at.After(p.now) {
-			pg.Days[int(v.at.Sub(start)/(24*time.Hour))].Total++
-		}
-	}
 	current := true
 	for _, m := range tiers {
 		if m.Total > 0 {
@@ -1293,128 +1259,31 @@ func (p *Project) build(ctx context.Context, explicit bool) (*page, error) {
 	}
 	slices.SortFunc(pg.Spend, func(a, b *issue) int { return cmp.Or(cmp.Compare(*b.Tokens, *a.Tokens), cmp.Compare(a.Issue, b.Issue)) })
 	pg.Spend = pg.Spend[:min(5, len(pg.Spend))]
+	mergedAt := func(i *issue) time.Time {
+		if i.at.IsZero() {
+			return p.now
+		}
+		return i.at
+	}
 	slices.SortFunc(pg.Merged, func(a, b *issue) int {
-		return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.PR, b.PR))
+		if order := mergedAt(b).Compare(mergedAt(a)); order != 0 {
+			return order
+		}
+		// At equal times the reference lists issue rows before orphan PRs.
+		if a.Issue == 0 && b.Issue != 0 {
+			return 1
+		}
+		if b.Issue == 0 && a.Issue != 0 {
+			return -1
+		}
+		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.PR, b.PR))
 	})
-	pg.pipeline(p.cfg)
-	var widest int64 = 1
 	for _, v := range pg.Merged {
 		if v.Tokens != nil {
-			widest = max(widest, *v.Tokens)
+			pg.widest = max(pg.widest, *v.Tokens)
 		}
-	}
-	for _, v := range pg.Merged {
-		v.Scale = widest
-	}
-	for _, v := range pg.Spend {
-		v.Scale = *pg.Spend[0].Tokens
 	}
 	pg.Tiles.Needs, pg.Tiles.Flight, pg.Tiles.Queued, pg.Tiles.Merged = len(pg.Stuck), len(pg.Flight), len(pg.Queued), len(pg.Merged)
 	pg.Line = fmt.Sprintf("%d merged · %d in flight · %d stuck · %d not started", len(pg.Merged), len(pg.Flight), len(pg.Stuck), len(pg.Queued))
 	return pg, nil
 }
-
-const head = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
-const savedPolicy = `<meta http-equiv="refresh" content="30"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">`
-const mapStyle = `<style>
-:root{color-scheme:light;--bg:#f4f6fa;--panel:#fff;--fg:#142237;--sub:#53647c;--border:#dbe1ea;--link:#1455bc;--ok:#087255;--error:#b42338;--amber:#96510d}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0c121b;--panel:#151e2b;--fg:#e5eafa;--sub:#a4b2ca;--border:#303d52;--link:#94baff;--ok:#58d6ab;--error:#ff8d94;--amber:#ffbb64}}
-:root[data-theme="dark"],:root:has(#ui-dark:target){color-scheme:dark;--bg:#0c121b;--panel:#151e2b;--fg:#e5eafa;--sub:#a4b2ca;--border:#303d52;--link:#94baff;--ok:#58d6ab;--error:#ff8d94;--amber:#ffbb64}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,sans-serif;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.wrap{max-width:1400px;margin:auto;padding:clamp(12px,3vw,36px)}header,nav,.between,.kpis{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{margin-bottom:20px}h1,h2,p{margin:0}h1{font-size:1.4rem}h2{font-size:1.05rem;margin-bottom:10px}a,.running{color:var(--link)}a{text-underline-offset:3px}summary{cursor:pointer}small,.sub,time,.key{color:var(--sub);font-size:.86rem}.between{justify-content:space-between}
-section,.kpi,.next{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px;min-width:0}.kpi{flex:1 1 124px;align-self:stretch;text-decoration:none;color:inherit;margin:0}.kpi b,.kpi span{display:block}.kpi b{font-size:1.65rem}.kpi span{font-size:.83rem;color:var(--sub)}.kpis{margin-bottom:14px}
-.grid,.deck{display:grid;gap:14px;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.deck{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:0 14px}main,aside{min-width:0}.row{padding:14px 0;border-top:1px solid var(--border)}.t{font-weight:600}.why,.ask,.do{margin-top:6px}.ask{white-space:pre-wrap}.done{color:var(--ok)}.failed,.alert{color:var(--error)}.redone{color:var(--amber)}
-.steps{list-style:none;display:flex;gap:5px;padding:0;margin:12px 0 0;color:var(--sub)}.steps li{flex:1;min-width:0;border-top:5px solid currentColor;font-size:clamp(.62rem,1.5vw,.78rem)}.running{font-weight:700}.key{margin-bottom:12px}table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{padding:8px 5px;border-top:1px solid var(--border);text-align:left}td:not(.long){white-space:nowrap}.long{width:100%;overflow-wrap:anywhere}.scroll{overflow:auto}progress{display:block;max-width:100%;width:100%;accent-color:var(--ok)}.feed{list-style:none;padding:0;margin:0}.feed li{padding:6px 0}.pill{padding:4px 10px;border-radius:20px;background:var(--panel);border:1px solid var(--border)}@media(max-width:980px){.grid{grid-template-columns:minmax(0,1fr)}}@media(max-width:580px){.hide-sm{display:none}section{padding:10px}.steps{gap:3px}.grid{gap:0}td,th{padding:6px 3px}.kpi{padding:10px}}
-</style>`
-const foot = `</div></body></html>`
-const partials = `
-{{define "issue"}}{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">#{{.Issue}}</a>{{else}}#{{.Issue}}{{end}}{{end}}
-{{define "pr"}}{{if .PR}}{{if .PRURL}}<a href="{{.PRURL}}" target="_blank" rel="noopener noreferrer">#{{.PR}}</a>{{else}}#{{.PR}}{{end}}{{else}}—{{end}}{{end}}
-{{define "label"}}<div class="t">{{template "issue" .}} {{.Title}}</div>{{end}}
-{{define "sub"}}{{if .PR}} · PR {{template "pr" .}}{{if .Stage}} · stage {{.Stage}}{{end}}{{end}} · {{if .Tokens}}{{tokens .Tokens}} tokens{{else}}tokens —{{end}}{{end}}
-{{define "steps"}}<ol class="steps">{{range .Steps}}<li class="{{.Status}}" title="{{.Name}} · {{.Status}}">{{.Name}}</li>{{end}}</ol>{{end}}
-{{define "merged"}}<tr><td>{{if .Issue}}{{template "issue" .}}{{else}}—{{end}}</td><td class="long">{{.Title}}</td><td>{{template "pr" .}}</td><td class="hide-sm">{{.Age}}</td><td>{{if .Elsewhere}}merged elsewhere{{else}}{{tokens .Tokens}}{{if .Tokens}} <meter min="0" max="{{.Scale}}" value="{{.Tokens}}"></meter>{{end}}{{end}}</td></tr>{{end}}
-{{define "feed"}}<li><time>{{.At}}</time> {{template "issue" .}} <span class="{{.Class}}">{{.What}}</span></li>{{end}}`
-
-// Only files opened from disk self-reload. The live, nonce-bound page updates
-// from the same authenticated route; its header and scroll position survive.
-const liveHead = head + `{{if not .Nonce}}` + savedPolicy + `{{end}}` + mapStyle
-
-var mapTemplate = template.Must(template.New("map").Funcs(template.FuncMap{"tokens": tokens}).Parse(liveHead + `
-<title>Talos map: {{.Slug}}</title></head><body id="ui-dark"><div class="wrap">
-<header><b>Talos</b><details><summary>Switch project</summary><nav><a href="/">All projects</a>{{range .Projects}}<a href="/maps/{{.Slug}}">{{.Slug}}</a>{{end}}{{if not .Remote}}<a href="/settings#/global">Global</a>{{end}}</nav></details>
-<h1>{{.Slug}}</h1><span class="pill{{if .Run.Going}} running{{end}}">{{.Status}}</span>
-<nav><a href="/maps/{{.Slug}}">Dashboard</a>{{if not .Remote}}<a href="/settings#/project/{{.Slug}}">Settings</a>{{end}}</nav>
-{{if .Profile}}<small>Profile: {{.Profile}}</small>{{end}}<small id="freshness">updated {{.When}} · {{if .Nonce}}live{{else}}reloads every 30 s{{end}}</small></header>
-<div id="facts">
-<div class="kpis"><a class="kpi{{if .Tiles.Needs}} alert{{end}}" href="#needs"><b>{{.Tiles.Needs}}</b><span>needs you</span></a>
-<a class="kpi" href="#flight"><b>{{.Tiles.Flight}}</b><span>in flight</span></a>
-<a class="kpi" href="#queue"><b>{{.Tiles.Queued}}</b><span>queued</span></a>
-<div class="kpi"><b>{{.Tiles.Merged}}</b><span>merged · 7 days</span></div>
-<div class="kpi"><b>{{tokens .Tiles.Tokens}}</b><span>tokens · 7 days{{if not .Tiles.Tokens}} · not recorded{{end}}</span></div></div>
-{{if .Next}}<div class="next"><b>Next step</b> · {{.Next}} {{if .AsOf}}<small>(queue as of {{.AsOf}})</small>{{end}}</div>{{else}}<section>No run state yet: the queue, the next step and the owner questions appear after a run. This page shows what the events log knows.</section>{{end}}
-{{if .Pipeline}}<section><h2>Pipeline</h2><div class="between">{{range .Pipeline}}<span class="pill{{if .Total}} running{{end}}">{{.Name}} · {{.Total}}</span>{{end}}</div></section>{{end}}
-<div class="deck"><section><h2>Throughput · 7 days</h2>{{range .Days}}<div class="between"><span>{{.Name}}</span><b>{{.Total}} merged</b></div>{{end}}</section>
-{{if .Stages}}<section><h2>Tokens by stage · 7 days</h2>{{range .Stages}}<div class="between"><span>{{.Name}}</span><b>{{tokens .Tokens}}</b></div>{{end}}</section>
-<section><h2>Gate verdicts · 7 days</h2><p><b class="done">{{.Passed}} passed</b> · <b class="failed">{{.Failed}} failed</b></p>{{range .Stages}}{{if .Total}}<div class="between"><span>{{.Name}}</span><span>{{.Done}} passes / {{.Total}} results</span></div>{{end}}{{end}}</section>{{end}}
-<section><h2>Quality</h2>{{if .Quality}}<p>{{.Quality}}</p>{{end}}{{range $group,$rows:=.Scores}}<details><summary>Average score by {{$group}}</summary>{{range $name,$score:=$rows}}<div class="between"><span>{{$name}}</span><b>{{$score.Average}}</b></div>{{end}}</details>{{else}}<small>No scores yet</small>{{end}}</section></div>
-<div class="grid"><main>
-{{if .Stuck}}<section class="needs" id="needs"><h2>Needs you <span>{{len .Stuck}}</span></h2>{{range .Stuck}}<div class="row">{{template "label" .}}
-<div class="sub"><b class="failed">{{.Kind}}{{if .Age}} · {{.Age}}{{end}}</b>{{template "sub" .}}</div>
-{{if .Question}}<div class="ask"><b>Question:</b> {{.Question}}</div>{{else}}<div class="why">{{.Why}}</div>{{end}}
-<div class="do">To continue: {{if and .URL (or .Question (eq .Kind "epic · split proposed"))}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Next}}</a>{{else}}{{.Next}}{{end}}</div>{{template "steps" .}}</div>{{end}}</section>{{end}}
-<section id="flight"><h2>In flight <span>{{len .Flight}}</span></h2><div class="key"><span class="done">done</span> · <b class="running">running now</b> · <span class="failed">failed</span> · <span class="redone">redone after a failure</span> · not reached</div>
-{{range .Flight}}<div class="row">{{template "label" .}}<div class="sub"><b>{{.Tag}}</b>{{if .Rounds}} · fix round {{.Rounds}}{{end}}{{template "sub" .}}</div>{{if .Last}}<div class="why">Last: {{.Last}}</div>{{end}}{{template "steps" .}}</div>{{else}}<p>nothing in flight</p>{{end}}</section>
-{{if .Queued}}<section id="queue"><h2>Queued <span>{{len .Queued}}</span></h2><div class="scroll"><table><tr><th>#</th><th>issue</th><th>title</th><th>priority</th><th class="hide-sm">why it waits</th></tr>
-{{range .Queued}}<tr><td>{{.Position}}</td><td>{{template "issue" .}}</td><td class="long">{{.Title}}</td><td>{{if .Priority}}{{.Priority}}{{else}}—{{end}}</td><td class="long hide-sm">{{.Wait}}</td></tr>{{end}}</table></div></section>{{end}}
-{{if .Merged}}<section><h2>Merged · last 7 days <span>{{len .Merged}}</span></h2><div class="scroll"><table><tr><th>issue</th><th>title</th><th>PR</th><th class="hide-sm">merged</th><th>tokens</th></tr>
-{{range $i,$row:=.Merged}}{{if lt $i 8}}{{template "merged" .}}{{end}}{{end}}</table></div>{{if gt (len .Merged) 8}}<details><summary>Show earlier</summary><div class="scroll"><table>{{range (slice .Merged 8)}}{{template "merged" .}}{{end}}</table></div></details>{{end}}</section>{{end}}
-</main><aside>
-{{if .Lanes}}<section id="lanes"><h2>Lanes <span>{{len .Lanes}}</span></h2>{{range .Lanes}}<div class="between"><span>lane {{.Number}} · {{template "issue" .}}</span><small>{{.Role}} · {{.Age}}</small></div>{{end}}</section>{{end}}
-{{if .Feed}}<section><h2>Activity · {{if .RunStarted}}this run{{else}}latest{{end}}</h2><ul class="feed">{{range $i,$a:=.Feed}}{{if lt $i 7}}{{template "feed" .}}{{end}}{{end}}</ul>
-{{if gt (len .Feed) 7}}<details><summary>Show earlier</summary><ul class="feed">{{range (slice .Feed 7)}}{{template "feed" .}}{{end}}</ul></details>{{end}}</section>{{end}}
-{{if .Tiers}}<section><h2>Priority track</h2>{{range .Tiers}}<div class="between"><b>{{.Name}}{{if .Current}} · you are here{{end}}</b><small>{{.Done}} of {{.Total}} merged</small></div><progress max="{{.Total}}" value="{{.Done}}"></progress>{{end}}</section>{{end}}
-{{if .Spend}}<section><h2>Top spend · 7 days</h2>{{range .Spend}}<div class="between">{{template "issue" .}}<meter min="0" max="{{.Scale}}" value="{{.Tokens}}"></meter><b>{{tokens .Tokens}}</b></div>{{end}}<div class="between">total <b>{{tokens .Tiles.Tokens}}</b></div></section>{{end}}
-</aside></div></div>
-{{if .Nonce}}<script nonce="{{.Nonce}}">
-(function () {
-  const remote = {{.Remote}};
-  const status = document.getElementById('freshness');
-  let busy = false, timer, pending = false;
-  function schedule() {
-    if (!timer) timer = setTimeout(update, 450);
-  }
-  async function update() {
-    clearTimeout(timer); timer = null;
-    if (document.hidden) return;
-    if (busy) { pending = true; return; }
-    busy = true;
-    try {
-      const res = await fetch(location.pathname, {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
-      if (!res.ok || res.headers.get('X-Talos-Live-Map') !== '1') throw new Error();
-      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-      const current = document.getElementById('facts'), next = doc.getElementById('facts');
-      if (!next || !doc.getElementById('freshness')) throw new Error();
-      if (current.contains(document.activeElement) || !getSelection().isCollapsed || current.querySelector('details[open], :active')) return;
-      if (!current.isEqualNode(next)) current.replaceWith(next);
-      document.querySelector('header .pill').replaceWith(doc.querySelector('header .pill'));
-      status.textContent = doc.getElementById('freshness').textContent;
-    } catch (_) { status.textContent = 'Updates paused · retrying'; }
-    finally { busy = false; if (pending) { pending = false; schedule(); } }
-  }
-  if (!remote) {
-    const events = new EventSource('/api/events/' + location.pathname.slice('/maps/'.length));
-    events.addEventListener('stage', schedule);
-    events.addEventListener('reset', schedule);
-    window.addEventListener('pagehide', () => events.close(), {once:true});
-  }
-  document.addEventListener('visibilitychange', schedule);
-  setInterval(update, remote ? 5000 : 15000);
-})();
-</script>{{end}}` + foot + partials))
-
-var fleetTemplate = template.Must(template.New("fleet").Parse(head + savedPolicy + mapStyle + `
-<title>Talos projects</title></head><body id="ui-dark"><div class="wrap"><header><b>Talos</b><h1>All projects</h1><small>Fleet view · reloads every 30 s</small></header><div class="deck">
-{{range .}}<section><small>{{.Provider}} · {{if .Run.Going}}Run going · {{.Run.Lanes}} lanes{{else}}Idle{{end}}</small><h2>{{if .File}}<a href="{{.File}}">{{.Slug}}</a>{{else}}{{.Slug}}{{end}}</h2><p>{{.Line}}</p>
-{{range .Needs}}<div class="row"><b class="failed">{{.Kind}}</b> · #{{.Issue}} {{.Title}}<p>{{.Why}}</p><small>To continue: {{.Next}}</small></div>{{end}}<small>{{.Updated}}</small></section>{{else}}<p>No registered projects.</p>{{end}}</div>` + foot))

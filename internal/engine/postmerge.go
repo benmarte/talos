@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/benmarte/talos/internal/bookkeeping"
@@ -18,17 +19,19 @@ import (
 
 var errPartOf = errors.New("post-merge: part of issue; left open")
 
-func postMergeArgs(dir string, args []string) (landing.ManualRequest, bool) {
+// PostMergeArgs checks a manual request and captures its details before the
+// CLI opens the checkout. The file is never reopened after validation.
+func PostMergeArgs(dir string, args []string) (landing.ManualRequest, bool) {
 	var req landing.ManualRequest
 	if len(args) < 2 {
 		return req, false
 	}
 	for i, dest := range []*int{&req.PR, &req.Issue} {
-		n, err := strconv.Atoi(args[i])
-		if err != nil || n <= 0 || strconv.Itoa(n) != args[i] {
+		n, err := strconv.ParseUint(args[i], 10, strconv.IntSize-1)
+		if err != nil || n == 0 {
 			return req, false
 		}
-		*dest = n
+		*dest = int(n)
 	}
 	var file string
 	for args = args[2:]; len(args) > 0; args = args[1:] {
@@ -38,15 +41,12 @@ func postMergeArgs(dir string, args []string) (landing.ManualRequest, bool) {
 		case "--handoff":
 			req.Handoff = true
 		case "--ci-runs":
-			if len(args) < 2 || req.CIRuns != "" {
-				return req, false
-			}
-			if _, err := strconv.ParseUint(args[1], 10, 63); err != nil {
+			if len(args) < 2 {
 				return req, false
 			}
 			req.CIRuns, args = args[1], args[1:]
 		case "--details-file":
-			if len(args) < 2 || args[1] == "" || file != "" {
+			if len(args) < 2 || args[1] == "" {
 				return req, false
 			}
 			file, args = args[1], args[1:]
@@ -54,7 +54,12 @@ func postMergeArgs(dir string, args []string) (landing.ManualRequest, bool) {
 			return req, false
 		}
 	}
-	if req.Handoff && (req.Heal || req.CIRuns != "") || !req.Handoff && file != "" {
+	if req.CIRuns != "" {
+		if _, err := strconv.ParseUint(req.CIRuns, 10, 63); err != nil {
+			return req, false
+		}
+	}
+	if req.Handoff && (req.Heal || req.CIRuns != "") || !req.Handoff && file != "" && file != os.DevNull {
 		return req, false
 	}
 	if file != "" && file != os.DevNull {
@@ -66,7 +71,7 @@ func postMergeArgs(dir string, args []string) (landing.ManualRequest, bool) {
 		if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 			return req, false
 		}
-		f, err := os.Open(file)
+		f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return req, false
 		}
@@ -88,12 +93,7 @@ func postMergeArgs(dir string, args []string) (landing.ManualRequest, bool) {
 
 // PostMerge finishes an already merged PR, never the merge itself. A handoff
 // is for an open PR and may only comment on that PR and notify the operator.
-func (e *Engine) PostMerge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	req, ok := postMergeArgs(e.Dir, args)
-	if !ok {
-		fmt.Fprintln(stdout, "stop reason=usage")
-		return 2
-	}
+func (e *Engine) PostMerge(ctx context.Context, req landing.ManualRequest, stdout, stderr io.Writer) int {
 	if e.Landing == nil || e.Lanes == nil {
 		fmt.Fprintln(stdout, "stop reason=scratch-unavailable")
 		return 1
@@ -112,6 +112,13 @@ func (e *Engine) PostMerge(ctx context.Context, args []string, stdout, stderr io
 		return 1
 	}
 	defer lock.Release()
+	if e.filePlan() {
+		if pending, err := e.Landing.Pending(ctx); err != nil || pending != nil {
+			fmt.Fprintln(stdout, "stop reason=landing-pending")
+			return 1
+		}
+		return e.planPostMerge(ctx, req, stdout, stderr)
+	}
 	res, err := e.postIssue(ctx, lock, req, true, stdout, stderr)
 	if err != nil && len(res.Post.Warnings) == 0 || ctx.Err() != nil || provider.ExitCode(err) == landing.ExitRateLimited {
 		return 1
@@ -150,9 +157,13 @@ func (e *Engine) postIssue(ctx context.Context, lock *landing.BaseLock, req land
 	var res landing.ManualResult
 	var err error
 	var spend string
-	ctx = provider.WithNotices(ctx, func(line string) {
-		io.WriteString(stderr, bookkeeping.Render([]bookkeeping.Line{{Key: "note", Value: "post-merge=provider msg=" + line}}))
-	})
+	if ctx.Value(noteKey{}) == nil {
+		ctx = withNoteKey(ctx, "post-merge")
+	}
+	if req.Handoff {
+		// The gate answered before this call. Its second reading is a check.
+		ctx = withoutNotes(ctx, "pr-checks-required")
+	}
 	if !first && e.WorktreeAccess(ctx, "post-merge", req.Issue, req.PR, "") != nil {
 		err = &landing.StopError{Reason: "result-readonly"}
 	} else if req.Operator, err = e.operator(ctx); err != nil {

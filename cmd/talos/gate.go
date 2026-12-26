@@ -13,26 +13,32 @@ import (
 	"github.com/benmarte/talos/internal/landing"
 )
 
-func runMergeGate(ctx context.Context, e *engine.Engine, args []string, stdout, stderr io.Writer) int {
+type mergeRequest struct {
+	pr, issue int
+	head      string
+}
+
+func mergeArgs(args []string) (mergeRequest, bool) {
 	if len(args) < 2 {
-		fmt.Fprintln(stdout, "stop reason=usage")
-		return 2
+		return mergeRequest{}, false
 	}
 	pr, errPR := strconv.ParseUint(args[0], 10, strconv.IntSize-1)
 	issue, errIssue := strconv.ParseUint(args[1], 10, strconv.IntSize-1)
 	if errPR != nil || errIssue != nil || pr == 0 || issue == 0 {
-		fmt.Fprintln(stdout, "stop reason=usage")
-		return 2
+		return mergeRequest{}, false
 	}
 	var head string
 	for args = args[2:]; len(args) != 0; args = args[2:] {
 		if len(args) < 2 || args[0] != "--head" || !landing.ValidHead(args[1]) {
-			fmt.Fprintln(stdout, "stop reason=usage")
-			return 2
+			return mergeRequest{}, false
 		}
 		head = args[1]
 	}
-	r, err := e.MergeGate(ctx, int(pr), int(issue), head)
+	return mergeRequest{int(pr), int(issue), head}, true
+}
+
+func runMergeGate(ctx context.Context, e *engine.Engine, req mergeRequest, stdout, stderr io.Writer) int {
+	r, err := e.MergeGate(ctx, req.pr, req.issue, req.head)
 	if err != nil {
 		var stop *landing.StopError
 		if errors.As(err, &stop) {

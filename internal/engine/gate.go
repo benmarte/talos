@@ -16,7 +16,9 @@ func (e *Engine) mergeDecisions(ctx context.Context, issue int) (Decisions, stri
 	policy.Warn = func(line string) {
 		if base, ok := strings.CutPrefix(line, "note reason=queue-ci-protected base="); ok && queueNoteBase.MatchString(base) {
 			note = line
-		} else {
+		} else if !strings.HasPrefix(line, "pipeline: merge.queue_ci") {
+			// Why that setting does not apply is for `talos env` to say, not
+			// for every gate and queue pass.
 			decisionWarning(e.Warn, line)
 		}
 	}

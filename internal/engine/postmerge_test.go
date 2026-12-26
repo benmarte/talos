@@ -19,13 +19,12 @@ func TestPostMergeValidatesBeforeAccess(t *testing.T) {
 		"9 42 --ci-runs -1", "9 42 --handoff --heal", "9 42 --ci-runs 0 --handoff", "9 42 --details-file missing",
 		"9 42 --handoff --details-file .", "9 42 --details-file missing --handoff", "9 42 --handoff --details-file",
 	} {
-		var out bytes.Buffer
-		if code := e.PostMerge(t.Context(), strings.Fields(args), &out, io.Discard); code != 2 || out.String() != "stop reason=usage\n" {
-			t.Errorf("%q: %d %q", args, code, out.String())
+		if _, ok := PostMergeArgs(e.Dir, strings.Fields(args)); ok {
+			t.Errorf("accepted invalid request %q", args)
 		}
 	}
 	var out bytes.Buffer
-	if code := e.PostMerge(t.Context(), []string{"9", "42"}, &out, io.Discard); code != 1 || out.String() != "stop reason=scratch-unavailable\n" {
+	if code := e.PostMerge(t.Context(), landing.ManualRequest{PR: 9, Issue: 42}, &out, io.Discard); code != 1 || out.String() != "stop reason=scratch-unavailable\n" {
 		t.Fatalf("without hosted checkout: %d %q", code, out.String())
 	}
 }
@@ -35,17 +34,20 @@ func TestPostMergeDetailsAreOnlyData(t *testing.T) {
 	const text = "- Evidence: https://example.test/item\n$(untrusted) ${TOKEN}"
 	engineFile(t, dir, "evidence.txt", text+"\n")
 	args := []string{"9", "42", "--details-file", "evidence.txt", "--handoff"}
-	if req, ok := postMergeArgs(dir, args); !ok || req.Details != text || !req.Handoff {
+	if req, ok := PostMergeArgs(dir, []string{"009", "42", "--ci-runs", "5", "--ci-runs", "0"}); !ok || req.PR != 9 || req.CIRuns != "0" {
+		t.Fatalf("last CI count did not win: %+v valid=%v", req, ok)
+	}
+	if req, ok := PostMergeArgs(dir, args); !ok || req.Details != text || !req.Handoff {
 		t.Fatalf("details changed: %+v valid=%v", req, ok)
 	}
 	if err := os.Symlink("evidence.txt", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
 	args[3] = "link"
-	if _, ok := postMergeArgs(dir, args); ok {
+	if _, ok := PostMergeArgs(dir, args); ok {
 		t.Fatal("followed a linked details file")
 	}
-	if req, ok := postMergeArgs(dir, []string{"9", "42", "--heal", "--ci-runs", "0"}); !ok || req.CIRuns != "0" || !req.Heal {
+	if req, ok := PostMergeArgs(dir, []string{"9", "42", "--heal", "--ci-runs", "0"}); !ok || req.CIRuns != "0" || !req.Heal {
 		t.Fatalf("explicit zero CI count became unknown: %+v valid=%v", req, ok)
 	}
 }
@@ -54,7 +56,7 @@ func TestPostMergeCannotEscapeDispatchScope(t *testing.T) {
 	for _, pin := range []string{"TALOS_ROLE=developer", "TALOS_ISSUE=41", "TALOS_PR_NUMBER=99", "TALOS_RESULT_READONLY=1"} {
 		e := &Engine{Dir: t.TempDir(), Env: []string{pin}, Landing: &landing.Service{}, Lanes: &lanes.Repo{}}
 		var out bytes.Buffer
-		if code := e.PostMerge(t.Context(), []string{"9", "42", "--handoff"}, &out, io.Discard); code != 1 || out.String() != "stop reason=result-readonly\n" {
+		if code := e.PostMerge(t.Context(), landing.ManualRequest{PR: 9, Issue: 42, Handoff: true}, &out, io.Discard); code != 1 || out.String() != "stop reason=result-readonly\n" {
 			t.Errorf("%q did not deny handoff: %d %q", pin, code, out.String())
 		}
 	}

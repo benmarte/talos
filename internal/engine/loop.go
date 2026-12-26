@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/benmarte/talos/internal/criteria"
 	"github.com/benmarte/talos/internal/leases"
 	"github.com/benmarte/talos/internal/router"
+	"github.com/benmarte/talos/internal/runner"
 )
 
 // A foreground owns exactly one walk. In particular the keeper's same-head
@@ -35,6 +38,7 @@ type foreground struct {
 	qaPending map[router.CIHead]int
 	reviews   []reviewAnswer
 	candidate string
+	deferred  []deferredStage
 }
 
 func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *control.Driver) RunResult {
@@ -77,19 +81,40 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 	if err != nil {
 		return f.finish(loopError("config-invalid"))
 	}
+	// Refuse a failed identity before recovery can perform provider writes.
+	for {
+		if _, err := e.operator(ctx); err == nil {
+			f.retry.reads = 0
+			break
+		} else if s := f.readFailure(ctx, err); s.Kind != bookkeeping.StepNext {
+			return f.finish(s)
+		}
+		if s := f.guard(ctx); s.Kind != "" {
+			return f.finish(s)
+		}
+	}
 	if s := f.recoverLanding(ctx); s.Kind != bookkeeping.StepNext {
+		return f.finish(s)
+	}
+	if s := f.startupQuota(ctx); s.Kind != "" {
 		return f.finish(s)
 	}
 	if opt.Issue == 0 {
 		// A drained queue gets one walk over startup's in-flight issues. Do
 		// not target a developer label belonging to an already open PR.
-		for {
+		for told := false; ; {
 			state, err := e.Collect(ctx, 0)
 			if err == nil {
 				f.inflight = inflightIssues(state)
 				f.retry.reads = 0
 				break
 			}
+			// Only the first failure says more than the stop line will. The
+			// passes, and a read repeated after a wait, stay quiet about it.
+			if note := CollectNote("collect", err); note != "" && !told && ctx.Err() == nil {
+				fmt.Fprintln(opt.Stderr, note)
+			}
+			told = true
 			if s := f.readFailure(ctx, err); s.Kind != bookkeeping.StepNext {
 				return f.finish(s)
 			}
@@ -99,6 +124,53 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 		}
 	}
 	return f.walk(ctx, f.pass)
+}
+
+// Before the first collect only a whole-account limit on a homogeneous
+// chain is authoritative. A model mark or another profile waits for routing.
+func (f *foreground) startupQuota(ctx context.Context) bookkeeping.Step {
+	if decisionKey(f.e.Config, "admission.provider_slots") != "" {
+		return bookkeeping.Step{}
+	}
+	cfg, err := runner.ResolveConfig(f.e.Config)
+	if err != nil {
+		return loopError("config-invalid")
+	}
+	if len(cfg.Agents.Fallback) != 0 {
+		return bookkeeping.Step{}
+	}
+	for _, role := range cfg.Agents.Roles {
+		if role.Runner != "" || role.Profile != "" || len(role.Fallback) != 0 {
+			return bookkeeping.Step{}
+		}
+	}
+	conn, err := cfg.Primary(router.StageDeveloper, false)
+	if err != nil {
+		return loopError("config-invalid")
+	}
+	marks := f.providerMarks()
+	for {
+		left, key := marks.QuotaHold(conn.Account())
+		if left == 0 {
+			return bookkeeping.Step{}
+		}
+		if !f.opt.WaitRetry {
+			return loopStop(fmt.Sprintf("action=wait reason=provider-quota retry_after_s=%d", left))
+		}
+		if f.opt.Issue > 0 && !f.retry.observed {
+			// Only a block known to predate the first sleep may be lifted.
+			if state, err := f.e.Collect(ctx, f.opt.Issue); err == nil {
+				f.retry.blocks = state.Blocked
+			}
+		}
+		a := router.Action{Kind: router.Wait, Reason: "provider-quota", RetryAfter: left, Account: key}
+		if s := f.wait(ctx, a); s.Kind != bookkeeping.StepNext {
+			return s
+		}
+		if s := f.guard(ctx); s.Kind != "" {
+			return s
+		}
+	}
 }
 
 // Charge work, not polls. A QA verdict that parks its own CI has already
@@ -158,6 +230,7 @@ func (f *foreground) finish(s bookkeeping.Step) RunResult {
 		fmt.Fprintln(f.opt.Stdout, "run=stopped")
 		fmt.Fprintf(f.opt.Stderr, "dispatch-failed role=%s reason=%s\n", f.role, s.Failure)
 		r.Line, r.Exit = "reason=dispatch-failed role="+f.role, 1
+		r.Failure, _, _ = strings.Cut(s.Failure, " ")
 	case bookkeeping.StepStop:
 		r.Line, r.Exit = "stop "+s.Line, s.Exit
 	default:
@@ -205,7 +278,47 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 	}
 	f.candidate = ""
 	target := f.opt.Issue
-	var walk, providerWait router.Action
+	pinned, err := f.e.Lanes.PinnedIssue(ctx, func(ctx context.Context, issue int) (bool, error) {
+		prs, known := f.keeper.OpenPRs(ctx, issue)
+		if !known {
+			return false, errors.New("open PRs unknown")
+		}
+		if len(prs) == 0 {
+			return false, nil
+		}
+		raw, err := f.e.Gate.Do(ctx, "view-issue", []string{strconv.Itoa(issue)}, nil)
+		if err != nil {
+			return false, err
+		}
+		return issueIsOpen(raw)
+	})
+	if err != nil {
+		return loopError("scratch-unavailable")
+	}
+	if pinned > 0 && target != pinned {
+		if target != 0 {
+			return f.checkoutHeld(ctx, pinned, "target")
+		}
+		target = pinned
+		fmt.Fprintf(f.opt.Stdout, "warn reason=checkout-held issue=%d\n", pinned)
+	}
+	if target == f.opt.Issue && target != 0 {
+		pinned = 0
+	}
+	var walk router.Action
+	providerWait, deferred, step := f.pendingStages(ctx, target)
+	if step.Kind != "" {
+		return step
+	}
+	if target > 0 && providerWait.Kind != "" {
+		return f.awaitProvider(ctx, providerWait)
+	}
+	engine := f.routeEngine()
+	if len(deferred) != 0 {
+		local := *engine
+		local.Env = append(slices.Clip(local.Env), "TALOS_PROVIDER_DEFERRED="+strings.Join(deferred, ","))
+		engine = &local
+	}
 	var queue *router.State
 	for {
 		if s := f.stopped(ctx); s.Kind != "" {
@@ -213,7 +326,7 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 		}
 		f.retry.target = target
 		var state *router.State
-		r, err := f.routeEngine().takeNext(ctx, f.leases, target, &state)
+		r, err := engine.takeNext(ctx, f.leases, target, &state, nil)
 		if state != nil {
 			f.refreshMap(ctx, state)
 		}
@@ -237,6 +350,17 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 				f.retry.missing = missingCheck{}
 			}
 		}
+		if pinned > 0 {
+			if a.Kind == router.AskOwner {
+				return f.checkoutHeld(ctx, pinned, "ask-owner")
+			}
+			if a.Kind == router.Wait {
+				switch a.Reason {
+				case router.WaitBlocked, router.WaitOwner, router.WaitHumanMerge, router.WaitTheirs, router.WaitUnassigned:
+					return f.checkoutHeld(ctx, pinned, a.Reason)
+				}
+			}
+		}
 		switch a.Kind {
 		case router.AskOwner:
 			return loopStop(a.String())
@@ -244,7 +368,7 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 			if a.Reason == router.WaitIdentity || a.Reason == router.WaitRateLimited {
 				return f.wait(ctx, a)
 			}
-			if f.opt.Issue == 0 && target != 0 {
+			if f.opt.Issue == 0 && pinned == 0 && target != 0 {
 				f.inflight = f.inflight[1:]
 			}
 			if a.Reason == router.WaitSpecFault {
@@ -256,12 +380,15 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 			if isProviderWait(a.Reason) && (providerWait.Kind == "" || a.RetryAfter < providerWait.RetryAfter) {
 				providerWait = a
 			}
-			if len(f.inflight) > 0 {
+			for len(f.inflight) > 0 && slices.Contains(deferred, strconv.Itoa(f.inflight[0])) {
+				f.inflight = f.inflight[1:]
+			}
+			if pinned == 0 && len(f.inflight) > 0 {
 				target = f.inflight[0]
 				continue
 			}
 			if providerWait.Kind != "" {
-				return f.wait(ctx, providerWait)
+				return f.awaitProvider(ctx, providerWait)
 			}
 			if a.Reason == router.WaitDraft && a.PR > 0 && a.Issue > 0 {
 				f.retry.pr = a.PR
@@ -280,7 +407,7 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 				if a.On != "" || strings.HasPrefix(a.Hint, "add-label:") {
 					return f.wait(ctx, a)
 				}
-			} else {
+			} else if pinned == 0 {
 				state = queue
 			}
 			if f.opt.WaitRetry && a.Hint != router.HintCIRepeat {
@@ -290,14 +417,14 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 						return f.readFailure(ctx, err)
 					}
 					if ci != nil {
-						cap, _, err := ci.SleepCap(state, f.opt.Issue)
+						cap, _, err := ci.SleepCap(state, max(pinned, f.opt.Issue))
 						if err != nil {
 							return f.readFailure(ctx, err)
 						}
 						f.retry.cap = int(cap)
 					}
 				}
-				if f.opt.Issue == 0 {
+				if f.opt.Issue == 0 && pinned == 0 {
 					f.tellBlocked(ctx, queue, walk)
 				}
 			}
@@ -306,7 +433,7 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 			if a.Issue <= 0 || target != 0 && target != a.Issue || a.Kind == router.Merge && a.PR <= 0 {
 				return loopError("state-unavailable")
 			}
-			if f.opt.Issue == 0 && target != 0 {
+			if f.opt.Issue == 0 && pinned == 0 && target != 0 {
 				f.inflight = f.inflight[1:]
 			}
 			f.leased = a.Issue // TakeNext already acquired it.
@@ -326,6 +453,148 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 			return loopError("state-unavailable")
 		}
 	}
+}
+
+// Slot contention queues by default. Quota waits, in contrast, are opt-in.
+func (f *foreground) awaitProvider(ctx context.Context, a router.Action) bookkeeping.Step {
+	if a.Reason == "provider-slot" && !f.opt.WaitRetry && !f.detached && f.opt.Refill == "" {
+		f.opt.WaitRetry = true
+		defer func() { f.opt.WaitRetry = false }()
+	}
+	return f.wait(ctx, a)
+}
+
+type deferredStage struct {
+	issue   int
+	role    string
+	restamp bool
+}
+
+// Internal stages (a kept developer fix, docs restamp, or batch review)
+// can use a different provider than the role next would choose.
+func (f *foreground) available(ctx context.Context, d deferredStage) (*runner.ProviderWait, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if decisionKey(f.e.Config, "admission.provider_slots") == "" {
+		info, err := os.Stat(f.providerMarks().Path)
+		if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+			return nil, nil
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, errors.New("provider state unavailable")
+		}
+	}
+	r, err := f.e.stageRunner()
+	if err != nil {
+		return nil, err
+	}
+	models, err := f.e.runModels()
+	if err != nil {
+		return nil, err
+	}
+	return r.Availability(runner.Request{Role: d.role, Restamp: d.restamp, Issue: d.issue, Dir: f.e.Dir, Env: f.e.Env, Driven: true, Models: models}, filepath.Dir(f.leases.Path()))
+}
+
+func (f *foreground) deferProvider(ctx context.Context, d deferredStage, w *runner.ProviderWait) bookkeeping.Step {
+	f.retry.ran = false
+	if f.opt.Issue == 0 && (w.Reason == "provider-slot" || w.Model != "" || decisionKey(f.e.Config, "admission.provider_slots") != "") {
+		f.deferred = append(f.deferred, d)
+		f.retry.again = true
+		return loopNext()
+	}
+	return f.awaitProvider(ctx, providerWait(w).Action)
+}
+
+func (f *foreground) pendingStages(ctx context.Context, target int) (earliest router.Action, deferred []string, step bookkeeping.Step) {
+	deferIssue := func(issue int, wait *runner.ProviderWait) {
+		deferred = append(deferred, strconv.Itoa(issue))
+		if earliest.Kind == "" || wait.RetryAfter < earliest.RetryAfter {
+			earliest = providerWait(wait).Action
+		}
+	}
+	keep := f.deferred[:0]
+	for _, d := range f.deferred {
+		if target == 0 || target == d.issue {
+			wait, err := f.available(ctx, d)
+			if err != nil {
+				return earliest, deferred, loopError("config-invalid")
+			}
+			if wait == nil {
+				continue
+			}
+			deferIssue(d.issue, wait)
+		}
+		keep = append(keep, d)
+	}
+	f.deferred = keep
+	dir := filepath.Join(filepath.Dir(f.leases.Path()), "talos")
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil || !info.IsDir() {
+		return earliest, deferred, loopError("scratch-unavailable")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return earliest, deferred, loopError("scratch-unavailable")
+	}
+	for _, file := range files {
+		raw, ok := strings.CutPrefix(file.Name(), "provider-batch.")
+		if !ok || !file.Type().IsRegular() || slices.Contains(deferred, raw) {
+			continue
+		}
+		n, err := router.ParseIssue(raw)
+		if err != nil || raw != strconv.Itoa(n) || target != 0 && target != n {
+			continue
+		}
+		if s := f.guard(ctx); s.Kind != "" {
+			return earliest, deferred, s
+		}
+		for _, kv := range f.e.Env {
+			if slots, ok := strings.CutPrefix(kv, "TALOS_RESOURCE_SLOTS="); ok {
+				capacity, err := router.ParseSlots(slots)
+				if err != nil {
+					return earliest, deferred, loopError("state-unavailable")
+				}
+				if limit, err := router.ResourceLimit(capacity); err != nil || limit != "" {
+					return
+				}
+			}
+		}
+		busy, err := f.leases.LiveIssues()
+		if err != nil {
+			return earliest, deferred, loopError("lease-unavailable")
+		}
+		opts, err := router.RouteOptionsFromLookup(f.e.routeLookup)
+		if err != nil {
+			return earliest, deferred, loopError("config-invalid")
+		}
+		if len(busy) >= opts.MaxParallel || slices.Contains(busy, int64(n)) {
+			continue
+		}
+		grant, err := f.leases.Acquire(ctx, int64(n), nil)
+		if err != nil {
+			if leases.ReasonOf(err) == leases.ReasonHeld {
+				continue
+			}
+			return earliest, deferred, loopError("lease-unavailable")
+		}
+		f.leased = n
+		w, s := f.resumeBatch(ctx, n, filepath.Join(dir, file.Name()))
+		if s.Kind != "" {
+			return earliest, deferred, s
+		}
+		if _, err := f.leases.ReleaseLease(grant.Lease); err != nil {
+			return earliest, deferred, loopError("lease-release-failed")
+		}
+		f.leased = 0
+		if w != nil {
+			deferIssue(n, w)
+		}
+	}
+	return
 }
 
 // The router chose a spec before the lease was acquired. Neither a refusal
@@ -457,20 +726,37 @@ func (f *foreground) admit(ctx context.Context, issue, pr int) bookkeeping.Step 
 	return bookkeeping.Step{}
 }
 
+func (f *foreground) checkoutHeld(ctx context.Context, issue int, reason string) bookkeeping.Step {
+	dirty, err := f.e.Lanes.Dirty(ctx)
+	if err != nil || len(dirty) == 0 {
+		return loopError("state-unavailable")
+	}
+	return loopStop(fmt.Sprintf("action=wait reason=checkout-held issue=%d on=%s path=%s", issue, reason, driverLine(dirty[0])))
+}
+
+func issueIsOpen(data []byte) (bool, error) {
+	var doc struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal(data, &doc) != nil || strings.TrimSpace(doc.State) == "" {
+		return false, errors.New("issue state unavailable")
+	}
+	switch strings.ToLower(strings.TrimSpace(doc.State)) {
+	case "closed", "merged", "done", "removed", "resolved", "completed":
+		return false, nil
+	}
+	return true, nil
+}
+
 func (f *foreground) checkOpen(ctx context.Context, issue, pr int) bookkeeping.Step {
 	closed := loopStop("reason=issue-closed issue=" + strconv.Itoa(issue))
 	data, err := f.e.Gate.Do(ctx, "view-issue", []string{strconv.Itoa(issue)}, nil)
 	if err != nil {
 		return f.providerReadFailure(ctx, err)
 	}
-	var doc struct {
-		State string `json:"state"`
-	}
-	if json.Unmarshal(data, &doc) != nil || doc.State == "" {
-		return loopError("state-unavailable")
-	}
-	switch strings.ToLower(doc.State) {
-	case "closed", "done", "removed", "resolved", "completed":
+	if open, err := issueIsOpen(data); err != nil {
+		return f.providerReadFailure(ctx, err)
+	} else if !open {
 		return closed
 	}
 	if pr != 0 {

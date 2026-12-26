@@ -35,7 +35,7 @@ func (e *Engine) newQueue(ctx context.Context, ci string, stdout, stderr io.Writ
 		return nil, err
 	}
 	opt := queue.Options{
-		Dir: e.Dir, Client: e.Gate, AcquireBase: e.queueBase, Lander: queueLanding{e},
+		Dir: e.Dir, Client: queueNotes{e.Gate, e.filePlan(), stderr}, AcquireBase: e.queueBase, Lander: queueLanding{e},
 		Stdout: stdout, Stderr: stderr, RunPID: pid, LaneStop: envValue(e.Env, control.EnvLaneStop),
 		Lookup: func(key string) (any, bool) {
 			if key == "base_branch" {

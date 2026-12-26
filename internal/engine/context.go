@@ -342,9 +342,17 @@ func effortNotice(dir, role, wanted string) string {
 			file, _ = talos.Assets().Open("agents/security.md")
 		}
 	}
-	why := "role file not found"
 	if file != nil {
 		defer file.Close()
+	}
+	return EffortNotice(role, wanted, file)
+}
+
+// EffortNotice compares the native Claude setting with the frontmatter of
+// the selected role definition. A nil reader means no profile was found.
+func EffortNotice(role, wanted string, file io.Reader) string {
+	why := "role file not found"
+	if file != nil {
 		value := frontmatterEffort(file)
 		if value == wanted {
 			return ""

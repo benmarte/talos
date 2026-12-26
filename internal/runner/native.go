@@ -5,21 +5,26 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"syscall"
 )
 
 // Availability checks the same account and model pins as Run, without reading a
 // prompt, asking a gateway or taking a slot for the lifetime of a dispatch.
 func (r *Runner) Availability(req Request, common string) (*ProviderWait, error) {
+	_, wait, err := r.ReadyAccounts(req, common)
+	return wait, err
+}
+
+// ReadyAccounts also returns the ordered accounts for the --availability probe.
+// No ready accounts and no wait means ordinary failures, not a quota wait.
+func (r *Runner) ReadyAccounts(req Request, common string) ([]string, *ProviderWait, error) {
 	dir, err := filepath.Abs(req.Dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	primary, err := r.Config.Primary(req.Role, req.Restamp)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s := stage{r: r, req: req, primary: primary, dir: dir, env: req.Env}
 	if s.env == nil {
@@ -28,14 +33,13 @@ func (r *Runner) Availability(req Request, common string) (*ProviderWait, error)
 	s.chain, _ = r.Config.Fallbacks(req.Role, primary)
 	if req.Parallel != nil {
 		if why := s.parallelRefusal(); why != "" {
-			return nil, refusal(ExitIneligible, "parallel-ineligible", "detail=%s", why)
+			return nil, nil, refusal(ExitIneligible, "parallel-ineligible", "detail=%s", why)
 		}
 	}
 	if common != "" {
 		s.marks.Path = filepath.Join(filepath.Dir(common), ".talos", "providers.json")
 	}
-	_, wait, err := r.Providers.Availability(s.marks, s.candidates())
-	return wait, err
+	return r.Providers.Availability(s.marks, s.candidates())
 }
 
 // PinGuard starts protecting the request before a driver-owned QA command or
@@ -59,34 +63,11 @@ func (req *Request) ChangedFile() string {
 	return ""
 }
 
-// Native stages have an asset directory, not an install of pipeline scripts.
-// Keep the normal role and user permissions, replacing only the generated
-// install rules. Never broaden an explicit --allowedTools or a parallel judge.
-func (s *stage) nativePermissions(argv []string, c Connection) []string {
-	if s.req.Parallel != nil || hasFlag(c.Args, "--allowedTools", "--allowed-tools", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions") {
-		return argv
-	}
-	start := slices.Index(argv, "--allowedTools")
-	if start == -1 {
-		return argv
-	}
-	if s.r.Install != "" {
-		scripts := filepath.Join(s.r.Install, "scripts")
-		templates := filepath.Join(s.r.Install, "templates")
-		for i := 1; i < start; i++ {
-			if argv[i-1] == "--add-dir" && argv[i] == scripts {
-				argv[i] = templates
-			}
-		}
-		for i := start + 1; i < len(argv); i++ {
-			if argv[i] == "Edit(/"+scripts+"/**)" || argv[i] == "Write(/"+scripts+"/**)" {
-				argv[i] = strings.Replace(argv[i], scripts, templates, 1)
-			}
-		}
-	}
+// Use only the executable pinned by the driver, never a binary from PATH.
+func (s *stage) nativeRules(rules []string) []string {
 	program := s.req.NativeProgram
-	if !safePath.MatchString(program) || s.req.Role == "scorer" || s.req.Role == "retro" {
-		return argv
+	if !safePath.MatchString(program) {
+		return rules
 	}
 	verbs := []string{"config get", "vcs", "criteria"}
 	if s.req.Role == "developer" || s.req.Role == "docs" {
@@ -95,11 +76,10 @@ func (s *stage) nativePermissions(argv []string, c Connection) []string {
 	if s.req.Role == "developer" || s.req.Role == "qa" || s.req.Role == "validator" {
 		verbs = append(verbs, "verify")
 	}
-	rules := make([]string, len(verbs))
-	for i, verb := range verbs {
-		rules[i] = "Bash(" + program + " " + verb + ":*)"
+	for _, verb := range verbs {
+		rules = append(rules, "Bash("+program+" "+verb+":*)")
 	}
-	return slices.Insert(argv, start+1, rules...)
+	return rules
 }
 
 // The journal is writable by a child. An absent, replaced, oversized or

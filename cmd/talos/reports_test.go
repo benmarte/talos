@@ -48,6 +48,35 @@ not-an-object`)
 	invoke(t, 1, "effectiveness", "--file", "now.jsonl", "--commits", "redirect")
 }
 
+// The spend report has a header only when comments.header is set: the default
+// is for stage comments. Expected values are those of pipeline-events.sh.
+func TestSpendReportHeaderIsOnlyTheConfiguredOne(t *testing.T) {
+	const events = `{"ts":"2020-01-01T01:02:00Z","event":"developer","issue":7,"pr":19,"role":"developer","verdict":"PR_OPENED","tokens":12500}`
+	for _, tc := range []struct{ config, want string }{
+		{`{}`, ""},
+		{`{"comments":{}}`, ""},
+		{`{"comments":{"header":null}}`, ""},
+		{`{"comments":{"header":""}}`, ""},
+		{`{"comments":{"header":"\n\n"}}`, ""},
+		{`{"comments":{"header":"**Agent:** {role} (talos)"}}`, "**Agent:** orchestrator (talos)\n\n"},
+		{`{"comments":{"header":"By {role}, for {role}\n\n"}}`, "By orchestrator, for orchestrator\n\n"},
+		{`{"comments":{"header":false}}`, "false\n\n"},
+		{`{"comments":{"header":"synthetic-private-value"}}`, "<redacted>\n\n"},
+	} {
+		dir := eventCheckout(t, tc.config)
+		t.Setenv("GH_TOKEN", "synthetic-private-value")
+		promptFile(t, dir, ".git/talos/events.jsonl", events+"\n")
+		out := invoke(t, 0, "events", "cost", "--issue", "7", "--pr", "19", "--markdown")
+		if !strings.HasPrefix(out, tc.want+"### Token spend — #7\n\n|") {
+			t.Errorf("%s: %q", tc.config, out)
+		}
+		// The one-line and JSON forms never had one.
+		if out = invoke(t, 0, "events", "cost", "--issue", "7", "--pr", "19", "--line"); strings.Contains(out, "orchestrator") {
+			t.Errorf("%s: line %q", tc.config, out)
+		}
+	}
+}
+
 func TestInvalidReportActionsPrecedeCheckoutDiscovery(t *testing.T) {
 	configDir(t)
 	t.Setenv("PATH", "")

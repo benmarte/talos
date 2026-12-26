@@ -86,3 +86,22 @@ func TestAzureSSHURLDecodesRepositoryOnce(t *testing.T) {
 		t.Fatalf("Azure repository = %q, want a space and a literal %%20", repo)
 	}
 }
+
+// A plan has no pull requests. That is an answer to a sweep, which may then go
+// on by each worktree's own state, but never evidence that one was merged.
+func TestPlanHasNoPullRequests(t *testing.T) {
+	c := client(t, `{"vcs":{"provider":"file"}}`)
+	c.connect = connect
+	if heads, err := c.OpenPRHeads(t.Context()); err != nil || len(heads) != 0 {
+		t.Errorf("open heads %q, %v", heads, err)
+	}
+	if merged, err := c.MergedPRs(t.Context(), 7); len(merged) != 0 {
+		t.Errorf("merged %v, %v", merged, err)
+	}
+	for verb, args := range map[string][]string{"pr-closes-issue": {"9", "7"}, "pr-is-draft": {"9"}, "pr-ci-runs": {"9"}} {
+		out, err := c.Do(t.Context(), verb, args, nil)
+		if ExitCode(err) != 2 || len(out) != 0 || !strings.Contains(err.Error(), verb+": not supported for provider file") {
+			t.Errorf("%s: %q, %v", verb, out, err)
+		}
+	}
+}

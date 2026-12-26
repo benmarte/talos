@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/benmarte/talos/internal/provider/proposal"
 )
 
 // ── dispatch ────────────────────────────────────────────────────────────────
@@ -49,7 +51,6 @@ var commonVerbs = map[string]int{
 	"forbidden-files-judge":    1,
 	"forbidden-files-patterns": 1,
 	"post-approval":            1,
-	"post-design":              2,
 	"post-verdict":             1,
 	"required-roles":           1,
 	"slug-for":                 1,
@@ -140,8 +141,8 @@ func (r *run) handler() func() error {
 		return r.markNeedsOwner
 	case "merge-pr":
 		return r.mergePR
-	case "post-threat-model":
-		return r.postThreatModel
+	case "post-threat-model", "post-design":
+		return r.postSection
 	case "pr-behind":
 		return r.prBehind
 	case "pr-checks":
@@ -217,7 +218,7 @@ func (r *run) execute() error {
 		return err
 	}
 	switch r.verb {
-	case "resolve-repo", "renders-mermaid", "has-spec", "previous-comment", "conflict-files", "post-threat-model":
+	case "resolve-repo", "renders-mermaid", "has-spec", "previous-comment", "conflict-files", "post-threat-model", "post-design":
 		return handle() // these ask other verbs, git, or nobody
 	}
 	if err := r.designGuard(); err != nil {
@@ -1320,8 +1321,8 @@ func (r *run) boardNotice(n string, labels []string) {
 	}
 }
 
-// postThreatModel posts the latest PM spec with a threat model below it.
-func (r *run) postThreatModel() error {
+// postSection publishes the latest trusted PM spec with the new section.
+func (r *run) postSection() error {
 	n := r.arg(0)
 	if !allDigits(n) || len(r.args) != 3 || r.args[1] != "--body-file" {
 		return r.fail(2, "Usage: %s <n> --body-file <path|->", r.verb)
@@ -1330,17 +1331,29 @@ func (r *run) postThreatModel() error {
 	if err != nil {
 		return err
 	}
-	section = unixLines(section)
-	if !slices.ContainsFunc(strings.Split(section, "\n"), func(line string) bool { return strings.Trim(line, " \t") == "## Threat model" }) {
-		return r.fail(1, "the body has no `## Threat model` line; nothing posted.")
+	section = strings.TrimRight(unixLines(section), "\n")
+	design, heading := r.verb == "post-design", "## Threat model"
+	if design {
+		heading = "## Design"
+	}
+	if !slices.ContainsFunc(strings.Split(section, "\n"), func(line string) bool { return strings.Trim(line, " \t") == heading }) {
+		return r.fail(1, "the body has no `%s` line; nothing posted.", heading)
+	}
+	if design && proposal.HoldsThreat(section) {
+		return r.fail(1, "the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted.")
 	}
 	if r.dry {
 		r.println("[dry-run] view-issue " + n + " --spec; then comment-issue " + n + " (the latest PM spec, a blank line, the section)")
 		return nil
 	}
-	out, stderr, code := r.ask("view-issue", n, "--spec")
-	r.stderr.WriteString(stderr)
-	doc, decodeErr := decodeJSON([]byte(out))
+	view := r.s.start("view-issue", []string{n, "--spec"})
+	view.reviewMode = "0"
+	if design {
+		view.reviewMode = proposal.ReviewMode(r.cfg("design.approval"))
+	}
+	code := view.main()
+	r.stderr.Write(view.stderr.Bytes())
+	doc, decodeErr := decodeJSON(view.stdout.Bytes())
 	if code != 0 || decodeErr != nil {
 		return r.fail(1, "could not read the spec of issue #%s; nothing posted.", n)
 	}
@@ -1355,13 +1368,39 @@ func (r *run) postThreatModel() error {
 		return r.fail(1, "issue #%s has no PM spec comment; nothing posted.", n)
 	}
 	spec := unixLines(body[at:])
-	gap := "\n\n"
-	if strings.HasSuffix(spec, "\n\n") {
-		gap = ""
-	} else if strings.HasSuffix(spec, "\n") {
-		gap = "\n"
+	var combined string
+	if design {
+		version, ok := intOf(field(doc, "design_version"))
+		if !ok {
+			return r.fail(1, "could not read the design history of issue #%s; nothing posted.", n)
+		}
+		history := proposal.History{Version: int(version), Owner: r.cfg("design.approval") == "owner", Base: r.baseBranch(), Git: func(args ...string) string {
+			out, code := r.git(args...)
+			if code != 0 {
+				return ""
+			}
+			return out
+		}}
+		for _, note := range listOf(field(doc, "design_comments")) {
+			history.Note(bodyOf(note))
+		}
+		combined, err = history.Publish(spec, section)
+		if err != nil {
+			return r.fail(1, "%s", err)
+		}
+		if combined == "" {
+			r.println("post-design: unchanged proposal for #" + n)
+			return nil
+		}
+	} else {
+		gap := "\n\n"
+		if strings.HasSuffix(spec, "\n\n") {
+			gap = ""
+		} else if strings.HasSuffix(spec, "\n") {
+			gap = "\n"
+		}
+		combined = spec + gap + section
 	}
-	combined := spec + gap + section
 	if err := r.bodyTooLong(combined, "limit"); err != nil {
 		return err
 	}

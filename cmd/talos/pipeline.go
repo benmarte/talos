@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/benmarte/talos/internal/bookkeeping"
 	"github.com/benmarte/talos/internal/criteria"
 	"github.com/benmarte/talos/internal/engine"
+	"github.com/benmarte/talos/internal/landing"
+	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/router"
 )
 
@@ -21,9 +25,22 @@ func pipelineStop(out io.Writer, reason string, code int) int {
 	return code
 }
 
+// Only commands that cannot dispatch a stage may opt out of runner discovery.
+// A parent's opt-out is never an authorization for a new dispatch.
+func pipelineEnvironment(optional bool) []string {
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "TALOS_PROFILE_RUNNER_OPTIONAL=")
+	})
+	if optional {
+		env = append(env, "TALOS_PROFILE_RUNNER_OPTIONAL=1")
+	}
+	return env
+}
+
 func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	verb, rest := args[0], args[1:]
 	var action manualAction
+	var merge mergeRequest
 	var issues []int
 	var summary bool
 	write := true
@@ -41,6 +58,10 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		verb, rest = rest[0], rest[1:]
 		switch verb {
 		case "merge":
+			var ok bool
+			if merge, ok = mergeArgs(rest); !ok {
+				return pipelineStop(stdout, "usage", 2)
+			}
 		case "fix-round":
 			ask, ok := fixRoundArgs(rest)
 			if !ok {
@@ -66,10 +87,12 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			if len(rest) == 0 {
 				break
 			}
-			if len(rest) != 2 || rest[0] != "--issue" {
-				return pipelineStop(stdout, "usage", 2)
+			for i := 0; i < len(rest); i += 2 {
+				if rest[i] != "--issue" || i+1 == len(rest) {
+					return pipelineStop(stdout, "usage", 2)
+				}
 			}
-			rest = rest[1:]
+			rest = rest[len(rest)-1:]
 		}
 		if len(rest) != 1 {
 			return pipelineStop(stdout, "usage", 2)
@@ -121,10 +144,6 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			}
 			issues = append(issues, issue)
 		}
-	case "post-merge":
-		if len(rest) < 2 {
-			return pipelineStop(stdout, "usage", 2)
-		}
 	}
 	if write && os.Getenv("TALOS_RESULT_READONLY") == "1" {
 		return pipelineStop(stdout, "result-readonly", 1)
@@ -132,8 +151,41 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	if ctx.Err() != nil {
 		return pipelineStop(stdout, "interrupted", 130)
 	}
-	env := os.Environ()
-	cfg, code := loadConfig(ctx, env, stderr, true)
+	env := pipelineEnvironment(verb == "criteria" && rest[0] == "test-audit")
+	var request prompt.Request
+	var tmp string
+	var post landing.ManualRequest
+	switch verb {
+	case "prompt":
+		dir, err := filepath.Abs(".")
+		if err != nil {
+			return pipelineStop(stdout, "scratch-unavailable", 1)
+		}
+		request, tmp, err = promptArgs(dir, env, rest)
+		if err != nil {
+			return promptStop(stdout, err, "usage")
+		}
+	case "post-merge":
+		var ok bool
+		if post, ok = engine.PostMergeArgs(".", rest); !ok {
+			return pipelineStop(stdout, "usage", 2)
+		}
+	case "done":
+		// A bad filename precedes a config error. Stdin must not be consumed
+		// until policy has been loaded successfully.
+		if action.file != "-" {
+			data, err := readSummary(action.file, os.Stdin)
+			if err != nil {
+				return pipelineStop(stdout, "file-unreadable", 1)
+			}
+			action.done.Summary = data
+		}
+	}
+	wanted := configCommandNotes
+	if verb == "criteria" && rest[0] != "test-audit" {
+		wanted = noConfigNotes // its lines are read by a stage, one check a line
+	}
+	cfg, code := loadConfigFor(ctx, env, stderr, true, wanted)
 	if code != 0 {
 		fmt.Fprintln(stdout, "stop reason=config-unreadable")
 		return 1
@@ -155,11 +207,11 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	switch verb {
 	case "prompt":
-		return runPromptCommand(ctx, e, rest, stdout, stderr)
+		return renderPrompt(ctx, e, request, tmp, stdout, stderr)
 	case "merge":
-		return runMergeGate(ctx, e, rest, stdout, stderr)
+		return runMergeGate(ctx, e, merge, stdout, stderr)
 	case "post-merge":
-		return e.PostMerge(ctx, rest, stdout, stderr)
+		return e.PostMerge(ctx, post, stdout, stderr)
 	case "sweep":
 		return e.Sweep(ctx, issues, stdout, stderr)
 	case "queue":
@@ -177,8 +229,12 @@ func runPipeline(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	state, err := e.Collect(ctx, 0)
 	if err != nil {
+		if note := engine.CollectNote("state", err); note != "" && ctx.Err() == nil {
+			fmt.Fprintln(stderr, note)
+		}
 		return stateFailure(stdout, err)
 	}
+	e.Snapshot(ctx, state)
 	var quota string
 	if summary {
 		// A provider without a quota or a failed quota request is not a

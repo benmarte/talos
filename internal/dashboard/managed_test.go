@@ -16,6 +16,17 @@ import (
 	"time"
 )
 
+func TestStageCannotAcquireEditorOrRecoverBookmark(t *testing.T){
+ home:=t.TempDir()
+ for _,key:=range []string{"TALOS_RUN_SEAL","TALOS_RUN_STARTED","TALOS_RUN_BASE_BLOB","TALOS_RUN_DRAFT","TALOS_LANE_STOP","TALOS_DETACHED","TALOS_RESULT_READONLY","TALOS_ROLE","TALOS_DISPATCH_ID"}{
+  for _,writable:=range []bool{false,true}{
+   o:=Options{Managed:true,AllowWrites:writable,Dir:home,Env:[]string{"TALOS_HOME="+home,key+"=1"}}
+   if owner,err:=o.acquire(t.Context(),0);err==nil||owner!=nil{t.Fatalf("accepted %s with writable=%v",key,writable)}
+  }
+ }
+ if entries,err:=os.ReadDir(home);err!=nil||len(entries)!=0{t.Fatal("refused launch touched the dashboard home")}
+}
+
 func TestManagedBootstrapReuseAndStop(t *testing.T) {
 	home := t.TempDir()
 	opt := Options{Dir: t.TempDir(), Managed: true, AllowWrites: true, Env: []string{"HOME=" + home, "TALOS_HOME=" + home, "PATH=/usr/bin:/bin", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}}
@@ -68,7 +79,7 @@ func TestManagedBootstrapReuseAndStop(t *testing.T) {
 	}
 	opt.SettingsPage = true
 	var second bytes.Buffer
-	if err := Serve(ctx, "127.0.0.1:0", "", &second, opt); err != nil || second.String() != "settings="+origin+"/settings?"+u.RawQuery+"\n" {
+	if err := Serve(ctx, "127.0.0.1:0", "", &second, opt); err != nil || second.String() != "settings="+origin+"/global?"+u.RawQuery+"\n" {
 		t.Fatal("second command did not reuse running listener", err)
 	}
 	opt.SettingsPage = false
@@ -81,7 +92,7 @@ func TestManagedBootstrapReuseAndStop(t *testing.T) {
 	token := u.Query().Get("t")
 	request("POST", "/shutdown", []string{token, token}, "", 403)
 	request("POST", "/shutdown", []string{"wrong"}, "", 403)
-	request("GET", "/settings?"+u.RawQuery, nil, "", 200)
+	request("GET", "/global?"+u.RawQuery, nil, "", 200)
 	var session sessionInfo
 	if err := json.Unmarshal(request("GET", "/api/session", nil, "", 200), &session); err != nil || !session.Managed || !session.Writable || session.CSRF == "" {
 		t.Fatal("missing managed session")
@@ -116,6 +127,11 @@ func TestManagedBootstrapReuseAndStop(t *testing.T) {
 		t.Fatal("old edit credential survived mode change")
 	}
 	request("GET", "/?"+u.RawQuery, nil, "", 403)
+	readonlyPage:=request("GET","/?"+locked.RawQuery,nil,"",200)
+	if bytes.Contains(readonlyPage,[]byte(`action="/shutdown"`))||bytes.Contains(readonlyPage,[]byte(`data-csrf=`)){t.Fatal("read-only page offers shutdown")}
+	if err:=json.Unmarshal(request("GET","/api/session",nil,"",200),&session);err!=nil||session.Writable{t.Fatal("wrong session permissions")}
+	request("POST","/shutdown",nil,session.CSRF,403)
+	request("GET","/alive",nil,"",204)
 	if err := StopUI(ctx, home, io.Discard); err != nil {
 		t.Fatal(err)
 	}

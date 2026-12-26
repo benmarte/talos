@@ -123,7 +123,7 @@ type cli struct {
 }
 
 // Run is the CLI-shaped entry point: a verb of talos.sh (summary, retro,
-// evidence, quality, score, bench) or a report of pipeline-events.sh (cost,
+// evidence, quality, score, bench) or a report of talos events (cost,
 // scoreboard, replay, effectiveness) with its arguments. It writes what Talos
 // writes and returns Talos's exit status.
 func Run(env Env, verb string, args []string, stdout, stderr io.Writer) int {
@@ -166,21 +166,25 @@ func (c *cli) stop(reason string, code int) int {
 	return code
 }
 
-const eventsUsage = `Usage: pipeline-events.sh path
-       pipeline-events.sh list [--issue N] [--role R] [--event E] [--last K] [--json]
-       pipeline-events.sh tail [--issue N]
-       pipeline-events.sh cost [--issue N] [--pr M] [--json]
-       pipeline-events.sh cost --issue N [--pr M] --line
-       pipeline-events.sh cost --issue N [--pr M] --markdown
-       pipeline-events.sh cost --summary --issue A [--issue B ...]
-       pipeline-events.sh note --issue N [--pr M] --kind <spec-revised|approval-posted|unblocked|relabelled|code-pushed> [--body-file F|-]
-       pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]
-       pipeline-events.sh retro [--since YYYY-MM-DD] [--json]
-       pipeline-events.sh effectiveness --file F [--commits F] [--regresses F] [--json]
-       pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...) [--since DATE] [--repo owner/name] [--dry-run]
+const eventsUsage = `Usage: talos events path
+       talos events list [--issue N] [--role R] [--event E] [--last K] [--json]
+       talos events tail [--issue N]
+       talos events cost [--issue N] [--pr M] [--json]
+       talos events cost --issue N [--pr M] --line
+       talos events cost --issue N [--pr M] --markdown
+       talos events cost --summary --issue A [--issue B ...]
+       talos events note --issue N [--pr M] --kind <spec-revised|approval-posted|unblocked|relabelled|code-pushed> [--body-file F|-]
+       talos events scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]
+       talos events retro [--since YYYY-MM-DD] [--json]
+       talos events effectiveness --file F [--commits F] [--regresses F] [--json]
+       talos events import-usage (--transcript F... | --session-dir D... | --projects-dir D...) [--since DATE] [--repo owner/name] [--dry-run]
 `
 
-// eventsUsageError is a usage error of the pipeline-events.sh verbs.
+// EventsUsage is the usage text of the events verbs, which this package and the
+// event log's own commands share.
+func EventsUsage() string { return eventsUsage }
+
+// eventsUsageError is a usage error of the talos events verbs.
 func (c *cli) eventsUsageError(format string, args ...any) int {
 	c.errorf("pipeline-events: "+format+"\n", args...)
 	c.errorf("%s", eventsUsage)

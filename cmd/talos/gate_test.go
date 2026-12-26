@@ -94,20 +94,22 @@ func (h *gateHost) Do(ctx context.Context, verb string, args []string, body []by
 func (h *gateHost) check(code int, want string, args ...string) {
 	h.t.Helper()
 	var out, diag bytes.Buffer
-	if got := runMergeGate(h.t.Context(), h.engine, args, &out, &diag); got != code || out.String() != want {
+	req, ok := mergeArgs(args)
+	if !ok {
+		h.t.Fatalf("invalid gate request: %q", args)
+	}
+	if got := runMergeGate(h.t.Context(), h.engine, req, &out, &diag); got != code || out.String() != want {
 		h.t.Fatalf("%q: exit=%d stdout=%q stderr=%q calls=%q", args, got, out.String(), diag.String(), h.calls)
 	}
 }
 
 func TestMergeGateArgumentsBeforeProvider(t *testing.T) {
-	h := newGateHost(t, `{}`)
+	offlineProject(t, `{"vcs":`)
 	for _, args := range [][]string{nil, {"1"}, {"+1", "2"}, {"1", "-1"}, {"0", "1"}, {"1", "2", "--head"},
 		{"1", "2", "--head", ""}, {"1", "2", "--head", strings.ToUpper(gatePin)}, {"1", "2", "--head", gatePin, "--merge"}} {
-		h.check(2, "stop reason=usage\n", args...)
+		commandResult(t, 2, "stop reason=usage\n", append([]string{"gate", "merge"}, args...)...)
 	}
-	if len(h.calls) != 0 {
-		t.Fatalf("invalid arguments touched the provider: %q", h.calls)
-	}
+	h := newGateHost(t, `{}`)
 	h.engine.Landing = nil
 	h.check(1, "stop reason=state-unavailable\n", "1", "2")
 }

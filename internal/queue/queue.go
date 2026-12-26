@@ -801,13 +801,17 @@ func isAnswer(verb string, code int) bool {
 	return false
 }
 
+// silentAnswer is an answer whose exit status is all it says.
+var silentAnswer = regexp.MustCompile(`: exit status [0-9]+$`)
+
 // do runs a verb and never ends the caller.
 func (s *session) do(ctx context.Context, stdin []byte, verb string, args ...string) reply {
 	out, err := s.q.opt.Client.Do(ctx, verb, args, stdin)
 	rep := reply{out: strings.TrimRight(string(out), "\n")}
 	if err != nil {
 		rep.code, rep.text = exitCode(err), err.Error()
-		if !isAnswer(verb, rep.code) {
+		// An answer that is not an ending may still say which check it means.
+		if !isAnswer(verb, rep.code) || !silentAnswer.MatchString(rep.text) {
 			s.relay(verb, rep.text)
 		}
 	}

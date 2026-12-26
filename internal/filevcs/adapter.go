@@ -434,7 +434,22 @@ func (a *Adapter) resolve(path string) string {
 // git runs one local, read-only Git query and returns its output without the
 // final newline.
 func (a *Adapter) git(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	path, _ := a.lookup("PATH")
+	var executable string
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		name := filepath.Join(dir, "git")
+		if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+			executable = name
+			break
+		}
+	}
+	if executable == "" {
+		return "", exec.ErrNotFound
+	}
+	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = a.dir
 	cmd.Env = a.env
 	cmd.WaitDelay = 2 * time.Second

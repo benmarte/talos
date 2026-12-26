@@ -15,11 +15,20 @@ import (
 type Workspace struct {
 	repo   *lanes.Repo
 	cfg    *config.Config
-	client *provider.Client
+	client landing.Client
 	board  *board.Board
 	env    []string
 	// Regenerate returns a checked tree, never a commit or a pushed ref.
 	Regenerate func(ctx context.Context, pr int, head, tree string, paths []string) (string, error)
+	// Note is told what the checkout and the board have to say beside their
+	// answer, under the name of the script that said it. Optional.
+	Note func(ctx context.Context, name, text string)
+}
+
+func (w *Workspace) note(ctx context.Context, name, text string) {
+	if w.Note != nil && text != "" {
+		w.Note(ctx, name, text)
+	}
 }
 
 var _ landing.Workspace = (*Workspace)(nil)
@@ -41,6 +50,7 @@ func (w *Workspace) ToBase(ctx context.Context, issue int, landingHead string) l
 		out.Reason = "switch-failed"
 		return out
 	}
+	w.note(ctx, "worktree", r.Deleted)
 	out.State, out.Reason, out.KeptBranch = landing.CheckoutState(r.State), r.Reason, r.KeptBranch != ""
 	return out
 }
@@ -58,5 +68,9 @@ func (w *Workspace) RemoveWorktrees(ctx context.Context, issue int) ([]string, e
 }
 
 func (w *Workspace) MoveBoard(ctx context.Context, issue int, status string) error {
-	return w.board.Move(ctx, issue, status)
+	err := w.board.Move(provider.WithNotices(ctx, func(line string) { w.note(ctx, "board", line) }), issue, status)
+	if err == nil {
+		w.note(ctx, "board", w.board.Skipped(issue, status))
+	}
+	return err
 }

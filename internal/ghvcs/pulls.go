@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -1273,6 +1274,42 @@ func (r *run) prChecksRequired() error {
 
 var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
+// WaitForLocalChecks applies the GitHub wait budget and stop-file policy
+// when CI is local. The caller fences each poll with two fresh head reads.
+func WaitForLocalChecks(ctx context.Context, dir string, env, args []string, read func([]string) ([]byte, error)) ([]byte, error) {
+	a, err := New(Options{Dir: dir, Env: env})
+	if err != nil {
+		return nil, err
+	}
+	s := session{a: a, ctx: ctx}
+	r := s.start("pr-checks-required", args)
+	var out []byte
+	var verdict error
+	err = r.waitForChecks(func() error {
+		pos := r.args
+		if r.dry {
+			pos = append(slices.Clip(pos), "--dry-run")
+		}
+		out, verdict = read(pos)
+		var status interface{ ExitCode() int }
+		if errors.As(verdict, &status) {
+			if status.ExitCode() == 7 {
+				_, reset, _ := strings.Cut(verdict.Error(), "rate-limited reset=")
+				r.limited, _ = strconv.ParseInt(strings.TrimSpace(reset), 10, 64)
+			}
+			return exit(status.ExitCode())
+		}
+		return verdict
+	})
+	if r.stderr.Len() > 0 {
+		return nil, &commandError{code: codeOf(err), message: strings.TrimSpace(r.stderr.String())}
+	}
+	if codeOf(err) == 2 && r.limited > 0 {
+		return nil, &commandError{code: 2, message: "pr-checks-required: stopped"}
+	}
+	return out, verdict
+}
+
 // waitForChecks adds --wait to pr-checks-required: it polls until the checks are
 // decided or the time is up, and waits out a rate limit within that time.
 func (r *run) waitForChecks(call func() error) error {
@@ -2027,13 +2064,18 @@ type jobLog struct {
 	share int
 }
 
+// ExcerptPreview describes the shared command before a provider is initialized.
+func ExcerptPreview(api string) string {
+	return "[dry-run] GET " + api + "/pulls/<n> (head SHA); GET " + api + "/commits/<sha>/check-runs; for a PR with no failed required job: GET " +
+		api + "/issues/<n>/comments (read-comments) and, when its talos:queue marker is ejected at the head, GET " + api +
+		"/commits/<candidate sha>/check-runs; gh run view <run> --job <job> --log-failed for every failed job (required first, then the run's job order) when a required check failed, the 120 lines shared fairly\n"
+}
+
 // failureExcerpt prints the failure lines of the logs of the failed jobs. It never
 // fails: what stops it is one line that says so.
 func (r *run) failureExcerpt() error {
 	if r.dry {
-		r.println("[dry-run] GET " + r.api + "/pulls/<n> (head SHA); GET " + r.api + "/commits/<sha>/check-runs; for a PR with no failed required job: GET " +
-			r.api + "/issues/<n>/comments (read-comments) and, when its talos:queue marker is ejected at the head, GET " + r.api +
-			"/commits/<candidate sha>/check-runs; gh run view <run> --job <job> --log-failed for every failed job (required first, then the run's job order) when a required check failed, the 120 lines shared fairly")
+		r.printf("%s", ExcerptPreview(r.api))
 		return nil
 	}
 	out, why := "", ""

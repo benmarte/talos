@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -302,22 +301,98 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 		}
 		return nil, failure{code, "reason=" + p.Reason}
 	}
-	name, err := p.route(verb, args)
+	if out, err, handled := c.localDesign(ctx, verb, args, stdin); handled {
+		return out, err
+	}
+	dry := slices.Contains(args, "--dry-run")
+	pos := args
+	if dry || slices.Contains(args, "--allow-closed") {
+		pos = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--dry-run" || s == "--allow-closed" })
+	}
+	switch verb {
+	case "slug-for", "forbidden-files-patterns", "forbidden-files-judge", "assert-sync", "renders-mermaid":
+		return c.local(ctx, verb, pos, stdin, dry)
+	}
+	name, err := p.route(verb, pos)
 	if err != nil {
 		return nil, err
 	}
 	if verb == "resolve-repo" && name != "file" {
 		o := c.opts
+		// Auto-detected Azure remotes are not reusable repo settings.
+		// Only reduce project/name to name when forming an API request.
+		if name == "azure" {
+			if o.Repo == "" || hasControl(o.Repo) {
+				return nil, failure{1, "cannot resolve repository; set vcs.repo"}
+			}
+			return []byte(o.Repo + "\n"), nil
+		}
 		if err := c.repository(ctx, name, &o); err != nil {
 			return nil, err
 		}
 		return []byte(o.Repo + "\n"), nil
 	}
-	if verb == "ref-checks-required" && (len(args) != 1 || !validRef.MatchString(args[0]) || strings.Contains(args[0], "..") || len(c.checks) == 0) {
+	if verb == "ref-checks-required" && (len(pos) != 1 || !validRef.MatchString(pos[0]) || strings.Contains(pos[0], "..") || len(c.checks) == 0) {
 		return nil, failure{3, "ref-checks-required: need a valid ref and merge.required_checks"}
 	}
-	if slices.Contains(args, "--dry-run") {
-		return nil, failure{2, "dry run not supported"}
+	switch verb {
+	case "list-sprint", "rate-limit", "cancel-pr-runs", "cancel-ref-runs":
+		if !github(name) {
+			return nil, failure{2, verb + ": not implemented for provider '" + name + "'"}
+		}
+	case "batch-members":
+		if len(pos) == 0 || !digits.MatchString(pos[0]) {
+			return nil, failure{2, "batch-members: usage: batch-members <lead>"}
+		}
+	case "list-issues", "list-needs-owner":
+		if !github(name) && slices.Contains(pos, "--issue") {
+			return nil, failure{2, verb + ": --issue is not implemented for provider " + name}
+		}
+	case "pr-ci-runs":
+		if !github(name) {
+			return nil, failure{2, verb + ": not supported for provider " + name + " (exit 2, unverified)"}
+		}
+	case "update-branch":
+		if name == "azure" {
+			return nil, failure{2, verb + ": not implemented for azure"}
+		}
+	case "enqueue-pr", "merge-pr", "rerun-ci":
+		// Validate the pin before credential discovery, including on providers
+		// without a merge queue. A malformed pin is always usage error 1.
+		for i, arg := range pos {
+			if arg != "--sha" {
+				continue
+			}
+			pin := ""
+			if i+1 < len(pos) {
+				pin = pos[i+1]
+			}
+			if !sha.MatchString(pin) {
+				word := "re-run"
+				if verb == "merge-pr" {
+					word = "merged"
+				} else if verb == "enqueue-pr" {
+					word = "queued"
+				}
+				return nil, failure{1, verb + ": --sha needs a 40-character lowercase hex commit sha (got '" + pin + "'); nothing " + word}
+			}
+		}
+		if verb == "enqueue-pr" && !github(name) && name != "gitlab" {
+			return nil, failure{2, verb + ": not implemented for provider '" + name + "'"}
+		}
+	case "ci-failure-excerpt":
+		if dry {
+			return []byte(ghvcs.ExcerptPreview("")), nil
+		}
+		if !github(name) {
+			return []byte("ci-failure-excerpt: unavailable (the " + name + " provider has no CI log reader)\n"), nil
+		}
+		if len(pos) != 1 || !digits.MatchString(pos[0]) && !sha.MatchString(pos[0]) {
+			return []byte("ci-failure-excerpt: unavailable (usage: ci-failure-excerpt <pr|sha>)\n"), nil
+		}
+		if len(c.checks) == 0 {
+			return []byte("ci-failure-excerpt: unavailable (merge.required_checks is empty)\n"), nil
+		}
 	}
 	if name == "file" && (verb == "ref-checks-required" || p.Host != "file") {
 		return c.fileChecks(ctx, verb, args)
@@ -327,14 +402,23 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 	}
 	a, err := c.adapter(ctx, name, verb, args...)
 	if err != nil {
+		if verb == "ci-failure-excerpt" && ctx.Err() == nil {
+			return []byte("ci-failure-excerpt: unavailable (the excerpt could not be read)\n"), nil
+		}
 		return nil, c.setupError(ctx, verb, args, err)
 	}
 	out, err := dispatch(ctx, a, verb, args, stdin)
+	if dry {
+		return out, err
+	}
 	if c.writeLog != "" {
 		c.journal(verb, out, err)
 	}
 	if ExitCode(err) == 7 {
 		return out, err
+	}
+	if c.plan.Host == "file" && ExitCode(err) == 2 && (verb == "pr-is-draft" || verb == "pr-ci-runs" || verb == "pr-closes-issue") {
+		return nil, err // no pull request in a plan: the adapter says so itself
 	}
 	switch verb {
 	case "pr-is-draft":
@@ -358,6 +442,8 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 func (c *Client) setupError(ctx context.Context, verb string, args []string, err error) error {
 	// Only pre-dispatch failures can prove that no guarded merge was sent.
 	switch verb {
+	case "batch-members":
+		return failure{3, "batch-members: could not read the issue list: " + err.Error()}
 	case "merge-pr":
 		if c.guardedMerge(ctx) {
 			return failure{5, "guarded merge not sent: " + err.Error()}
@@ -508,17 +594,29 @@ func (c *Client) adapter(ctx context.Context, name, verb string, args ...string)
 	if name == "file" {
 		return c.connect(name, o)
 	}
-	if err := c.repository(ctx, name, &o); err != nil {
-		return nil, err
+	// Azure replaces the whole tag set, even for removals. Its preview
+	// needs the current tags; conflict-files likewise reads the source ref.
+	// All other previews can be produced without credentials or requests.
+	preview := slices.Contains(args, "--dry-run")
+	if preview && !(name == "azure" && (verb == "label-issue" || verb == "close-issue" || verb == "conflict-files")) {
+		if o.Repo != "" {
+			if err := c.repository(ctx, name, &o); err != nil {
+				return nil, err
+			}
+		} else if name == "github-api" {
+			o.Endpoint = "https://api.github.com"
+		}
+		o.Client = &http.Client{Transport: previewTransport{}}
+		return c.connect(name, o)
 	}
-	if o.Base == "" {
-		head := c.git(ctx, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
-		if base, ok := strings.CutPrefix(head, "refs/remotes/origin/"); ok && base != "" {
-			o.Base = base
-		} else {
-			o.Base = "main"
+	// Azure Boards scopes work items by organization or project. Do not
+	// require a Git remote for a board-only checkout.
+	if name != "azure" || o.Repo != "" || !azureBoardsVerb(verb, args) {
+		if err := c.repository(ctx, name, &o); err != nil {
+			return nil, err
 		}
 	}
+	o.Base = c.baseBranch(ctx)
 	var err error
 	o.Token, err = c.credential(ctx, name, o.Endpoint)
 	if err != nil {
@@ -537,7 +635,23 @@ func (c *Client) adapter(ctx context.Context, name, verb string, args ...string)
 	o.Client = &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+	if preview {
+		o.Client.Transport = previewTransport{read: http.DefaultTransport}
+	}
 	return c.connect(name, o)
+}
+
+func azureBoardsVerb(verb string, args []string) bool {
+	switch verb {
+	case "current-user", "assign-issue", "issue-assignees", "unassign-issue", "list-assignees",
+		"list-issues", "view-issue", "comment-issue", "close-issue", "label-issue", "create-issue",
+		"has-spec", "check-epic-acceptance", "read-attempt", "check-attempt", "record-attempt",
+		"post-threat-model", "post-design", "batch-members":
+		return true
+	case "read-comments", "mark-needs-owner":
+		return slices.Contains(args, "--work-item")
+	}
+	return false
 }
 
 func (c *Client) git(ctx context.Context, args ...string) string {
@@ -547,6 +661,11 @@ func (c *Client) git(ctx context.Context, args ...string) string {
 // Never substitute the process PATH or a checkout-relative executable for
 // the caller's git or login helper.
 func (c *Client) output(ctx context.Context, program string, args ...string) string {
+	out, _ := c.commandOutput(ctx, program, args...)
+	return out
+}
+
+func (c *Client) commandOutput(ctx context.Context, program string, args ...string) (string, bool) {
 	for _, dir := range filepath.SplitList(c.getenv("PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue
@@ -560,11 +679,11 @@ func (c *Client) output(ctx context.Context, program string, args ...string) str
 		cmd.WaitDelay = time.Second
 		out, err := cmd.Output()
 		if err != nil {
-			return ""
+			return "", false
 		}
-		return strings.TrimSuffix(string(out), "\n")
+		return strings.TrimSuffix(string(out), "\n"), true
 	}
-	return ""
+	return "", false
 }
 
 func (c *Client) repository(ctx context.Context, name string, o *options) error {
@@ -691,137 +810,52 @@ func (c *Client) gitlabProject(ctx context.Context, repo string, origin bool) (s
 // For hosted review with file CI, never ask the host for check results.
 // Fence the local evidence read with two independent PR head reads.
 func (c *Client) fileChecks(ctx context.Context, verb string, args []string) ([]byte, error) {
-	ref := verb == "ref-checks-required"
-	unread := failure{2, "unverified file CI evidence"}
-	if ref {
-		unread.code = 3
+	env := c.opts.Env
+	if c.plan.Host != "file" {
+		env = append(slices.Clip(env), filevcs.EnvRequiredChecks+"="+strings.Join(c.checks, "\n"))
 	}
-	var head string
+	local, err := filevcs.New(filevcs.Options{Dir: c.opts.Dir, Env: env})
+	if err != nil {
+		return nil, c.setupError(ctx, verb, args, err)
+	}
+	if verb == "ref-checks-required" {
+		return dispatch(ctx, local, verb, args, nil)
+	}
+
 	var review adapter
-	if ref {
-		head = c.git(ctx, "rev-parse", "--verify", "--quiet", args[0]+"^{commit}")
-	} else {
-		if len(args) == 0 || !digits.MatchString(args[0]) {
-			return nil, unread
+	var rateLimit error
+	head := func(ctx context.Context, pr string) (string, error) {
+		if review == nil {
+			uncached := *c
+			uncached.opts.Env = scopedEnv(c.opts.Env, "TALOS_PASS_CACHE=", "TALOS_PASS_CACHE=")
+			review, err = uncached.adapter(ctx, c.plan.Review, "pr-head")
+			if err != nil {
+				return "", err
+			}
 		}
-		uncached := *c
-		uncached.opts.Env = append(slices.Clip(c.opts.Env), "TALOS_PASS_CACHE=")
-		var err error
-		review, err = uncached.adapter(ctx, c.plan.Review, "pr-head")
-		if err != nil {
-			return nil, unread
-		}
-		out, err := review.Do(ctx, "pr-head", args[:1], nil)
+		out, err := review.Do(ctx, "pr-head", []string{pr}, nil)
 		if ExitCode(err) == 7 {
-			return nil, err
+			rateLimit = err
 		}
-		if err != nil {
-			return nil, unread
+		return strings.TrimSuffix(string(out), "\n"), err
+	}
+	read := func(args []string) ([]byte, error) {
+		rateLimit = nil
+		out, err := local.HostedPRChecks(ctx, verb, args, head)
+		if rateLimit != nil {
+			return nil, rateLimit
 		}
-		head = strings.TrimSuffix(string(out), "\n")
-	}
-	if !sha.MatchString(head) {
-		return nil, unread
-	}
-	common := c.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if !filepath.IsAbs(common) {
-		return nil, unread
-	}
-	table, err := evidence(filepath.Join(common, "talos-checks"), head)
-	if err != nil {
-		return nil, unread
-	}
-	if !ref {
-		out, err := review.Do(ctx, "pr-head", args[:1], nil)
-		if ExitCode(err) == 7 {
-			return nil, err
+		if notify, _ := ctx.Value(noticesKey{}).(func(string)); notify != nil {
+			for _, line := range local.Notices() {
+				notify(line)
+			}
 		}
-		if err != nil || strings.TrimSuffix(string(out), "\n") != head {
-			return nil, unread
-		}
+		return out, err
 	}
-	return judge(table, verb, c.checks, unread)
-}
-
-// Neither an evidence directory nor a check table may be a symlink. Bind
-// both lookups to the objects inspected; a FIFO must not block the gate.
-func evidence(dir, head string) ([]byte, error) {
-	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if verb == "pr-checks-required" && github(c.plan.Review) && slices.Contains(args, "--wait") {
+		return ghvcs.WaitForLocalChecks(ctx, c.opts.Dir, env, args, read)
 	}
-	if err != nil || !info.IsDir() {
-		return nil, os.ErrInvalid
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	if actual, err := root.Stat("."); err != nil || !os.SameFile(info, actual) {
-		return nil, os.ErrInvalid
-	}
-	name := head + ".tsv"
-	info, err = root.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if actual, err := f.Stat(); err != nil || !os.SameFile(info, actual) {
-		return nil, os.ErrInvalid
-	}
-	return io.ReadAll(f)
-}
-
-func judge(table []byte, verb string, required []string, unread failure) ([]byte, error) {
-	raw := verb == "pr-checks"
-	seen := make(map[string]bool)
-	var out []byte
-	pending, failed := false, false
-	for line := range strings.SplitSeq(string(table), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		cols := strings.Split(line, "\t")
-		if len(cols) != 4 || !utf8.ValidString(line) || strings.ContainsRune(line, 0) || strings.TrimSpace(cols[0]) == "" || seen[cols[0]] {
-			return nil, unread
-		}
-		name, state := cols[0], cols[1]
-		seen[name] = true
-		include := raw || slices.Contains(required, name)
-		switch state {
-		case "pass":
-		case "fail", "cancel":
-			failed = failed || include
-		case "pending", "skipping":
-			pending = pending || include
-		default:
-			return nil, unread
-		}
-		if include && verb != "pr-checks-required" {
-			out = append(out, line...)
-			out = append(out, '\n')
-		}
-	}
-	if failed {
-		return out, failure{1, "file CI failed"}
-	}
-	if raw {
-		if pending || len(seen) == 0 {
-			return out, failure{8, "file CI pending"}
-		}
-	} else if pending || len(required) == 0 || slices.ContainsFunc(required, func(s string) bool { return !seen[s] }) {
-		return out, failure{2, "file CI pending or missing"}
-	}
-	return out, nil
+	return read(args)
 }
 
 func (c *Client) PRHeadBranch(ctx context.Context, pr int) (string, error) {
@@ -874,6 +908,11 @@ func (c *Client) pulls(ctx context.Context, verb string, args []string) ([]pull,
 }
 
 func (c *Client) OpenPRHeads(ctx context.Context) ([]string, error) {
+	if c.plan.Host == "file" {
+		// A checklist file has no pull requests, which is not the same as a
+		// list that could not be read.
+		return nil, nil
+	}
 	rows, err := c.pulls(ctx, "list-prs", nil)
 	if err != nil {
 		return nil, err

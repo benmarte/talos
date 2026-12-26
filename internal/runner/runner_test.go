@@ -417,24 +417,25 @@ func TestClaudeCommandLine(t *testing.T) {
 	h.fake("claude", fake{Stdout: `{"type":"result","result":"Done.","usage":{"input_tokens":1,"output_tokens":2}}`})
 	req := h.request()
 	req.GuardFiles, req.Restamp = []string{config}, true
+	req.NativeProgram, req.ProfileText = filepath.Join(install, "bin", "talos"), []byte("Develop the change.")
 	result := h.run(req)
 
 	equal(t, "stdout", h.out.String(), "Done.\n")
 	got := h.calls("claude")[0]
 	start := []string{"-p", "--setting-sources", "project", "--model", "haiku", "--effort", "high", "--output-format", "json",
 		"--mcp-config", filepath.Join(install, "templates", "mcp", "playwright.json"), "--permission-mode", "acceptEdits",
-		"--add-dir", filepath.Join(install, "scripts"), "--allowedTools", "Read", "Glob", "Grep"}
+		"--add-dir", filepath.Join(install, "templates"), "--allowedTools", "Read", "Glob", "Grep"}
 	if len(got.Args) < len(start) || !slices.Equal(got.Args[:len(start)], start) {
 		t.Errorf("args: got %q", got.Args)
 	}
 	equal(t, "last argument", got.Args[len(got.Args)-1], "--")
-	for _, rule := range []string{"Bash(bash scripts/pipeline-vcs.sh:*)", "Bash(git:*)", "Edit", "Bash(go test ./...:*)",
-		"Bash(make:*)", "mcp__playwright", "--disallowedTools", "Edit(/" + config + ")", "Write(/" + install + "/scripts/**)"} {
+	for _, rule := range []string{"Bash(" + req.NativeProgram + " vcs:*)", "Bash(git:*)", "Edit", "Bash(go test ./...:*)",
+		"Bash(make:*)", "mcp__playwright", "--disallowedTools", "Edit(/" + config + ")", "Write(/" + install + "/templates/**)"} {
 		if !slices.Contains(got.Args, rule) {
 			t.Errorf("args lack %q", rule)
 		}
 	}
-	for _, rule := range []string{"--evil", "Bad(a,b)", "Bash(a | b:*)", "Bash(bash scripts/other.sh:*)"} {
+	for _, rule := range []string{"--evil", "Bad(a,b)", "Bash(a | b:*)", "Bash(bash scripts/other.sh:*)", "Bash(bash scripts/pipeline-vcs.sh:*)", "Bash(" + req.NativeProgram + ":*)"} {
 		if slices.Contains(got.Args, rule) {
 			t.Errorf("args hold %q", rule)
 		}
@@ -1083,6 +1084,46 @@ func TestSlotWaitExtendsTheTimeout(t *testing.T) {
 	}
 	total, latest := WaitStatus(waits)
 	equal(t, "status", fmt.Sprint(total, " ", latest), "90 held")
+}
+
+func TestWaitStatusRejectsUntrustedRecords(t *testing.T) {
+	dir := t.TempDir()
+	file := func(i int) string { return filepath.Join(dir, fmt.Sprintf("%020d-1", i)) }
+	put := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(file(1), "7 held\n")
+	put(file(2), "3 waiting\n")
+	put(file(3), "500 "+strings.Repeat(" ", 256)+"ready\n")
+	put(file(4), "42 unknown\n")
+	put(file(5), "-1 timeout\n")
+	foreign := filepath.Join(t.TempDir(), "foreign")
+	put(foreign, "99 stop\n")
+	if err := os.Symlink(foreign, file(6)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(foreign, file(7)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(file(8), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if total, latest := WaitStatus(dir); total != 10 || latest != "waiting" {
+		t.Fatalf("untrusted record counted: %d %s", total, latest)
+	}
+	if got := slotWaited(dir); got != 10*time.Second {
+		t.Fatalf("wrong timeout credit: %v", got)
+	}
+	link := filepath.Join(t.TempDir(), "wait")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if total, latest := WaitStatus(link); total != 0 || latest != "none" {
+		t.Fatal("redirected wait directory supplied stage state")
+	}
 }
 
 func TestAdmissionIsFirstInFirstOut(t *testing.T) {

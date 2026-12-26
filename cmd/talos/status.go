@@ -188,7 +188,7 @@ func runStatus(ctx context.Context, stdin io.Reader, out io.Writer) {
 	if name := analytics.StatusLabel(profile); name != "" {
 		line += " · profile: " + name
 	}
-	if os.Getenv("TALOS_STATUSLINE_LINKS") != "0" && os.Getenv("TALOS_RESULT_READONLY") != "1" && os.Getenv("TALOS_ROLE") == "" && os.Getenv("TALOS_DISPATCH_ID") == "" && os.Getenv("TALOS_RUN_PID") == "" {
+	if os.Getenv("TALOS_STATUSLINE_LINKS") != "0" && operatorContext() {
 		line += statusLinks(top, own, cfg, git)
 	}
 	fmt.Fprintln(out, line)

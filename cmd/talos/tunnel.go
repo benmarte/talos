@@ -11,6 +11,9 @@ import (
 )
 
 func runTunnel(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if args[0] == "doctor" && len(args) != 1 {
+		return pipelineStop(stdout, "usage", 2)
+	}
 	// Even verify uses an operator credential to check the local dashboard.
 	if os.Getenv("TALOS_RESULT_READONLY") == "1" {
 		return pipelineStop(stdout, "result-readonly", 1)

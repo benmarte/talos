@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -33,12 +36,45 @@ func TestPipelineHelpAndUsageBeforeConfig(t *testing.T) {
 	}
 }
 
+func TestProtocolStopsBeforeOpeningBrokenConfig(t *testing.T) {
+	dir := configDir(t)
+	promptFile(t, dir, "talos.pipeline.json", "{")
+	t.Setenv("PATH", "")
+	t.Setenv("TALOS_RESULT_READONLY", "")
+	t.Setenv("TALOS_RESULT_CONTEXT", "")
+	for _, tc := range []struct {
+		args, reason string
+		code         int
+	}{
+		{"doctor unexpected", "usage", 2},
+		{"gate merge 7 8 --head BAD", "usage", 2},
+		{"post-merge 7 8 --heal --handoff", "usage", 2},
+		{"post-merge 7 8 --handoff --details-file absent", "usage", 2},
+		{"prompt", "unknown-role", 2},
+		{"prompt developer --issue 7 --shape missing", "unknown-shape", 2},
+		{"prompt qa --issue 7 --shape fix-round --body-file absent", "shape-unsupported", 2},
+		{"prompt developer --issue 7 --ci-sha BAD --body-file absent", "usage", 2},
+		{"prompt pm --issue 7 --body-file absent", "file-unreadable", 1},
+		{"done qa --issue 7 --pr 8 --verdict PASS --summary-file absent", "file-unreadable", 1},
+		{"next --issue 7 --issue 8", "config-unreadable", 1},
+		{"summary 7", "config-unreadable", 1},
+		{"score 7", "config-unreadable", 1},
+	} {
+		var out, diag bytes.Buffer
+		code := run(t.Context(), strings.Fields(tc.args), &out, &diag)
+		if code != tc.code || out.String() != "stop reason="+tc.reason+"\n" || tc.reason != "config-unreadable" && diag.Len() != 0 {
+			t.Errorf("%q: code=%d stdout=%q stderr=%q", tc.args, code, out.String(), diag.String())
+		}
+	}
+}
+
 func TestFilePlanDoesNotImplyEmptyHostedState(t *testing.T) {
 	offlineProject(t, `{"vcs":{"provider":"file"}}`)
 	t.Setenv("TALOS_PR", "")
 	for _, args := range [][]string{{"state"}, {"state", "--summary"}} {
 		var out, diag bytes.Buffer
-		if code := run(t.Context(), args, &out, &diag); code != 1 || out.String() != "stop reason=state-unavailable detail=list-prs:invalid\n" {
+		if code := run(t.Context(), args, &out, &diag); code != 1 || out.String() != "stop reason=state-unavailable detail=list-prs:invalid\n" ||
+			diag.String() != "note gate=state msg=pipeline-status-file: list-prs did not return JSON\n" {
 			t.Fatalf("%q: exit %d, stdout=%q stderr=%q", args, code, out.String(), diag.String())
 		}
 	}
@@ -100,6 +136,63 @@ func TestStateRateLimitAndSummaryQuota(t *testing.T) {
 	}
 }
 
+// stateHost gives one answer to every read of the open PRs.
+type stateHost struct {
+	status int
+	body   string
+	header http.Header
+}
+
+func (h stateHost) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet || r.URL.Host != "api.github.com" {
+		return nil, fmt.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+	}
+	if h.header == nil {
+		h.header = http.Header{}
+	}
+	return &http.Response{StatusCode: h.status, Header: h.header, Body: io.NopCloser(strings.NewReader(h.body)), Request: r}, nil
+}
+
+// The lines are those of talos.sh with a provider that fails the same way. A
+// provider's own words never get out.
+func TestFailedCollectNamesItsRead(t *testing.T) {
+	worktreeFixture(t)
+	t.Setenv("TALOS_NOW", "1796644800")
+	wtWrite(t, "talos.pipeline.json", `{"base_branch":"main","vcs":{"provider":"github-api","repo":"example/widget"},"issues":{"claim":false},"map":{"enabled":false}}`)
+	const failed = "pipeline-status-file: list-prs failed (rc=1)"
+	limit := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"4102444800"}}
+	for _, tc := range []struct {
+		host   stateHost
+		code   int
+		detail string
+		note   string
+	}{
+		{stateHost{status: 500, body: `{"message":"private provider text"}`}, 1, "reason=state-unavailable detail=list-prs:failed", failed},
+		{stateHost{status: 401, body: `{"message":"Bad credentials private provider text"}`}, 1, "reason=state-unavailable detail=list-prs:auth", failed},
+		{stateHost{status: 200, body: `private provider text`}, 1, "reason=state-unavailable detail=list-prs:failed", failed},
+		{stateHost{status: 403, body: `{"message":"API rate limit exceeded, private provider text"}`, header: limit}, 0, "reason=rate-limited retry_after_s=2305800000", "rate-limited reset=4102444800"},
+	} {
+		http.DefaultTransport = tc.host // restored by worktreeFixture
+		for _, verb := range [][]string{{"state"}, {"state", "--summary"}, {"next"}, {"next", "--issue", "7"}} {
+			key := "stop "
+			if tc.code == 0 {
+				key = map[string]string{"state": "wait ", "next": "action=wait "}[verb[0]]
+			}
+			var out, diag bytes.Buffer
+			code := run(t.Context(), verb, &out, &diag)
+			if code != tc.code || out.String() != key+tc.detail+"\n" || diag.String() != "note gate="+verb[0]+" msg="+tc.note+"\n" {
+				t.Errorf("%q, HTTP %d: exit %d, stdout=%q stderr=%q", verb, tc.host.status, code, out.String(), diag.String())
+			}
+		}
+	}
+	// Success and a usage error keep a clean stderr.
+	http.DefaultTransport = stateHost{status: 200, body: `[]`}
+	var out, diag bytes.Buffer
+	if code := run(t.Context(), []string{"state"}, &out, &diag); code != 0 || diag.Len() != 0 {
+		t.Fatalf("exit %d, stdout=%q stderr=%q", code, out.String(), diag.String())
+	}
+}
+
 func TestReviewChecksDispatchBeforeHostedWrite(t *testing.T) {
 	offlineProject(t, `{"vcs":{"provider":"github-api"}}`)
 	t.Setenv("GITHUB_TOKEN", "")
@@ -112,7 +205,9 @@ func TestReviewChecksDispatchBeforeHostedWrite(t *testing.T) {
 	if code := run(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "does not match the dispatched stage") {
 		t.Fatalf("mismatched approval: exit %d, stdout=%q stderr=%q", code, out.String(), diag.String())
 	}
-	invoke(t, 2, "vcs", "post-approval", "4", "qa", "--dry-run")
+	if got := invoke(t, 0, "vcs", "post-approval", "4", "qa", "--dry-run"); !strings.Contains(got, "[dry-run] post-approval: would fetch head SHA for PR #4") {
+		t.Fatal("approval preview did not identify its target")
+	}
 	t.Setenv("TALOS_RESULT_READONLY", "1")
 	invoke(t, 2, "vcs", "post-verdict", "4", "qa", "--fail")
 	t.Setenv("TALOS_PR", "not-a-number")

@@ -65,7 +65,7 @@ func TestSettingsSessionAndScope(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	d := start(true)
-	for _, path := range []string{"/api/session", "/settings", "/api/settings/global", "/api/settings/json?file=global", "/api/settings/project/example/widget"} {
+	for _, path := range []string{"/api/session", "/global", "/api/settings/global", "/api/settings/json?file=global", "/api/settings/project/example/widget"} {
 		request(d, path, "", "", nil, 403)
 	}
 	var session sessionInfo

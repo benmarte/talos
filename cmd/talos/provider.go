@@ -18,16 +18,16 @@ import (
 )
 
 func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
-		fmt.Fprintln(stderr, "usage: talos vcs VERB [ARGS...]")
+	req, err := parseVCS(args)
+	if err != nil {
+		fmt.Fprintln(stderr, "vcs:", err)
 		return 2
 	}
-	verb, rest := args[0], args[1:]
+	verb, rest, env := req.verb, req.args, req.env
 	if (verb == "merge-pr" || verb == "enqueue-pr") && os.Getenv("TALOS_DISPATCH_ID") != "" {
 		fmt.Fprintln(stderr, "vcs: merge and queue admission belong to the driver")
 		return 2
 	}
-	env := os.Environ()
 	cfg, code := loadConfig(ctx, env, stderr, true)
 	if code != 0 {
 		return code
@@ -41,12 +41,6 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 	var client router.Client
 	host, _ := cfg.Text("vcs.provider")
 	if host != "file" && vcsReviewVerb(verb, rest) {
-		// These operations can break down into several provider calls. Never
-		// let their argument parser drop a dry-run or read-only restriction.
-		if slices.Contains(rest, "--dry-run") {
-			fmt.Fprintln(stderr, "vcs: dry run not supported")
-			return 2
-		}
 		if os.Getenv("TALOS_RESULT_READONLY") == "1" && (verb == "post-approval" || verb == "post-verdict" || verb == "label-pr") {
 			fmt.Fprintln(stderr, "vcs: provider: reason=result-readonly")
 			return 2
@@ -60,11 +54,10 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 		client, err = provider.Open(ctx, dir, env, cfg)
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "vcs:", err)
-		return provider.ExitCode(err)
+		return vcsFailure(stderr, err)
 	}
 	var input []byte
-	if vcsNeedsStdin(verb, rest) {
+	if vcsNeedsStdin(verb, rest) && !(req.dry && verb == "forbidden-files-judge") {
 		info, err := stdin.Stat()
 		if err != nil || info.Mode()&os.ModeCharDevice != 0 {
 			fmt.Fprintln(stderr, "vcs: stdin is closed or a terminal; pipe the text in")
@@ -76,7 +69,18 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 			return 1
 		}
 	}
-	out, err := client.Do(provider.WithNotices(ctx, notify), verb, rest, input)
+	var issue string
+	req.args, issue = splitIssue(verb, req.args)
+	tell := notify
+	if verb == "post-approval" {
+		// Its own reads and its own marker are not the caller's to correct.
+		tell = func(line string) {
+			if !strings.HasPrefix(line, "pr-checks-required: ") && !strings.HasPrefix(line, "pipeline-vcs: comment-pr: ") {
+				notify(line)
+			}
+		}
+	}
+	out, err := client.Do(provider.WithNotices(ctx, tell), verb, req.adapterArgs(), input)
 	// Some verbs report a state on stdout even when the status is nonzero.
 	if len(out) != 0 {
 		if _, writeErr := stdout.Write(out); writeErr != nil {
@@ -87,10 +91,27 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "vcs:", err)
-		return provider.ExitCode(err)
+		return vcsFailure(stderr, err)
+	}
+	if !req.dry {
+		handStep{cfg, env, client, stderr}.record(ctx, verb, rest, issue, out)
 	}
 	return 0
+}
+
+// Some verbs answer with their exit status alone, like pr-is-draft.
+var bareStatus = regexp.MustCompile(`: exit status [0-9]+$`)
+
+func vcsFailure(stderr io.Writer, err error) int {
+	if bareStatus.MatchString(err.Error()) {
+		return provider.ExitCode(err)
+	}
+	if strings.HasPrefix(err.Error(), "pipeline-vcs:") {
+		fmt.Fprintln(stderr, err)
+	} else {
+		fmt.Fprintln(stderr, "vcs:", err)
+	}
+	return provider.ExitCode(err)
 }
 
 // Keep capabilities, ordinary reads and writes independent of checkout and
@@ -125,6 +146,8 @@ func vcsNeedsStdin(verb string, args []string) bool {
 		return len(args) >= 3 && args[1] == "-" // title, not body
 	case "design-write":
 		return len(args) == 2
+	case "forbidden-files-judge":
+		return len(args) == 0
 	case "comment-issue", "comment-pr", "close-issue", "approve-pr", "edit-pr-body",
 		"mark-needs-owner", "post-threat-model", "post-design", "draft-append":
 		return len(args) >= 3 && args[1] == "--body-file" && args[2] == "-"
@@ -138,41 +161,8 @@ func vcsNeedsStdin(verb string, args []string) bool {
 	return false
 }
 
-var (
-	agentRole  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	agentModel = regexp.MustCompile(`^[a-zA-Z0-9._:/@+-]*$`)
-)
-
 func runAgents(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) != 2 || args[0] != "--resolve" || !agentRole.MatchString(args[1]) {
-		fmt.Fprintln(stderr, "usage: talos agents --resolve ROLE")
-		return 2
-	}
-	cfg, code := loadConfig(ctx, nil, stderr, true)
-	if code != 0 {
-		return code
-	}
-	resolved, err := runner.ResolveConfig(cfg)
-	if err != nil {
-		return agentError(stderr, err)
-	}
-	role := args[1]
-	primary, err := resolved.Primary(role, false)
-	if err != nil {
-		return agentError(stderr, err)
-	}
-	// Only the model is free-form. Do not expose references, URLs with
-	// credentials or text that could inject extra fields or terminal controls.
-	model := primary.Model
-	if !agentModel.MatchString(model) || strings.HasPrefix(model, "env:") || strings.Contains(model, "://") {
-		model = "<masked>"
-	}
-	if _, err := fmt.Fprintf(stdout, "role=%s runner=%s model=%s effort=%s profile=%s\n",
-		role, primary.Runner, model, primary.Effort, primary.Profile); err != nil {
-		fmt.Fprintln(stderr, "agents:", err)
-		return 1
-	}
-	return 0
+	return agentsCLI(ctx, args, os.Stdin, stdout, stderr)
 }
 
 func agentError(stderr io.Writer, err error) int {

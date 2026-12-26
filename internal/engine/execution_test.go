@@ -136,6 +136,13 @@ func TestExecutionObserverPolicyAndSanitization(t *testing.T) {
 func executionFixture(t *testing.T, agents string, extra string) *Engine {
 	t.Helper()
 	dir, env, git := processCheckout(t)
+	return sealedFixture(t, dir, env, git, agents, extra)
+}
+
+// The seal pins the checkout's remote too, so a test that needs an origin adds
+// it to the processCheckout before it seals the run.
+func sealedFixture(t *testing.T, dir string, env []string, git func(...string) string, agents, extra string) *Engine {
+	t.Helper()
 	engineFile(t, dir, "talos.pipeline.json", `{"vcs":{"repo":"example/project"},"base_branch":"main","pr":{"draft":false},"board":{"enabled":false,"stage_label":false},"comments":{"enabled":false},"agents":`+agents+extra+`}`)
 	git("add", "talos.pipeline.json")
 	git("commit", "-qm", "fixture policy")

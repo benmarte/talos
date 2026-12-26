@@ -269,6 +269,27 @@ func (c *Config) Get(key string) (any, bool) {
 // separate lines, and JSON for the structured keys. Standalone reads without
 // files or an explicit profile or harness print nonempty overrides verbatim.
 func (c *Config) Text(key string) (string, bool) {
+	if text, ok := c.resolvedText(key); ok || key == "" {
+		return text, ok
+	}
+	r := schema().row(key)
+	if _, ok := r.value(); !ok {
+		return "", false
+	}
+	return strings.ReplaceAll(r.def, `\n`, "\n"), true
+}
+
+// ResolvedText is a single-key lookup with no schema fallback. With no
+// files, profile or harness, the standalone command only checks the key's
+// own environment override before returning the caller's default.
+func (c *Config) ResolvedText(key string) (string, bool) {
+	if c.rawEnv && !c.envKeys[key] {
+		return "", false
+	}
+	return c.resolvedText(key)
+}
+
+func (c *Config) resolvedText(key string) (string, bool) {
 	if key == "" {
 		return "", false
 	}
@@ -280,11 +301,7 @@ func (c *Config) Text(key string) (string, bool) {
 	if v := c.lookup(key); v != nil {
 		return valueText(key, v), true
 	}
-	r := schema().row(key)
-	if _, ok := r.value(); !ok {
-		return "", false
-	}
-	return strings.ReplaceAll(r.def, `\n`, "\n"), true
+	return "", false
 }
 
 func (c *Config) lookup(key string) any {
@@ -525,6 +542,9 @@ func (c *Config) show(b *bytes.Buffer, prefix string, originOnly bool) {
 	seen := map[string]bool{}
 	for _, r := range schema().rows {
 		if !r.wildcard() {
+			if _, set := c.leaves[r.key]; r.native && !set {
+				continue // the release's list, unless it is in use
+			}
 			// The parent of a present key has no value of its own.
 			if !seen[r.key] && !parents[r.key] {
 				seen[r.key] = true

@@ -215,7 +215,8 @@ func (s *Service) Manual(ctx context.Context, lock *BaseLock, req ManualRequest)
 	if !b.allowed(ctx, n) {
 		return res, stop("issue-owner-unverified")
 	}
-	if !b.rec.Has(n, StepRemoved) && !b.checkout(ctx, n) {
+	// Asked again by hand, the checkout is what may have moved since.
+	if (!b.rec.Has(n, StepRemoved) || !req.Heal) && !b.checkout(ctx, n) {
 		return res, stop("checkout-return-failed")
 	}
 	b.complete(ctx, n)

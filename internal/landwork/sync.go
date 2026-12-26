@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -47,31 +46,89 @@ func (g git) line(ctx context.Context, args ...string) (string, error) {
 var oid = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type request struct {
-	pr     int
+	Number int    `json:"number"`
+	ID     int    `json:"pullRequestId"`
 	Branch string `json:"headRefName"`
 	Base   string `json:"baseRefName"`
 	Head   string `json:"headRefOid"`
 	Tip    string `json:"baseRefOid"`
-	Fork   bool   `json:"isCrossRepository"`
+	Fork   *bool  `json:"isCrossRepository"`
 	// Azure's view-pr uses fully qualified names.
 	Source     string          `json:"sourceRefName"`
 	Target     string          `json:"targetRefName"`
 	ForkSource json.RawMessage `json:"forkSource"`
 }
 
+func (r request) forked() bool {
+	return r.Fork != nil && *r.Fork || len(r.ForkSource) != 0 && string(r.ForkSource) != "null"
+}
+
+// view-pr does not report repository identity on every host. Only the open
+// list gives an explicit same-repository answer across all three adapters.
+func (w *Workspace) confirm(ctx context.Context, r request) error {
+	data, err := w.client.Do(ctx, "list-prs", nil, nil)
+	if err != nil {
+		return err
+	}
+	var open []request
+	if json.Unmarshal(data, &open) != nil {
+		return errors.New("sync: cannot verify the open pull requests")
+	}
+	found := false
+	for _, p := range open {
+		if p.Number != r.Number {
+			continue
+		}
+		if found || p.ID != 0 && p.ID != r.Number || p.Fork == nil || p.forked() ||
+			p.Branch != r.Branch || p.Base != r.Base || p.Head != "" && p.Head != r.Head || p.Tip != "" && p.Tip != r.Tip {
+			return errors.New("sync: cross-repository or changed pull request")
+		}
+		found = true
+	}
+	if !found {
+		return errors.New("sync: pull request is no longer open on this base")
+	}
+	head, err := w.client.Do(ctx, "pr-head", []string{strconv.Itoa(r.Number)}, nil)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSuffix(string(head), "\n") != r.Head {
+		return errors.New("sync: pull request head changed")
+	}
+	return nil
+}
+
+type Receipt struct {
+	Base, Branch, Head, Notes string
+}
+
 func (w *Workspace) SyncBase(ctx context.Context, pr int) error {
-	if pr < 1 {
-		return errors.New("sync: invalid pull request")
+	p, err := Resolve(w.cfg, "", false, nil)
+	if err != nil {
+		return err
+	}
+	_, err = w.Sync(ctx, pr, p, nil)
+	return err
+}
+
+// Sync returns the exact object pushed, not a later read of the branch.
+// A standalone command rechecks its operator grant before generation and push.
+func (w *Workspace) Sync(ctx context.Context, pr int, p Policy, check func(context.Context, string) error) (Receipt, error) {
+	var result Receipt
+	if pr < 1 || p.cfg != w.cfg || p.generatedOnly {
+		return result, errors.New("sync: invalid pull request or policy")
 	}
 	args := []string{strconv.Itoa(pr)}
 	view, err := w.client.Do(ctx, "view-pr", args, nil)
 	if err != nil {
-		return err
+		return result, err
 	}
 	var r request
-	if json.Unmarshal(view, &r) != nil || r.Fork || len(r.ForkSource) != 0 && string(r.ForkSource) != "null" {
-		return errors.New("sync: unreadable or cross-repository pull request")
+	if json.Unmarshal(view, &r) != nil || r.forked() || r.ID != 0 && r.ID != pr ||
+		r.Number != pr && (r.Number != 0 || r.ID != pr) {
+		return result, errors.New("sync: unreadable or cross-repository pull request")
 	}
+	r.Number = pr
 	if r.Branch == "" {
 		r.Branch = strings.TrimPrefix(r.Source, "refs/heads/")
 	}
@@ -81,16 +138,18 @@ func (w *Workspace) SyncBase(ctx context.Context, pr int) error {
 	if r.Head == "" {
 		out, err := w.client.Do(ctx, "pr-head", args, nil)
 		if err != nil {
-			return err
+			return result, err
 		}
-		r.Head = strings.TrimSpace(string(out))
+		r.Head = strings.TrimSuffix(string(out), "\n")
 	}
-	r.pr = pr
-	return w.sync(ctx, r)
+	if err := w.sync(ctx, r, &p, check, &result); err != nil {
+		return Receipt{}, err
+	}
+	return result, nil
 }
 
-func (w *Workspace) sync(ctx context.Context, r request) error {
-	g := git{w.repo.Dir(), append(slices.Clip(w.env), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")}
+func (w *Workspace) sync(ctx context.Context, r request, policy *Policy, check func(context.Context, string) error, result *Receipt) error {
+	g := git{w.repo.Dir(), append(slices.Clip(w.env), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE="+os.DevNull)}
 	base, _ := w.cfg.Text("base_branch")
 	if base == "" {
 		ref, err := g.line(ctx, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
@@ -109,13 +168,14 @@ func (w *Workspace) sync(ctx context.Context, r request) error {
 		return errors.New("sync: missing head or unexpected target branch")
 	}
 	for _, branch := range []string{r.Branch, base} {
-		if name, err := g.line(ctx, "check-ref-format", "--branch", branch); err != nil || name != branch {
+		if name, err := g.line(ctx, "check-ref-format", "--branch", branch); err != nil || name != branch || strings.EqualFold(name, "HEAD") {
 			return errors.New("sync: invalid branch")
 		}
 	}
-	policy, err := w.policy()
-	if err != nil {
-		return err
+	if check != nil {
+		if err := check(ctx, r.Branch); err != nil {
+			return err
+		}
 	}
 	const remote = "refs/remotes/origin/"
 	ref := "refs/heads/" + r.Branch
@@ -137,11 +197,24 @@ func (w *Workspace) sync(ctx context.Context, r request) error {
 		switch key {
 		case "TALOS_SYNC_HEAD", "TALOS_SYNC_BASE":
 			if key == "TALOS_SYNC_HEAD" && value != head || key == "TALOS_SYNC_BASE" && value != tip {
-				return errors.New("sync: tested revision changed")
+				return errors.New("sync: queue head or base moved before sync")
 			}
 		case "TALOS_SYNC_TREE":
+			if value != "" && !oid.MatchString(value) {
+				return errors.New("sync: invalid tested tree")
+			}
 			tested = value
 		}
+	}
+	r.Tip = tip
+	confirm := func() error {
+		if err := w.confirm(ctx, r); err != nil {
+			return err
+		}
+		if check != nil {
+			return check(ctx, r.Branch)
+		}
+		return nil
 	}
 	objects, err := g.line(ctx, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
@@ -152,16 +225,26 @@ func (w *Workspace) sync(ctx context.Context, r request) error {
 		return err
 	}
 	if len(policy.pending) > 0 {
-		tree, err = w.Regenerate(ctx, r.pr, head, tree, policy.pending)
-		if err != nil {
+		// Do not even check out the merged tree until the host proves that
+		// this exact head is an open PR from the same repository.
+		if err := confirm(); err != nil {
 			return err
+		}
+		if w.Regenerate == nil {
+			return fmt.Errorf("%w: generator unavailable", ErrNotMechanical)
+		}
+		tree, err = w.Regenerate(ctx, r.Number, head, tree, policy.pending)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNotMechanical, err)
 		}
 		if !oid.MatchString(tree) {
 			return errors.New("sync: invalid regenerated tree")
 		}
+		policy.notes = append(policy.notes, "generated files regenerated")
 	}
-	commit, err := g.line(ctx, "-c", "user.name=talos-mergebase", "-c", "user.email=talos@local", "commit-tree", tree,
-		"-p", head, "-p", tip, "-m", "chore: merge "+base+" into "+r.Branch+" (mechanical union)")
+	notes := strings.Join(policy.notes, "; ")
+	commit, err := g.line(ctx, "-c", "user.name=talos-mergebase", "-c", "user.email=talos@local", "-c", "commit.gpgsign=false", "commit-tree", tree,
+		"-p", head, "-p", tip, "-m", "chore: merge "+base+" into "+r.Branch+" (mechanical union: "+notes+")")
 	if err != nil {
 		return err
 	}
@@ -170,19 +253,33 @@ func (w *Workspace) sync(ctx context.Context, r request) error {
 	}
 	actual, err := g.line(ctx, "rev-parse", commit+"^{tree}")
 	if err != nil || actual != tree || tested != "" && actual != tested {
-		return errors.New("sync: committed tree differs from tested tree")
+		return errors.New("sync: synced tree differs from the tested candidate prefix")
 	}
-	if _, err := g.line(ctx, "merge-base", "--is-ancestor", head, commit); err != nil {
+	parents, err := g.line(ctx, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil || parents != commit+" "+head+" "+tip {
+		return errors.New("sync: incorrect merge parents")
+	}
+	if err := confirm(); err != nil {
 		return err
 	}
-	_, err = g.line(ctx, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+head, "origin", commit+":"+ref)
-	return err
+	baseRef := "refs/heads/" + base
+	if current, err := g.line(ctx, "ls-remote", "--refs", "origin", baseRef); err != nil || current != tip+"\t"+baseRef {
+		return errors.New("sync: base changed before push")
+	}
+	if _, err := g.line(ctx, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+head, "origin", commit+":"+ref); err != nil {
+		// The push may have succeeded despite a lost acknowledgement.
+		if current, readErr := g.line(ctx, "ls-remote", "--refs", "origin", ref); readErr != nil || current != commit+"\t"+ref {
+			return err
+		}
+	}
+	*result = Receipt{Base: base, Branch: r.Branch, Head: commit, Notes: notes}
+	return nil
 }
 
 // merge-tree and a private index never materialize PR paths, even symlinks.
 // Only objects are shared. In particular no repository merge drivers, hooks,
 // filters, generators or rerere resolutions can run in the scratch repository.
-func (p *policy) merge(ctx context.Context, objects, head, tip string, queue bool) (string, error) {
+func (p *Policy) merge(ctx context.Context, objects, head, tip string, queue bool) (string, error) {
 	dir, err := os.MkdirTemp("", "talos-mergebase-*")
 	if err != nil {
 		return "", err
@@ -214,7 +311,7 @@ func (p *policy) merge(ctx context.Context, objects, head, tip string, queue boo
 		return "", errors.New("sync: missing merge tree")
 	}
 	if err == nil && len(records) == 0 {
-		return g.refreshTable(ctx, string(tree), tip)
+		return p.refresh(ctx, g, string(tree), tip)
 	}
 	if _, err := g.line(ctx, "read-tree", string(tree)); err != nil {
 		return "", err
@@ -235,7 +332,7 @@ func (p *policy) merge(ctx context.Context, objects, head, tip string, queue boo
 		if !ok || !p.allowed(name) || len(parts) != 3 || !oid.MatchString(parts[1]) ||
 			(parts[0] != "100644" && parts[0] != "100755") || s.mode != "" && s.mode != parts[0] ||
 			len(parts[2]) != 1 || parts[2] < "1" || parts[2] > "3" {
-			return "", fmt.Errorf("sync: not mechanically resolvable: %q", name)
+			return "", fmt.Errorf("%w: conflicting path %q not covered by merge.union_paths or blocked by merge.forbidden_files", ErrNotMechanical, name)
 		}
 		s.mode, s.ids[parts[2][0]-'1'] = parts[0], parts[1]
 		files[name] = s
@@ -243,7 +340,13 @@ func (p *policy) merge(ctx context.Context, objects, head, tip string, queue boo
 	if len(files) == 0 {
 		return "", errors.New("sync: no resolvable conflict stages")
 	}
-	for name, s := range files {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		s := files[name]
 		var data [3][]byte
 		for i, id := range s.ids {
 			if id != "" {
@@ -254,20 +357,29 @@ func (p *policy) merge(ctx context.Context, objects, head, tip string, queue boo
 			}
 		}
 		var resolved []byte
-		if !p.isUnion(name) && (s.ids[1] == "" || s.ids[2] == "") {
-			return "", errors.New("sync: non-union file deleted on one side")
+		union := p.isUnion(name)
+		if !union && (s.ids[1] == "" || s.ids[2] == "") {
+			return "", fmt.Errorf("%w: %q deleted on one side", ErrNotMechanical, name)
 		}
-		if !p.isUnion(name) && p.generated && slices.ContainsFunc(p.outputs, func(pat string) bool { return matches(pat, name) }) {
+		if !union && p.Generated(name) {
 			p.pending = append(p.pending, name)
 			resolved = data[2]
-		} else if name == "docs/reference.md" && !p.isUnion(name) {
+		} else if name == "docs/reference.md" && !union {
 			defaults, ok := g.tableInputs(ctx, string(tree), tip)
 			if !ok {
-				return "", errors.New("sync: untrusted config table inputs")
+				return "", fmt.Errorf("%w: untrusted config table inputs", ErrNotMechanical)
 			}
 			resolved, err = mergetable.Merge(ctx, data, defaults)
+			if err != nil {
+				return "", fmt.Errorf("%w: %w", ErrNotMechanical, err)
+			}
+			p.notes = append(p.notes, name+" config table regenerated")
 		} else if name == "tests/timings.txt" {
 			resolved, err = timings(data)
+			if err != nil {
+				return "", fmt.Errorf("%w: %w", ErrNotMechanical, err)
+			}
+			p.notes = append(p.notes, name+" by basename")
 		} else {
 			if queue {
 				data[1], data[2] = data[2], data[1]
@@ -283,7 +395,7 @@ func (p *policy) merge(ctx context.Context, objects, head, tip string, queue boo
 			return "", err
 		}
 		if markers.Match(resolved) {
-			return "", fmt.Errorf("sync: conflict markers remain in %q", name)
+			return "", fmt.Errorf("sync: %q still has conflict markers", name)
 		}
 		blob, err := g.run(ctx, resolved, "hash-object", "-w", "--stdin")
 		if err != nil {
@@ -297,107 +409,18 @@ func (p *policy) merge(ctx context.Context, objects, head, tip string, queue boo
 	if err != nil {
 		return "", err
 	}
-	return g.refreshTable(ctx, merged, tip)
+	return p.refresh(ctx, g, merged, tip)
+}
+
+func (p *Policy) refresh(ctx context.Context, g git, tree, base string) (string, error) {
+	refreshed, err := g.refreshTable(ctx, tree, base)
+	if err == nil && refreshed != tree {
+		p.notes = append(p.notes, "docs/reference.md config table regenerated")
+	}
+	return refreshed, err
 }
 
 var markers = regexp.MustCompile(`(?m)^(<<<<<<<|=======|>>>>>>>)`)
-
-// All providers use this same baseline in check-pr-files. The provider API
-// has no forbidden-files-patterns read; never interpret allow entries as
-// permission to synthesize secret-shaped content.
-const forbidden = `.env .env.* *.pem *.key *.p12 *.pfx *.secrets secrets.* *id_rsa* *id_ecdsa* *id_ed25519* *id_dsa* *.ppk *.jks *.keystore *.pkcs12 *.kdbx *.ovpn .netrc _netrc .npmrc .pypirc .git-credentials credentials.json *-credentials.json *_credentials.json .aws/credentials */.aws/credentials .docker/config.json */.docker/config.json`
-
-type policy struct {
-	union, deny, outputs, pending []string
-	generated                     bool
-}
-
-// Like fnmatch, a star spans directory boundaries. NUL cannot occur in a
-// Git pathname; substitute it for slash before using path.Match.
-func matches(pattern, name string) bool {
-	pattern = strings.ReplaceAll(pattern, "/", "\x00")
-	for _, candidate := range []string{path.Base(name), name} {
-		if ok, _ := path.Match(pattern, strings.ReplaceAll(candidate, "/", "\x00")); ok {
-			return true
-		}
-	}
-	return false
-}
-
-var class = regexp.MustCompile(`\[[^]]*\]`)
-
-func (w *Workspace) policy() (policy, error) {
-	var p policy
-	if w.Regenerate != nil {
-		raw, _ := w.cfg.Text("merge.generated_paths")
-		p.outputs = strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == ',' })
-		p.generated = len(p.outputs) > 0
-	}
-	extra, _ := w.cfg.Text("merge.forbidden_files")
-	replace, _ := w.cfg.Text("merge.forbidden_files_replace")
-	if replace != "true" || strings.TrimSpace(extra) == "" {
-		p.deny = strings.Fields(forbidden)
-	}
-	for line := range strings.Lines(strings.ToLower(extra)) {
-		if pat := strings.TrimSpace(line); pat != "" {
-			pat = strings.ReplaceAll(pat, "[!", "[^")
-			if _, err := path.Match(pat, ""); err != nil || strings.Contains(pat, `\`) {
-				return p, errors.New("sync: invalid forbidden pattern")
-			}
-			p.deny = append(p.deny, pat)
-		}
-	}
-	raw, _ := w.cfg.Text("merge.union_paths")
-	if strings.TrimSpace(raw) == "" {
-		raw = "CHANGELOG.md"
-	}
-	for _, entry := range strings.FieldsFunc(raw, func(c rune) bool { return c == ',' || c == '\n' }) {
-		pat := strings.TrimSpace(entry)
-		if pat == "" {
-			continue
-		}
-		if _, err := path.Match(pat, ""); err != nil || strings.Contains(pat, `\`) || structural(pat) {
-			return p, fmt.Errorf("sync: unsafe union pattern %q", pat)
-		}
-		for _, name := range []string{"scripts/core.sh", "scripts/pipeline-vcs.sh", "sub/dir/scripts/x.sh", "tests/test-vcs.sh", "tests/run-tests.sh", "sub/dir/tests/y.sh", "talos.pipeline.yml", "talos.pipeline.yaml", "talos.pipeline.json"} {
-			if matches(pat, name) {
-				return p, fmt.Errorf("sync: unsafe union pattern %q", pat)
-			}
-		}
-		for _, deny := range p.deny {
-			lit := strings.ReplaceAll(strings.ReplaceAll(class.ReplaceAllString(deny, "x"), "*", "x"), "?", "x")
-			for _, prefix := range []string{"", "sub/dir/", "config/"} {
-				if matches(strings.ToLower(pat), prefix+lit) {
-					return p, fmt.Errorf("sync: union pattern %q covers forbidden files", pat)
-				}
-			}
-		}
-		p.union = append(p.union, pat)
-	}
-	return p, nil
-}
-
-func structural(name string) bool {
-	switch strings.ToLower(name) {
-	case "scripts", "tests", "talos.pipeline.yml", "talos.pipeline.yaml", "talos.pipeline.json":
-		return true
-	}
-	return strings.HasPrefix(strings.ToLower(name), "scripts/") || strings.HasPrefix(strings.ToLower(name), "tests/")
-}
-
-func (p policy) allowed(name string) bool {
-	lower := strings.ToLower(name)
-	for _, deny := range p.deny {
-		if matches(deny, lower) {
-			return false
-		}
-	}
-	return name == "tests/timings.txt" || name == "docs/reference.md" || p.isUnion(name) || p.generated && slices.ContainsFunc(p.outputs, func(pat string) bool { return matches(pat, name) })
-}
-
-func (p policy) isUnion(name string) bool {
-	return !structural(name) && slices.ContainsFunc(p.union, func(pat string) bool { return matches(pat, name) })
-}
 
 var timing = regexp.MustCompile(`^([0-9]+) (\S+)$`)
 

@@ -1085,9 +1085,6 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 		fail(1, "%v", err)
 		return
 	}
-	if c.Runner == Claude && s.req.NativeProgram != "" {
-		inv.argv = s.nativePermissions(inv.argv, c)
-	}
 	a.Effort = inv.effort
 	for _, entry := range inv.env {
 		name, value, _ := strings.Cut(entry, "=")

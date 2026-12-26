@@ -434,7 +434,6 @@ func clip(text string, size int) string {
 var (
 	permissionModes = []string{"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}
 	safePath        = regexp.MustCompile(`^[A-Za-z0-9._/+@=:%-]+$`)
-	safeName        = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	userRule        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\([^()]*\))?$`)
 	verifyRule      = regexp.MustCompile(`^[A-Za-z0-9./_][A-Za-z0-9 ./_=:@%+-]*$`)
 )
@@ -474,21 +473,23 @@ func (s *stage) permissions(c Connection) []string {
 		return args
 	}
 
-	// The install is readable, and read-only whatever the role may edit.
-	var denied, scripts []string
+	// Only the shipped templates are readable. Never grant access to the
+	// installation's private configuration or a checkout's scripts.
+	var denied []string
 	if s.r.Install != "" {
-		scripts = []string{filepath.Join(s.r.Install, "scripts")}
-		if physical, err := filepath.EvalSymlinks(scripts[0]); err == nil && physical != scripts[0] {
-			scripts = append(scripts, physical)
-		}
-		if !within(s.dir, scripts[0]) && !within(scripts[0], s.dir) {
-			for _, dir := range scripts {
-				args = append(args, "--add-dir", dir)
-				if safePath.MatchString(dir) {
-					denied = append(denied, "Edit(/"+dir+"/**)", "Write(/"+dir+"/**)")
-				} else {
-					s.warn("the Talos scripts dir has characters a permission rule cannot hold; a stage can read it but it is not denied to Edit/Write")
+		templates := filepath.Join(s.r.Install, "templates")
+		if info, err := os.Lstat(templates); err == nil && info.IsDir() && !within(s.dir, templates) && !within(templates, s.dir) {
+			dirs := []string{templates}
+			if physical, err := filepath.EvalSymlinks(templates); err == nil && physical != templates {
+				dirs = append(dirs, physical)
+			}
+			for _, dir := range dirs {
+				if !safePath.MatchString(dir) {
+					s.warn("the Talos templates dir cannot be represented by a permission rule; not adding it")
+					continue
 				}
+				args = append(args, "--add-dir", dir)
+				denied = append(denied, "Edit(/"+dir+"/**)", "Write(/"+dir+"/**)")
 			}
 		}
 	}
@@ -511,7 +512,7 @@ func (s *stage) permissions(c Connection) []string {
 
 	rules := []string{"Read", "Glob", "Grep"}
 	if role != "scorer" && role != "retro" { // those two judge what is in the prompt
-		rules = append(rules, s.scriptRules(scripts)...)
+		rules = s.nativeRules(rules)
 		rules = append(rules, "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
 			"Bash(git rev-parse:*)", "Bash(git ls-files:*)", "Bash(git branch)", "Bash(git branch --show-current)",
 			"Bash(git branch --list:*)")
@@ -550,43 +551,6 @@ func (s *stage) permissions(c Connection) []string {
 		args = append(append(args, "--disallowedTools"), denied...)
 	}
 	return args
-}
-
-// scriptRules allows the pipeline scripts that this install holds, by name.
-func (s *stage) scriptRules(dirs []string) []string {
-	if len(dirs) == 0 {
-		return nil
-	}
-	home := getenv(s.env, "HOME")
-	if !safePath.MatchString(home) {
-		home = ""
-	}
-	files, _ := filepath.Glob(filepath.Join(globEscape(dirs[0]), "pipeline-*.sh"))
-	files = append(files, filepath.Join(dirs[0], "talos.sh"))
-	var rules []string
-	for _, file := range files {
-		name := filepath.Base(file)
-		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() || !safeName.MatchString(name) {
-			continue
-		}
-		rules = append(rules, "Bash(bash scripts/"+name+":*)", "Bash(bash ./scripts/"+name+":*)")
-		for _, dir := range dirs {
-			if !safePath.MatchString(dir) {
-				continue
-			}
-			rules = append(rules, "Bash(bash "+dir+"/"+name+":*)")
-			// An agent writes the install as ~/.talos/scripts/X, and a rule matches
-			// the text of a command.
-			if rest, ok := strings.CutPrefix(dir, strings.TrimRight(home, "/")+"/"); ok && home != "" {
-				rules = append(rules, "Bash(bash ~/"+rest+"/"+name+":*)")
-			}
-		}
-	}
-	return rules
-}
-
-func globEscape(path string) string {
-	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(path)
 }
 
 // within reports whether path is dir or inside it.

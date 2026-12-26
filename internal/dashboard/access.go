@@ -15,11 +15,13 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/benmarte/talos/internal/edge"
 )
 
 const (
 	accessTimeout   = 10 * time.Second
-	accessCertLimit = 1 << 20
+	accessCertLimit = edge.KeysLimit
 	accessSkew      = 60
 )
 
@@ -27,13 +29,14 @@ type accessGate struct {
 	cfg            *remoteConfig
 	client         *http.Client
 	now            func() time.Time
+	after          func(time.Duration) <-chan time.Time
 	mu             sync.Mutex
 	keys           map[string]*rsa.PublicKey
 	tried, fetched time.Time
 }
 
 func newAccessGate(cfg *remoteConfig) *accessGate {
-	return &accessGate{cfg: cfg, now: time.Now, client: &http.Client{
+	return &accessGate{cfg: cfg, now: time.Now, after: time.After, client: &http.Client{
 		Timeout:       accessTimeout,
 		Transport:     &http.Transport{MaxResponseHeaderBytes: 32 << 10, IdleConnTimeout: 30 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -44,7 +47,11 @@ func (g *accessGate) fetch(ctx context.Context) map[string]*rsa.PublicKey {
 	var data []byte
 	var err error
 	if g.cfg.certs.Scheme == "file" {
-		data, err = trustedRemoteFile(g.cfg.certs.Path, accessCertLimit)
+		if g.cfg.edge != nil {
+			data, err = edge.ReadKeys(g.cfg.certs.Path)
+		} else {
+			data, err = trustedRemoteFile(g.cfg.certs.Path, accessCertLimit)
+		}
 	} else {
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, g.cfg.certs.String(), nil)
 		if e != nil {
@@ -161,6 +168,11 @@ func (g *accessGate) claimsOK(claims map[string]any) bool {
 	if claims["iss"] != g.cfg.issuer || !g.cfg.emails[strings.ToLower(strings.TrimSpace(email))] {
 		return false
 	}
+	// Cloudflare Access only writes addresses that it verified. Another issuer
+	// has to say so itself: some let people type any address into a profile.
+	if g.cfg.edge != nil && claims["email_verified"] != true {
+		return false
+	}
 	audience := claims["aud"] == g.cfg.audience
 	if list, ok := claims["aud"].([]any); ok {
 		for _, entry := range list {
@@ -188,36 +200,67 @@ func (g *accessGate) claimsOK(claims map[string]any) bool {
 }
 
 func (g *accessGate) authorized(ctx context.Context, values []string) bool {
+	return g.signIn(ctx, values) != nil
+}
+
+// signIn checks one assertion and returns what is left of it for an answer that
+// outlives the request, or nil when it does not open the pages.
+func (g *accessGate) signIn(ctx context.Context, values []string) *signIn {
 	if len(values) != 1 || len(values[0]) > 16384 {
-		return false
+		return nil
 	}
 	head, rest, ok := strings.Cut(values[0], ".")
 	if !ok {
-		return false
+		return nil
 	}
 	body, signature, ok := strings.Cut(rest, ".")
 	if !ok {
-		return false
+		return nil
 	}
 	sig := accessDecode(signature)
 	if len(sig) < 256 || len(sig) > 1024 {
-		return false
+		return nil
 	}
 	header := accessObject(head)
 	kid, _ := header["kid"].(string)
 	_, critical := header["crit"]
 	_, customEncoding := header["b64"]
 	if kid == "" || header["alg"] != "RS256" || critical || customEncoding {
-		return false
+		return nil
 	}
 	claims := accessObject(body)
 	if !g.claimsOK(claims) {
-		return false
+		return nil
 	}
 	pub := g.key(ctx, kid)
 	if pub == nil || ctx.Err() != nil {
-		return false
+		return nil
 	}
 	digest := sha256.Sum256([]byte(values[0][:len(head)+1+len(body)]))
-	return rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig) == nil && g.claimsOK(claims)
+	if rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig) != nil || !g.claimsOK(claims) {
+		return nil
+	}
+	expires, _ := claims["exp"].(float64)
+	return &signIn{expires: expires, now: g.now, after: g.after}
 }
+
+// signIn is the lifetime of one checked assertion. A stream ends at the time
+// that the assertion names. accessSkew is for clocks that differ when a request
+// arrives, and does not prolong an answer that is already going out.
+type signIn struct {
+	expires float64 // seconds, as the claim has it
+	now     func() time.Time
+	after   func(time.Duration) <-chan time.Time
+}
+
+func (s *signIn) over() bool { return float64(s.now().UnixMilli())/1000 >= s.expires }
+
+// end fires when the assertion may be over. Ask over again: an expiry can be
+// further away than a timer reaches, and a timer stands still while the machine
+// sleeps, when the clock on the wall does not.
+func (s *signIn) end() <-chan time.Time {
+	left := min(s.expires-float64(s.now().UnixMilli())/1000, time.Hour.Seconds())
+	return s.after(max(time.Millisecond, time.Duration(left*float64(time.Second))))
+}
+
+type signInKey struct{}

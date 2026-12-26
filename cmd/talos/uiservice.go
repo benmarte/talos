@@ -363,14 +363,61 @@ func (s uiService) job(ctx context.Context) (uiJob, error) {
 	return uiJob{}, errors.New("refusing to control a different or unrecognized dashboard job")
 }
 
-func (s uiService) change(ctx context.Context, exe string, stdout io.Writer) error {
-	if os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() || os.Getenv("TALOS_RESULT_READONLY") == "1" {
+func refreshUIService(ctx context.Context, exe string) error {
+	s, err := newUIService(runtime.GOOS, os.Getenv("HOME"), os.Getenv("TALOS_HOME"), os.Getenv("XDG_CONFIG_HOME"))
+	if err != nil {
+		return err
+	}
+	return s.refresh(ctx, exe)
+}
+
+// Upgrade only a running, unmodified unit that points at the replaced
+// binary. Never create a unit, enable a disabled job or clear a manual stop.
+func (s uiService) refresh(ctx context.Context, exe string) error {
+	if !operatorContext() {
 		return errors.New("operator context required")
 	}
-	for _, key := range []string{"TALOS_ROLE", "TALOS_DISPATCH_ID", "TALOS_RESULT_CONTEXT", "TALOS_RUN_PID", "TALOS_RUN_POLICY", "TALOS_RUN_SEAL", "TALOS_RUN_PROJECT", "TALOS_RUN_BASE_BLOB", "TALOS_RUN_DRAFT", "TALOS_LANE_STOP", "TALOS_DETACHED"} {
-		if os.Getenv(key) != "" {
-			return errors.New("operator context required")
+	if _, err := os.Lstat(filepath.Join(s.home, "ui.stopped")); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir := filepath.Dir(s.unit)
+	if err := uiDirectory(dir, false, true); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
+		return err
+	}
+	lock, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("another dashboard service operation is running")
+	}
+	before, err := s.read()
+	if err != nil || !bytes.Equal(before, s.contents(exe)) {
+		return err
+	}
+	job, err := s.job(ctx)
+	if err != nil || !job.loaded || !job.active {
+		return err
+	}
+	if err := s.expect(before); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(s.home, "ui.stopped")); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if s.domain != "" {
+		return s.run(ctx, "kickstart", "-k", s.domain+"/"+uiLabel)
+	}
+	return s.run(ctx, "try-restart", uiUnit)
+}
+
+func (s uiService) change(ctx context.Context, exe string, stdout io.Writer) error {
+	if !operatorContext() {
+		return errors.New("operator context required")
 	}
 	if err := ctx.Err(); err != nil {
 		return err

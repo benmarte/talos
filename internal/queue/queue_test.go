@@ -1448,3 +1448,21 @@ func TestListAndStatus(t *testing.T) {
 		t.Errorf("an unknown verb: %q, exit %d, %v", res.Output(), res.ExitCode, err)
 	}
 }
+
+// A red answer says which check it means. A bare exit status says nothing.
+func TestRedAnswerIsToldToTheOperator(t *testing.T) {
+	for text, want := range map[string]string{
+		"pr-checks-required: failed: unit":                 "note gate=ref-checks-required msg=pr-checks-required: failed: unit\n",
+		"pipeline-vcs: ref-checks-required: exit status 1": "",
+	} {
+		var diag strings.Builder
+		q := &Queue{opt: Options{Stderr: &diag, Client: failing{verbError{1, text}}}}
+		if rep := (&session{q: q}).do(t.Context(), nil, "ref-checks-required", "main"); rep.code != 1 || diag.String() != want {
+			t.Errorf("%q: exit %d, told %q", text, rep.code, diag.String())
+		}
+	}
+}
+
+type failing struct{ err error }
+
+func (f failing) Do(context.Context, string, []string, []byte) ([]byte, error) { return nil, f.err }

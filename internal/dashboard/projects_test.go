@@ -92,8 +92,8 @@ func TestCheckoutRegistrationIsOperatorOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(home, "maps", entries["example/second"].File)
-	if got := request("/map/"+filepath.Base(file), token, nil, 303).Header().Get("Location"); got != path {
-		t.Fatalf("wrong bookmark: %q", got)
+	if got:=request("/map/"+filepath.Base(file),token,nil,200);got.Header().Get("X-Talos-Live-Map")!="1"||!strings.Contains(got.Body.String(),"example/second"){
+		t.Fatal("the registered bookmark did not render its live project")
 	}
 	request("/map/unregistered.html", token, nil, 404)
 	for _, route := range []string{"/api/maps", path} {

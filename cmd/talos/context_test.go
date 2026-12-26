@@ -24,6 +24,7 @@ func TestContextCommandsRejectBeforeConfig(t *testing.T) {
 		{"docs-gate +9 --issue 7", 2, "usage"},
 		{"docs-gate 9 --issue 0", 2, "usage"},
 		{"docs-gate 9 --issue 7", 1, "result-readonly"},
+		{"docs-gate 9 --issue bad --issue 7", 1, "result-readonly"},
 		{"env", 1, "config-unreadable"},
 	} {
 		var out, diagnostic strings.Builder
@@ -31,6 +32,22 @@ func TestContextCommandsRejectBeforeConfig(t *testing.T) {
 		if code != tc.code || out.String() != "stop reason="+tc.stop+"\n" {
 			t.Errorf("%s: code=%d stdout=%q stderr=%q", tc.args, code, out.String(), diagnostic.String())
 		}
+	}
+}
+
+func TestOptionalRunnerIsScopedToNonDispatchingVerbs(t *testing.T) {
+	offlineProject(t, `{"vcs":{"provider":"file"}}`)
+	promptFile(t, os.Getenv("TALOS_HOME"), "talos.pipeline.json", `{"agents":{"profile":"offline","profiles":{"offline":{"runner":"codex","mode":"adapter"}}}}`)
+	t.Setenv("TALOS_RESULT_READONLY", "")
+	t.Setenv("TALOS_RESULT_CONTEXT", "")
+	t.Setenv("TALOS_PROFILE_RUNNER_OPTIONAL", "1")
+	for _, args := range [][]string{{"env"}, {"next"}, {"prompt", "pm", "--issue", "8"}} {
+		commandResult(t, 1, "stop reason=config-unreadable\n", args...)
+	}
+	t.Setenv("TALOS_PROFILE_RUNNER_OPTIONAL", "")
+	var out, diag strings.Builder
+	if code := run(t.Context(), []string{"test-audit"}, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "test-audit: not a git repository") {
+		t.Fatalf("audit failed before local discovery: %d, %q, %q", code, out.String(), diag.String())
 	}
 }
 

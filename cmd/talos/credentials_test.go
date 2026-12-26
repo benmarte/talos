@@ -31,7 +31,7 @@ func TestGitCredentialOnlyAnswersItsProvider(t *testing.T) {
 	credentialSandbox(t, `{"vcs":{"provider":"gitlab","token_command":"touch called; echo fixture-value"}}`)
 	const input = "protocol=https\nhost=gitlab.com\n\n"
 	for _, tc := range []struct{ op, data string }{
-		{"store", input}, {"erase", input}, {"get", "protocol=http\nhost=gitlab.com\n\n"},
+		{"store", input}, {"erase", input}, {"capability", input}, {"get", "protocol=http\nhost=gitlab.com\n\n"},
 		{"get", "protocol=https\nhost=gitlab.com.example\n\n"}, {"get", "host=elsewhere\n" + input},
 		{"get", "protocol=https\nurl=https://elsewhere\nhost=gitlab.com\n\n"},
 	} {

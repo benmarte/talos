@@ -202,8 +202,7 @@ var designVersion = regexp.MustCompile(`(?m)^## Design\s+kind: (?:flow|ui)\s+Des
 
 // specDocument is the --spec answer: the latest trusted spec comment, and with
 // TALOS_DESIGN_REVIEW what the design gate reads next to it.
-func (c *call) specDocument(meta *object, comments []*object) (*object, bool) {
-	mode := c.env("TALOS_DESIGN_REVIEW")
+func (c *call) specDocument(meta *object, comments []*object, mode string) (*object, bool) {
 	owner := mode == "owner"
 	review := owner || mode == "1"
 	r := c.specReader(review)

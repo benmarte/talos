@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -184,9 +186,43 @@ func (m *mappingRepair) canRetry(key string, issue int) bool {
 	return err == nil && previous != key
 }
 
+func (f *foreground) freePRBranch(ctx context.Context, issue, pr int) bookkeeping.Step {
+	hold, err := f.e.FreePRBranch(ctx, issue, pr, false)
+	if err != nil {
+		fmt.Fprintf(f.opt.Stderr, "warn reason=pr-branch-unread pr=%d\n", pr)
+		return loopError(fmt.Sprintf("worktree-unavailable role=developer pr=%d", pr))
+	}
+	switch hold.State {
+	case "free":
+	case "freed":
+		fmt.Fprintf(f.opt.Stderr, "pr-branch state=freed path=%s\n", driverLine(hold.Path))
+	case "held":
+		return loopError(fmt.Sprintf("worktree-unavailable role=developer pr=%d why=%s path=%s", pr, hold.Why, driverLine(hold.Path)))
+	default:
+		return loopError("state-unavailable")
+	}
+	return bookkeeping.Step{}
+}
+
 func (f *foreground) openMappedRound(ctx context.Context, r *bookkeeping.Round) bookkeeping.Step {
 	var previous *mappingRepair
 	for {
+		if r.Resumed && r.Head != "" {
+			head, s := f.head(ctx, r.PR)
+			if s.Kind != "" {
+				return s
+			}
+			if head != r.Head {
+				return dispatchFailed("head-moved")
+			}
+		}
+		// Check before spending a fix attempt or lifting the block, not
+		// only when the developer is about to check out the branch.
+		if len(r.Batch) == 0 {
+			if s := f.freePRBranch(ctx, r.Issue, r.PR); s.Kind != "" {
+				return s
+			}
+		}
 		var repair mappingRepair
 		roundCtx := context.WithValue(ctx, mappingKey{}, &repair)
 		s := f.keeper.OpenRound(roundCtx, r)
@@ -243,12 +279,28 @@ func (f *foreground) openMappedRound(ctx context.Context, r *bookkeeping.Round) 
 	}
 }
 
+// RedCheckOwed keeps its marker when verification could not start. After
+// a sleep return to routing rather than continuing with the pre-wait head.
+func (f *foreground) redOwed(ctx context.Context, pr, issue int) bookkeeping.Step {
+	s := f.observe(ctx, f.keeper.RedCheckOwed(ctx, pr, issue))
+	if s.Kind == bookkeeping.StepNext {
+		return bookkeeping.Step{}
+	}
+	if s.Kind == bookkeeping.StepStop && s.Exit == 0 && s.Line == verifySlotWait && f.opt.WaitRetry {
+		return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "verify-slot", PR: pr, Issue: issue, RetryAfter: 60})
+	}
+	return s
+}
+
 func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bookkeeping.Round) bookkeeping.Step {
 	if s := f.beforeWrite(ctx, req.Issue); s.Kind != "" {
 		return s
 	}
 	if req.Shape == "" {
 		req.Shape = prompt.First
+	}
+	if s := f.checkOpen(ctx, req.Issue, req.PR); s.Kind != "" {
+		return s
 	}
 	f.role = req.Role
 	d, err := f.e.Decisions(ctx, req.Issue)
@@ -258,13 +310,39 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 	req.Draft = d.Draft
 	run := bookkeeping.StageRun{Role: req.Role, Issue: req.Issue, PR: req.PR, Draft: d.Draft,
 		Targeted: f.opt.Issue != 0, Detached: f.detached, SlotState: "none"}
+	if req.Role != router.StageDocs {
+		d := deferredStage{issue: req.Issue, role: req.Role}
+		w, err := f.available(ctx, d)
+		if err != nil {
+			return loopError("config-invalid")
+		}
+		if w != nil {
+			if round != nil && run.Role != router.StageDeveloper {
+				run.Head = round.Head
+				if run.Head == "" {
+					head, s := f.head(ctx, run.PR)
+					if s.Kind != "" {
+						return s
+					}
+					run.Head = head
+				}
+				if s := f.saveBatch(ctx, &run, round); s.Kind != "" {
+					return s
+				}
+			}
+			return f.deferProvider(ctx, d, w)
+		}
+	}
+	if err := f.e.DispatchBudget(ctx, req.Issue); err != nil {
+		return executionStop(Execution{Request: req}, err)
+	}
 	if req.Shape == prompt.SpecRepair {
 		// The PM renders against the issue. Keep the PR on run so Done can
 		// resume its correction instead of starting another developer.
 		req.PR = 0
 	}
 	if req.PR > 0 {
-		if s := f.observe(ctx, f.keeper.RedCheckOwed(ctx, req.PR, req.Issue)); s.Kind != bookkeeping.StepNext {
+		if s := f.redOwed(ctx, req.PR, req.Issue); s.Kind != "" {
 			return s
 		}
 		if req.Role != router.StageDeveloper {
@@ -304,9 +382,11 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 		if round != nil && round.Red == "queue" {
 			req.CandidateSHA = f.candidate
 		}
-		hold, err := f.e.Lanes.FreePRBranch(ctx, req.PR, false)
-		if err != nil || hold.State == "held" {
-			return loopError(fmt.Sprintf("worktree-unavailable role=developer pr=%d", req.PR))
+		if round == nil {
+			return dispatchFailed("result-inputs")
+		}
+		if s := f.freePRBranch(ctx, req.Issue, req.PR); s.Kind != "" {
+			return s
 		}
 		if round.SpecKey != "" {
 			fix, err := prompt.CorrectSpec(req.Issue, req.PR, round.Summary, run.Head, round.SpecKey)
@@ -316,6 +396,12 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 			run.Fix = &bookkeeping.SpecFix{Document: round.Summary, Key: round.SpecKey}
 			req.Prior = fix.Prior
 			ctx = context.WithValue(ctx, correctionTailKey{}, fix.Tail)
+		}
+		if s := f.beforeWrite(ctx, req.Issue); s.Kind != "" {
+			return s
+		}
+		if _, err := f.e.Gate.Do(ctx, "assign-pr", []string{strconv.Itoa(req.PR)}, nil); err != nil {
+			fmt.Fprintf(f.opt.Stderr, "warn reason=assign-pr-failed pr=%d\n", req.PR)
 		}
 	case router.StageReviewer, router.StageSecurity, router.StageAdversarial:
 		req.EmbedChange = req.Shape == prompt.First
@@ -333,8 +419,46 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 			return s
 		}
 	}
+	if reviewOrder(req.Role) != 0 || req.Role == router.StageQA || req.Role == router.StageDocs && req.Shape == prompt.Restamp && envValue(f.e.Env, "TALOS_STAGE_RESULTS") == "1" {
+		req.Dispatch.SHA = run.Head
+	}
 	run.Shape = string(req.Shape)
 	return f.executeStage(ctx, req, run, round)
+}
+
+type stageLeaseKey struct{}
+
+// Preflight can queue the driver's own QA, which has no stage timeout.
+// When the lead actually launches, replace that heartbeat with one bounded
+// by its resolved timeout plus verification queue time. Parallel siblings
+// never start a second heartbeat for the same lease.
+func (f *foreground) supervisedStage(ctx context.Context, req prompt.Request, run bookkeeping.StageRun, round *bookkeeping.Round) (Execution, error, bool) {
+	stageCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	onResult := func(err error) {
+		if err != nil {
+			cancel()
+		}
+	}
+	renew := f.leases.StartRenewing(stageCtx, int64(req.Issue), leases.RenewOptions{OnResult: onResult})
+	launch := func(timeout time.Duration, waitDir string) {
+		fmt.Fprintf(f.opt.Stderr, "talos run: stage-start role=%s issue=%d timeout_s=%d\n", req.Role, req.Issue, timeout/time.Second)
+		if timeout <= 0 {
+			return
+		}
+		if renew.Stop() != nil {
+			cancel()
+			return
+		}
+		bound := int64(timeout / time.Second)
+		opt := leases.RenewOptions{Bound: &bound, OnResult: onResult}
+		if waitDir != "" {
+			opt.Waited = func() int64 { n, _ := runner.WaitStatus(waitDir); return int64(n) }
+		}
+		renew = f.leases.StartRenewing(stageCtx, int64(req.Issue), opt)
+	}
+	x, err := f.executeWithReviews(context.WithValue(stageCtx, stageLeaseKey{}, launch), req, run, round)
+	return x, err, renew.Stop() != nil || stageCtx.Err() != nil
 }
 
 // A final message is not yet a recorded verdict. Do not discard checkout
@@ -345,7 +469,7 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 		x := pending
 		pending = nil
 		if x != nil && x.saveWork(ctx) != nil {
-			return bookkeeping.Step{Kind: bookkeeping.StepStop, Exit: 1, Line: "stop reason=work-unsaved issue=" + strconv.Itoa(req.Issue)}
+			return workUnsaved(x)
 		}
 		return bookkeeping.Step{}
 	}
@@ -354,24 +478,27 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 			next = s
 		}
 	}()
+	timedOut := false
 	for {
 		if s := f.beforeWrite(ctx, req.Issue); s.Kind != "" {
 			return s
 		}
+		allowed, err := f.e.Lanes.MayMark(ctx, req.Issue)
+		if err != nil {
+			return loopError("scratch-unavailable")
+		}
 		f.stage(ctx, req.Role, req.Issue, run.PR)
-		stageCtx, cancel := context.WithCancel(ctx)
-		renew := f.leases.StartRenewing(stageCtx, int64(req.Issue), leases.RenewOptions{OnResult: func(err error) {
-			if err != nil {
-				cancel()
-			}
-		}})
-		x, err := f.executeWithReviews(stageCtx, req, run, round)
-		lost := renew.Stop() != nil || stageCtx.Err() != nil
-		cancel()
+		x, err, lost := f.supervisedStage(ctx, req, run, round)
 		stop := executionStop(x, err)
 		if stop.Kind == "" {
 			// Execute owns preservation on unsuccessful exits.
 			pending = &x
+		}
+		if x.unsaved {
+			return stop
+		}
+		if markErr := f.e.Lanes.MarkStage(context.WithoutCancel(ctx), req.Issue, allowed); markErr != nil {
+			return loopError("scratch-unavailable")
 		}
 		if ctx.Err() != nil {
 			return f.stopped(ctx)
@@ -380,8 +507,58 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 			return loopError("lease-lost issue=" + strconv.Itoa(req.Issue))
 		}
 		if stop.Kind != "" {
-			if f.opt.WaitRetry && stop.Kind == bookkeeping.StepStop && stop.Exit == 0 {
-				return f.providerRetry(ctx, &x, &run, err, stop)
+			f.reviews = nil
+			if errors.Is(err, errRouteAgain) {
+				f.retry.again = true
+				return loopNext()
+			}
+			if !timedOut && supervisorTimeout(&x.Result) {
+				timedOut = true
+				if s := f.resumeInterrupted(ctx, &run, &x, false); s.Kind != "" {
+					return s
+				}
+				fmt.Fprintf(f.opt.Stdout, "warn reason=stage-timeout-retry role=%s issue=%d\n", req.Role, req.Issue)
+				continue
+			}
+			if stop.Kind == bookkeeping.StepStop && stop.Exit == 0 {
+				if stop.Line == verifySlotWait {
+					if !f.opt.WaitRetry {
+						return stop
+					}
+					return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "verify-slot", PR: run.PR, Issue: run.Issue, RetryAfter: 60})
+				}
+				if run.InBatch && round != nil {
+					if s := f.saveBatch(ctx, &run, round); s.Kind != "" {
+						return s
+					}
+				}
+				if w := x.Result.Wait; w != nil && isProviderWait(w.Reason) {
+					return f.deferProvider(ctx, deferredStage{issue: run.Issue, role: run.Role, restamp: req.Shape == prompt.Restamp}, w)
+				}
+				// Reconcile an already-opened PR even when the operator has
+				// not opted into sleeping, or a free account can take other work.
+				if x.Result.Quota != nil && len(x.Result.Attempts) > 0 && run.Role == router.StageDeveloper && (run.PR == 0 || f.replayHere(&x)) {
+					if s := f.resumeInterrupted(ctx, &run, &x, true); s.Kind != "" {
+						return s
+					}
+					if f.replayHere(&x) {
+						continue
+					}
+				}
+				if x.Result.Quota != nil && f.opt.Issue == 0 && (x.Result.Quota.Model != "" || decisionKey(f.e.Config, "admission.provider_slots") != "") {
+					d := deferredStage{issue: run.Issue, role: run.Role, restamp: req.Shape == prompt.Restamp}
+					w, err := f.available(ctx, d)
+					if err != nil {
+						return loopError("config-invalid")
+					}
+					if w != nil {
+						return f.deferProvider(ctx, d, w)
+					}
+				}
+				if f.opt.WaitRetry {
+					f.retry.ran = false
+					return f.providerRetry(ctx, &x, &run, err, stop)
+				}
 			}
 			return stop
 		}
@@ -410,6 +587,13 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 		recordCtx := WithExecution(ctx, x)
 		o := f.keeper.Resolve(recordCtx, run)
 		if s := f.observe(ctx, o.Step); s.Kind != "" {
+			if a, ok := stageWait(&run, &o, &x.Result, s); ok && f.opt.WaitRetry {
+				if held := preserve(); held.Kind != "" {
+					return held
+				}
+				f.retry.ran = false
+				return f.wait(ctx, a)
+			}
 			return s
 		}
 		if o.Retry {
@@ -419,6 +603,10 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 			if s := preserve(); s.Kind != "" {
 				return s
 			}
+			if s := f.checkOpen(ctx, run.Issue, run.PR); s.Kind != "" {
+				return s
+			}
+			f.reviews = nil
 			run.EnvRetried = true
 			continue
 		}
@@ -459,6 +647,9 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 		}
 		s := f.observe(ctx, f.keeper.Settle(recordCtx, run, o, r))
 		f.refreshMap(ctx, nil)
+		if f.opt.WaitRetry && s.Kind == bookkeeping.StepStop && s.Exit == 0 && s.Line == verifySlotWait && run.Role == router.StageDeveloper && run.PR == 0 && o.Verdict == "PR_OPENED" {
+			return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "verify-slot", PR: o.PR, Issue: run.Issue, RetryAfter: 60})
+		}
 		if s.Kind == bookkeeping.StepChecks {
 			key := router.CIHead{PR: run.PR, Head: run.Head}
 			if f.qaPending == nil {
@@ -481,11 +672,334 @@ func canRetryEnvironment(run *bookkeeping.StageRun, o *bookkeeping.Outcome, resu
 	return !run.EnvRetried && !run.Detached && o.Effect == "" && o.Recorded == nil && result.Wrote == ""
 }
 
+// A timeout reported by an agent is not proof that the supervisor killed
+// the group or that the runner's write guard allowed a second dispatch.
+func supervisorTimeout(r *runner.Result) bool {
+	if r.ExitCode != runner.ExitTimeout || r.Wrote != "" || r.Refused != "" || r.Class == runner.ClassRefused || r.Canceled ||
+		r.Mutated != "" || r.Wait != nil || r.Quota != nil || len(r.Attempts) == 0 {
+		return false
+	}
+	last := &r.Attempts[len(r.Attempts)-1]
+	return last.Launched && last.TimedOut && last.ExitCode == runner.ExitTimeout &&
+		!slices.ContainsFunc(r.Attempts, func(a runner.Attempt) bool { return a.GroupAlive || a.Canceled })
+}
+
+var errRouteAgain = errors.New("dispatch inputs changed while waiting")
+
+type replaySnapshot struct {
+	open, blocked, owner bool
+	head, spec           string
+	issueBlock, prBlock  string
+}
+
+func replayIssue(data []byte, issue int) (replaySnapshot, error) {
+	var doc struct {
+		Number *int
+		Labels []sweepLabel
+	}
+	open, err := issueIsOpen(data)
+	if err != nil || json.Unmarshal(data, &doc) != nil || doc.Number != nil && *doc.Number != issue || doc.Labels == nil {
+		return replaySnapshot{}, errors.New("unreadable issue")
+	}
+	state := replaySnapshot{open: open}
+	for _, label := range doc.Labels {
+		if strings.TrimSpace(string(label)) == "" || strings.ContainsAny(string(label), "\x00\r\n") {
+			return replaySnapshot{}, errors.New("unreadable issue label")
+		}
+		switch label {
+		case bookkeeping.LabelBlocked:
+			state.blocked, state.issueBlock = true, bookkeeping.LabelBlocked
+		case bookkeeping.LabelNeedsOwner:
+			state.blocked, state.owner = true, true
+		}
+	}
+	return state, nil
+}
+
+func (e *Engine) replayState(ctx context.Context, issue, pr int) (replaySnapshot, error) {
+	n := strconv.Itoa(issue)
+	data, err := e.Gate.Do(ctx, "view-issue", []string{n}, nil)
+	if err != nil {
+		return replaySnapshot{}, err
+	}
+	state, err := replayIssue(data, issue)
+	if err != nil || !state.open || state.owner {
+		return state, err
+	}
+	if pr > 0 {
+		p := strconv.Itoa(pr)
+		raw, err := e.Gate.Do(ctx, "pr-state", []string{p, "--labels"}, nil)
+		if err != nil {
+			return replaySnapshot{}, err
+		}
+		status, labels, _ := strings.Cut(strings.TrimRight(string(raw), "\n"), "\n")
+		switch status {
+		case "open":
+		case "closed", "merged":
+			state.open = false
+			return state, nil
+		default:
+			return replaySnapshot{}, errors.New("unreadable PR")
+		}
+		if labels != "" {
+			for label := range strings.SplitSeq(labels, "\n") {
+				if strings.TrimSpace(label) == "" || strings.ContainsAny(label, "\x00\r") {
+					return replaySnapshot{}, errors.New("unreadable PR label")
+				}
+				switch label {
+				case bookkeeping.LabelBlocked:
+					state.blocked, state.prBlock = true, bookkeeping.LabelBlocked
+				case bookkeeping.LabelNeedsOwner:
+					state.blocked, state.owner = true, true
+					return state, nil
+				}
+			}
+		}
+		head, err := e.Gate.Do(ctx, "pr-head", []string{p}, nil)
+		if err != nil {
+			return replaySnapshot{}, err
+		}
+		state.head = strings.TrimRight(string(head), "\n")
+		if !landing.ValidHead(state.head) {
+			return replaySnapshot{}, errors.New("unreadable PR head")
+		}
+	}
+	doc, err := e.Gate.Do(ctx, "view-issue", []string{n, "--spec"}, nil)
+	if err != nil {
+		return replaySnapshot{}, err
+	}
+	state.spec, err = checkedSpec(issue, doc)
+	return state, err
+}
+
+// A first developer may have opened a PR before losing its report. Two
+// candidates are never evidence that either belongs to this dispatch.
+func (f *foreground) interruptedState(ctx context.Context, run *bookkeeping.StageRun, remaining *int) (replaySnapshot, int, bookkeeping.Step) {
+	for tries := 0; ; tries++ {
+		got, err := f.e.replayState(ctx, run.Issue, run.PR)
+		pr := 0
+		if err == nil && got.open && !got.blocked && run.Role == router.StageDeveloper && run.PR == 0 {
+			if !run.OpenKnown {
+				return replaySnapshot{}, 0, loopError("state-unavailable")
+			}
+			// Unlike the boolean OpenPRs probe, retain a rate-limit response
+			// here: its reset counts against the provider's own wait.
+			var rows []byte
+			rows, err = f.e.Gate.Do(ctx, "find-pr", []string{strconv.Itoa(run.Issue), "open"}, nil)
+			if err == nil {
+				for line := range bytes.Lines(rows) {
+					if len(bytes.TrimSpace(line)) == 0 {
+						continue
+					}
+					var entry struct{ Number json.Number }
+					if json.Unmarshal(line, &entry) != nil {
+						err = errors.New("open PRs unknown")
+						break
+					}
+					n, parseErr := router.ParseIssue(entry.Number.String())
+					if parseErr != nil {
+						err = parseErr
+						break
+					}
+					if pr != 0 || len(run.OpenBefore) != 0 {
+						return replaySnapshot{}, 0, loopError("state-unavailable")
+					}
+					pr = n
+				}
+			}
+		}
+		if err == nil {
+			return got, pr, bookkeeping.Step{}
+		}
+		if s := f.stopped(ctx); s.Kind != "" {
+			return replaySnapshot{}, 0, s
+		}
+		if remaining == nil {
+			return replaySnapshot{}, 0, loopError("state-unavailable")
+		}
+		if tries == 5 {
+			return replaySnapshot{}, 0, loopError("quota-resume-unread issue=" + strconv.Itoa(run.Issue))
+		}
+		seconds := 30 << tries
+		if r, failure := f.e.nextFailure(ctx, err); failure == nil && r.Action.Reason == router.WaitRateLimited && r.Action.RetryAfter > 0 {
+			seconds = r.Action.RetryAfter
+		}
+		*remaining = max(1, *remaining-seconds)
+		fmt.Fprintf(f.opt.Stderr, "wait-retry sleep=%d reason=quota-resume-unread attempt=%d\n", seconds, tries+1)
+		if retrySleep(ctx, f.e.Env, seconds, func() bool { return f.driver != nil && f.driver.StopPending() }) != nil {
+			return replaySnapshot{}, 0, f.stopped(ctx)
+		}
+	}
+}
+
+func (f *foreground) replayHere(x *Execution) bool {
+	return f.opt.WaitRetry && (f.opt.Issue > 0 || x.Result.Quota.Model == "" && decisionKey(f.e.Config, "admission.provider_slots") == "")
+}
+
+// The developer may have pushed a partial fix before hitting quota. It
+// must be the checkout's exact local tip, a descendant of the reviewed
+// commit, and unchanged across the wait. Never replay a spec correction
+// against another head, or treat a third party's update as our work.
+func (f *foreground) partialFix(ctx context.Context, run *bookkeeping.StageRun, x *Execution, head string) bool {
+	if run.Fix != nil || run.Role != router.StageDeveloper || x.Request.Shape != prompt.FixRound || x.interruptedHead != head || !landing.ValidHead(head) {
+		return false
+	}
+	ok, err := NewRepository(f.e.Dir, f.e.Env).IsAncestor(ctx, run.Head, head)
+	return err == nil && ok
+}
+
+// Keep the existing round and its charge across a proven non-writing
+// interruption. A nonempty Step always leaves dispatch, even StepNext.
+func (f *foreground) resumeInterrupted(ctx context.Context, run *bookkeeping.StageRun, x *Execution, quota bool) (step bookkeeping.Step) {
+	if s := f.beforeWrite(ctx, run.Issue); s.Kind != "" {
+		return s
+	}
+	wait, cancel := context.WithCancel(ctx)
+	defer cancel()
+	renew := f.leases.StartRenewing(wait, int64(run.Issue), leases.RenewOptions{OnResult: func(err error) {
+		if err != nil {
+			cancel()
+		}
+	}})
+	defer func() {
+		if renew.Stop() != nil || wait.Err() != nil && ctx.Err() == nil {
+			step = loopError("lease-lost issue=" + strconv.Itoa(run.Issue))
+		}
+	}()
+	var remaining *int
+	if quota && f.replayHere(x) {
+		seconds := x.Result.Quota.Seconds
+		remaining = &seconds
+	}
+	initial, pr, s := f.interruptedState(wait, run, remaining)
+	if s.Kind != "" {
+		return s
+	}
+	current := initial
+	if quota && pr == 0 {
+		if remaining == nil {
+			return bookkeeping.Step{}
+		}
+		last := x.Result.Attempts[len(x.Result.Attempts)-1]
+		q := x.Result.Quota
+		a := router.Action{Kind: router.Wait, Reason: "provider-quota", Account: last.Account, Model: q.Model, RetryAfter: *remaining}
+		if a.Model != "" {
+			a.Account = "model:" + a.Account + ":" + a.Model
+		}
+		if q.Read {
+			f.retry.quota = 0
+		} else {
+			f.retry.quota++
+		}
+		if s := f.sleepForRetry(wait, a, run.Issue, false, false); s.Kind != "" {
+			return s
+		}
+		if s := f.beforeWrite(wait, run.Issue); s.Kind != "" {
+			return s
+		}
+		current, pr, s = f.interruptedState(wait, run, remaining)
+		if s.Kind != "" {
+			return s
+		}
+		if current != initial || pr != 0 {
+			f.retry.blocks, f.retry.observed = nil, true
+			f.retry.again = true
+			return loopNext()
+		}
+	}
+	if !current.open {
+		return loopStop("reason=issue-closed issue=" + strconv.Itoa(run.Issue))
+	}
+	if current.blocked {
+		reason := "reason=blocked issue=" + strconv.Itoa(run.Issue)
+		if run.PR != 0 {
+			reason += " pr=" + strconv.Itoa(run.PR)
+		}
+		return loopStop(reason)
+	}
+	if run.Head != "" && current.head != run.Head && !(quota && f.partialFix(wait, run, x, current.head)) || run.Fix != nil && current.spec != run.Fix.Key {
+		f.retry.again = true
+		return loopNext()
+	}
+	if s := f.beforeWrite(wait, run.Issue); s.Kind != "" {
+		return s
+	}
+	if pr != 0 {
+		// Done gives back the lease. Do not let a renewal race that release.
+		if renew.Stop() != nil || wait.Err() != nil {
+			return loopError("lease-lost issue=" + strconv.Itoa(run.Issue))
+		}
+		bindExecution(run, *x)
+		if decisionKey(f.e.Config, "design.approval") == "owner" && run.StampRecord == nil {
+			return dispatchFailed("result-inputs")
+		}
+		if quota {
+			run.Message = fmt.Appendf(nil, "PR #%d is open; the provider usage limit ended the stage before its report.\n", pr)
+		} else {
+			run.Message = fmt.Appendf(nil, "PR #%d opened before the stage timeout.\n", pr)
+		}
+		o := bookkeeping.Outcome{Verdict: "PR_OPENED", PR: pr, Message: run.Message}
+		recordCtx := WithExecution(ctx, *x)
+		r := f.keeper.Record(recordCtx, *run, o)
+		if len(r.Held) != 0 || len(f.keeper.Held()) != 0 {
+			return loopError("write-unverified")
+		}
+		if !r.OK || r.Next == "" {
+			return dispatchFailed("decision-write")
+		}
+		f.retry.ran = true
+		return f.observe(ctx, f.keeper.Settle(recordCtx, *run, o, r))
+	}
+	if run.PR > 0 && run.Role == router.StageDeveloper {
+		return f.freePRBranch(wait, run.Issue, run.PR)
+	}
+	return bookkeeping.Step{}
+}
+
+const verifySlotWait = "action=wait reason=verify-slot retry_after_s=60"
+
+func stageWait(run *bookkeeping.StageRun, o *bookkeeping.Outcome, result *runner.Result, s bookkeeping.Step) (router.Action, bool) {
+	var a router.Action
+	if s.Kind != bookkeeping.StepStop || s.Exit != 0 || o.Verdict != "BLOCKED" || o.Recorded != nil || o.Effect != "" || result.Wrote != "" {
+		return a, false
+	}
+	a = router.Action{Kind: router.Wait, Issue: run.Issue, PR: run.PR}
+	if s.Line == verifySlotWait && (bookkeeping.SlotEnding(o.Message) != "" || run.SlotState == "waiting" || run.SlotState == "ready" || run.SlotState == "timeout" || run.SlotState == "stop") {
+		a.Reason, a.RetryAfter = "verify-slot", 60
+		return a, true
+	}
+	if _, ok := bookkeeping.RateMarker(o.Message); ok {
+		if raw, ok := strings.CutPrefix(s.Line, "action=wait reason=rate-limited retry_after_s="); ok {
+			if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+				a.Reason, a.RetryAfter = router.WaitRateLimited, seconds
+				return a, true
+			}
+		}
+	}
+	return router.Action{}, false
+}
+
+func workUnsaved(x *Execution) bookkeeping.Step {
+	reason := "work-unsaved issue=" + strconv.Itoa(x.Request.Issue)
+	if x.work != nil {
+		reason += " path=" + driverLine(x.work.Dir())
+	}
+	return loopError(reason)
+}
+
 func executionStop(x Execution, err error) bookkeeping.Step {
 	r := x.Result
 	switch {
+	case x.unsaved:
+		return workUnsaved(&x)
 	case r.Mutated != "" || r.ExitCode == runner.ExitConfigMutated:
-		return loopError("config-mutated")
+		reason := fmt.Sprintf("config-mutated role=%s file=%s", x.Request.Role, driverLine(r.Mutated))
+		if x.keptRef != "" {
+			reason += " ref=" + x.keptRef
+		}
+		return loopError(reason)
+	case (r.ExitCode == runner.ExitUnavailable || r.ExitCode == runner.ExitProvider) && (r.Quota == nil || r.Refused != "" || r.Class == runner.ClassRefused):
+		return loopError(fmt.Sprintf("provider-failed rc=%d role=%s", r.ExitCode, x.Request.Role))
 	case r.Refused != "" || r.Class == runner.ClassRefused:
 		return dispatchFailed("retry-refused")
 	case r.Canceled || slices.ContainsFunc(r.Attempts, func(a runner.Attempt) bool { return a.GroupAlive }):
@@ -497,11 +1011,21 @@ func executionStop(x Execution, err error) bookkeeping.Step {
 	case r.Quota != nil:
 		return loopStop(fmt.Sprintf("action=wait reason=provider-quota retry_after_s=%d", r.Quota.Seconds))
 	case r.ExitCode == runner.ExitTimeout:
-		return dispatchFailed("timeout")
+		return dispatchFailed("agent-failed rc=124")
 	case err != nil || r.ExitCode != 0:
 		var stop *prompt.Stop
 		if errors.As(err, &stop) {
+			if stop.Reason == "verify-slot" && r.ExitCode == runner.ExitGaveUp && r.Wrote == "" {
+				return loopStop(verifySlotWait)
+			}
 			return loopError(stop.Reason)
+		}
+		if r.ExitCode != 0 {
+			reason := fmt.Sprintf("agent-failed rc=%d", r.ExitCode)
+			if r.FailedOutput != "" {
+				reason += " " + driverLine(r.FailedOutput)
+			}
+			return dispatchFailed(reason)
 		}
 		return dispatchFailed("runner-failed")
 	default:
@@ -510,6 +1034,10 @@ func executionStop(x Execution, err error) bookkeeping.Step {
 }
 
 func bindExecution(run *bookkeeping.StageRun, x Execution) {
+	run.SlotState = "none"
+	if x.slotState != "" {
+		run.SlotState = x.slotState
+	}
 	run.Message, run.ID = x.Message, x.Dispatch.ID
 	run.QARun, run.StampRecord = x.QARun, x.StampRecord
 	run.Dispatch = nil
@@ -547,7 +1075,7 @@ func (f *foreground) draft(ctx context.Context, a router.Action) bookkeeping.Ste
 	if s, ok := f.keeper.ResumeRound(ctx, a.PR, a.Issue, true); ok {
 		return f.advance(ctx, s)
 	}
-	if s := f.observe(ctx, f.keeper.RedCheckOwed(ctx, a.PR, a.Issue)); s.Kind != bookkeeping.StepNext {
+	if s := f.redOwed(ctx, a.PR, a.Issue); s.Kind != "" {
 		return s
 	}
 	if s := f.observe(ctx, f.keeper.TestBudget(ctx, a.PR, a.Issue)); s.Kind != bookkeeping.StepNext {
@@ -605,9 +1133,6 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 		}
 		return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "base-synced", PR: req.PR, Issue: req.Issue})
 	}
-	if decisionKey(f.e.Config, "verify.qa_mode") != "ci" {
-		return bookkeeping.Step{}
-	}
 	if d.Draft {
 		out, err := f.e.Gate.Do(ctx, "pr-is-draft", args, nil)
 		switch {
@@ -620,6 +1145,9 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 		case provider.ExitCode(err) != 1 || strings.TrimSpace(string(out)) != "ready":
 			return loopError("draft-unverified")
 		}
+	}
+	if decisionKey(f.e.Config, "verify.qa_mode") != "ci" {
+		return bookkeeping.Step{}
 	}
 	if req.QA.QueueCandidate {
 		run.QABeforeCI = true

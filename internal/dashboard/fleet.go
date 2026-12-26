@@ -644,7 +644,7 @@ func (s fleetSource) scan(ctx context.Context, now time.Time, newest map[checkou
 	}
 }
 
-func (s fleetSource) snapshot(ctx context.Context, now time.Time) []fleetRow {
+func (s fleetSource) records(ctx context.Context, now time.Time) []laneRecord {
 	newest := make(map[checkout]laneRecord)
 	runs := sync.OnceValue(func() map[runIdentity]int64 { return drivenRuns(ctx, s.home) })
 	s.scan(ctx, now, newest, runs, true)
@@ -656,9 +656,15 @@ func (s fleetSource) snapshot(ctx context.Context, now time.Time) []fleetRow {
 	slices.SortFunc(keys, func(a, b checkout) int {
 		return cmp.Or(strings.Compare(a.repo, b.repo), strings.Compare(a.worktree, b.worktree))
 	})
-	rows := make([]fleetRow, len(keys))
-	for i, key := range keys {
-		r := newest[key]
+	records := make([]laneRecord,len(keys))
+	for i,key:=range keys {records[i]=newest[key]}
+	return records
+}
+
+func (s fleetSource) snapshot(ctx context.Context, now time.Time) []fleetRow {
+	records:=s.records(ctx,now)
+	rows:=make([]fleetRow,len(records))
+	for i,r := range records {
 		rows[i] = fleetRow{Repo: r.Repo, Issue: r.Issue, PR: r.PR, Stage: r.Stage,
 			Runner: r.Runner, Profile: r.Profile, StartedAt: r.StageStart, UpdatedAt: r.Timestamp}
 	}
@@ -670,8 +676,8 @@ func (s fleetSource) snapshot(ctx context.Context, now time.Time) []fleetRow {
 type fleetFeed struct {
 	source  fleetSource
 	mu      sync.Mutex
-	clients map[chan []byte]struct{}
-	current []byte
+	clients map[chan []byte]bool // true for a remote stream
+	current map[bool][]byte      // the latest frame of either kind
 	stop    context.CancelFunc
 }
 
@@ -689,26 +695,32 @@ func (f *fleetFeed) configure(dir string, vars map[string]string, project string
 	}
 }
 
-func (f *fleetFeed) subscribe() (<-chan []byte, func()) {
+func (f *fleetFeed) subscribe() (<-chan []byte, func()) { return f.join(false) }
+
+// join subscribes a stream. A remote one gets rows without runner and profile,
+// and no frame when nothing else changed.
+func (f *fleetFeed) join(remote bool) (<-chan []byte, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.clients) >= events.MaxSubscribers {
 		return nil, nil
 	}
 	if f.clients == nil {
-		f.clients = make(map[chan []byte]struct{})
+		f.clients = make(map[chan []byte]bool)
+		f.current = make(map[bool][]byte)
 		ctx, stop := context.WithCancel(context.Background())
 		f.stop = stop
 		if f.source.shared != "" || f.source.state != "" {
 			go f.poll(ctx)
 		} else {
-			f.current = []byte("event: fleet\ndata: []\n\n")
+			none := []byte("event: fleet\ndata: []\n\n")
+			f.current[false], f.current[true] = none, none
 		}
 	}
 	ch := make(chan []byte, 1)
-	f.clients[ch] = struct{}{}
-	if f.current != nil {
-		ch <- f.current
+	f.clients[ch] = remote
+	if frame := f.current[remote]; frame != nil {
+		ch <- frame
 	}
 	return ch, func() {
 		f.mu.Lock()
@@ -724,10 +736,18 @@ func (f *fleetFeed) subscribe() (<-chan []byte, func()) {
 func (f *fleetFeed) poll(ctx context.Context) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	var previous []fleetRow
+	previous := make(map[bool][]fleetRow)
 	for ctx.Err() == nil {
 		rows := f.source.snapshot(ctx, time.Now())
-		if previous == nil || !slices.Equal(previous, rows) {
+		for _, remote := range []bool{false, true} {
+			if remote {
+				for i := range rows {
+					rows[i].Runner, rows[i].Profile = "", ""
+				}
+			}
+			if sent, ok := previous[remote]; ok && slices.Equal(sent, rows) {
+				continue
+			}
 			var frame bytes.Buffer
 			frame.WriteString("event: fleet\ndata: ")
 			if err := json.NewEncoder(&frame).Encode(rows); err != nil {
@@ -736,17 +756,20 @@ func (f *fleetFeed) poll(ctx context.Context) {
 			frame.WriteByte('\n')
 			f.mu.Lock()
 			if ctx.Err() == nil {
-				f.current = frame.Bytes()
-				for ch := range f.clients {
+				f.current[remote] = frame.Bytes()
+				for ch, away := range f.clients {
+					if away != remote {
+						continue
+					}
 					select {
 					case <-ch:
 					default:
 					}
-					ch <- f.current
+					ch <- frame.Bytes()
 				}
 			}
 			f.mu.Unlock()
-			previous = rows
+			previous[remote] = slices.Clone(rows)
 		}
 		select {
 		case <-ctx.Done():

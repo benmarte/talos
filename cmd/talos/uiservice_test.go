@@ -103,7 +103,7 @@ func (m *uiTestManager) invoke(ctx context.Context, program string, args ...stri
 		if slices.Contains(args, "--now") {
 			m.job.active = false
 		}
-	case "restart":
+	case "restart", "try-restart", "kickstart":
 		m.job.active = true
 	case "stop":
 		m.job.active = false
@@ -129,6 +129,43 @@ func (m *uiTestManager) invoke(ctx context.Context, program string, args ...stri
 		return "", errors.New("manager refused " + action)
 	}
 	return "", nil
+}
+
+func TestUpgradeOnlyRefreshesItsRunningDashboard(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			m := newUITestManager(t, platform)
+			s := m.s
+			if err := s.refresh(t.Context(), m.exe); err != nil || len(m.calls) > 0 {
+				t.Fatal(err, m.calls)
+			}
+			var out bytes.Buffer
+			if err := s.change(t.Context(), m.exe, &out); err != nil {
+				t.Fatal(err)
+			}
+			m.calls = nil
+			if err := s.refresh(t.Context(), m.exe+"-elsewhere"); err != nil || len(m.calls) > 0 {
+				t.Fatal(err, m.calls)
+			}
+			if err := s.refresh(t.Context(), m.exe); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"show", "try-restart"}
+			if platform == "darwin" {
+				want = []string{"print", "kickstart"}
+			}
+			if !slices.Equal(m.calls, want) {
+				t.Fatal(m.calls)
+			}
+			m.calls = nil
+			if err := os.WriteFile(filepath.Join(s.home, "ui.stopped"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.refresh(t.Context(), m.exe); err != nil || len(m.calls) > 0 {
+				t.Fatal(err, m.calls)
+			}
+		})
+	}
 }
 
 func TestUIServiceLifecycle(t *testing.T) {

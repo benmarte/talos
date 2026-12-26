@@ -81,7 +81,11 @@ func (s *hostedSweep) do(ctx context.Context, verb string, args []string, body [
 	ctx = provider.WithNotices(ctx, func(line string) {
 		io.WriteString(s.diag, bookkeeping.Render([]bookkeeping.Line{{Key: "note", Value: "sweep=" + verb + " msg=" + line}}))
 	})
-	return s.e.Gate.Do(ctx, verb, args, body)
+	out, err := s.e.Gate.Do(ctx, verb, args, body)
+	if err != nil && ctx.Err() == nil && s.e.filePlan() {
+		planNote(s.diag, "sweep", verb, err.Error()) // such as a missing plan file
+	}
+	return out, err
 }
 
 // A provider throttle ends this pass, including when the throttled operation
@@ -121,7 +125,11 @@ func (s *hostedSweep) run(ctx context.Context, keep []int) {
 	}
 	var plan *sweepPlan
 	if err == nil {
-		plan = readSweepIssues(data)
+		if s.e.filePlan() {
+			plan = readPlanItems(data)
+		} else {
+			plan = readSweepIssues(data)
+		}
 	}
 	if plan == nil {
 		fmt.Fprintln(s.out, "warn reason=issues-unlisted")
@@ -237,7 +245,7 @@ func (s *hostedSweep) heal(ctx context.Context, plan *sweepPlan) bool {
 func (s *hostedSweep) healOne(ctx context.Context, plan *sweepPlan, issue *sweepIssue, pr int, member bool) bool {
 	issue.attempted = true
 	fmt.Fprintf(s.out, "heal=%d pr=%d\n", issue.Number, pr)
-	err := s.e.healMerged(ctx, s.lock, pr, issue.Number, member, s.out, s.diag)
+	err := s.e.healMerged(withNoteKey(ctx, "sweep"), s.lock, pr, issue.Number, member, s.out, s.diag)
 	if err == nil {
 		delete(plan.open, issue.Number)
 	}

@@ -1,0 +1,1 @@
+.live-lost{position:fixed;left:12px;bottom:12px;z-index:60;max-width:calc(100vw - 24px);margin:0;padding:8px 14px;border-radius:var(--r-md);background:var(--redo-bg);border:1px solid var(--rail);color:var(--redo);font:600 0.875rem var(--sans)}

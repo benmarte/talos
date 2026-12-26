@@ -2,11 +2,14 @@ package talos
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +112,54 @@ func TestMaterializeCleanupRejectsReplacement(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("replacement removed: %v", err)
+	}
+}
+
+// The released schema file stays as it is; only what the command serves and
+// installs gains the native dashboard keys.
+func TestSettingsSchemaAddsOnlyTheDashboardKeys(t *testing.T) {
+	var native, release map[string]any
+	if err := json.Unmarshal(SettingsSchema(), &native); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(releaseSchema, &release); err != nil {
+		t.Fatal(err)
+	}
+	at := func(doc map[string]any, path ...string) map[string]any {
+		for _, key := range path {
+			doc, _ = doc["properties"].(map[string]any)[key].(map[string]any)
+		}
+		return doc
+	}
+	describes := func(want string, path ...string) {
+		t.Helper()
+		if text, _ := at(native, path...)["description"].(string); !strings.HasPrefix(text, machineKey+" ") || !strings.Contains(text, want) {
+			t.Errorf("%q is described as %q", path, text)
+		}
+	}
+	describes("7410 when unset", "dashboard", "port")
+	describes("usually 7411", "dashboard", "remote", "port")
+	describes("email_verified", "dashboard", "remote", "emails")
+	describes("off when unset", "dashboard", "remote")
+	describes("Bearer", "dashboard", "remote", "assertion_header")
+	describes("exact https:// issuer", "dashboard", "remote", "issuer")
+	// Taking the additions out again leaves the release.
+	remote := at(native, "dashboard", "remote")["properties"].(map[string]any)
+	delete(remote, "issuer")
+	delete(remote, "assertion_header")
+	var plain func(map[string]any)
+	plain = func(node map[string]any) {
+		if text, ok := node["description"].(string); ok && strings.HasPrefix(text, machineKey) {
+			node["description"] = machineKey
+		}
+		for _, child := range node {
+			if next, ok := child.(map[string]any); ok {
+				plain(next)
+			}
+		}
+	}
+	plain(at(native, "dashboard"))
+	if !reflect.DeepEqual(native, release) {
+		t.Error("the settings schema differs from the release beyond the dashboard keys")
 	}
 }

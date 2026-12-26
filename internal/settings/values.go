@@ -1089,9 +1089,10 @@ var (
 	reference = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
 	// secretish is --show's rule for the name of a key the table lacks.
 	secretish = regexp.MustCompile(`(?i)token|secret|passw|webhook|api_?key|bot_?key|credential|private`)
-	// userInfo finds a URL that carries a user name or password, a password
-	// with a space or a quote in it included.
-	userInfo = regexp.MustCompile(`://[^/?#]*@`)
+	// Treat malformed authority boundaries conservatively. A slash, quote
+	// or fragment inside an unescaped password is not a safe place to stop.
+	userInfo = regexp.MustCompile(`://[^\r\n]*@`)
+	bearer = regexp.MustCompile(`(?i)\bbearer[ \t]+[^\s"']+`)
 	// quotedUserInfo is the same inside a sentence.
 	quotedUserInfo = regexp.MustCompile(`://[^/?#\s"']*@`)
 	// assigned finds a secret inside a longer string, such as a runner's
@@ -1118,6 +1119,7 @@ func scrub(text string) string {
 	for _, shape := range secretShapes {
 		text = shape.rx.ReplaceAllString(text, "${1}"+Masked)
 	}
+	text = bearer.ReplaceAllString(text, Masked)
 	return quotedUserInfo.ReplaceAllString(text, "://"+Masked+"@")
 }
 
@@ -1169,7 +1171,7 @@ func (s *Schema) hidden(path []string, value any) bool {
 	case *object, []any, bool:
 		return false
 	case string:
-		if secretShape(v) != "" || strings.HasPrefix(v, "env:") || userInfo.MatchString(v) || assigned.MatchString(v) {
+		if secretShape(v) != "" || strings.HasPrefix(v, "env:") || userInfo.MatchString(v) || assigned.MatchString(v) || bearer.MatchString(v) {
 			return true
 		}
 	}

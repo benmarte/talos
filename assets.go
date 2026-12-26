@@ -2,12 +2,15 @@
 package talos
 
 import (
+	"bytes"
 	"embed"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -17,11 +20,58 @@ import (
 var assets embed.FS
 
 //go:embed talos.pipeline.schema.json
-var settingsSchema []byte
+var releaseSchema []byte
 
 // SettingsSchema is the shipped settings schema, separate from the files
 // materialized for each agent. Callers must not modify the returned bytes.
-func SettingsSchema() []byte { return settingsSchema }
+// It is the v0.29.0 schema, whose file stays as released, with the dashboard
+// keys that the native command adds or explains.
+func SettingsSchema() []byte { return settingsSchema() }
+
+const machineKey = "One choice per machine: honoured only at the top level of the user-level file."
+
+var settingsSchema = sync.OnceValue(func() []byte {
+	head, rest, ok := bytes.Cut(releaseSchema, []byte("\n    \"dashboard\": {\n"))
+	section, tail, end := bytes.Cut(rest, []byte("\n    },\n"))
+	if !ok || !end {
+		panic("talos: the settings schema has no dashboard section")
+	}
+	text := string(section)
+	// Each note extends the description of one key. The first sentence states
+	// the key's scope and is read by the settings pages.
+	describe := func(indent, key, note string) {
+		at := "\n" + indent + `"` + key + `": {`
+		before, after, found := strings.Cut(text, at)
+		if !found || !strings.Contains(after, machineKey) {
+			panic("talos: the settings schema does not describe dashboard " + key)
+		}
+		text = before + at + strings.Replace(after, machineKey, machineKey+" "+note, 1)
+	}
+	const local, remote = "        ", "            "
+	describe(local, "port", "The editor's port on 127.0.0.1, 1024-65535; 7410 when unset. --port N outranks it. A busy port is an error, never another port.")
+	describe(remote, "port", "The separate read-only listener on 127.0.0.1, 1024-65535, usually 7411; never dashboard.port. A tunnel or proxy points here, not at the editor.")
+	describe(remote, "team", "Cloudflare Access only: the team name. Not together with issuer.")
+	describe(remote, "aud", "The exact audience of the tokens: the Access application's AUD tag, or the one your issuer writes for this dashboard.")
+	describe(remote, "emails", "The addresses that may look. With issuer, the token must also say email_verified: true.")
+	describe(remote, "certs_url", "Where the RS256 signing keys (JWKS) are read: https:// or file:///. Required with issuer; that file must be readable by its owner only.")
+	// The section's own description is the last one.
+	at := strings.LastIndex(text, machineKey) + len(machineKey)
+	text = text[:at] + " Read-only pages for a signed-in edge, off when unset. Use team for Cloudflare Access, or issuer, certs_url and assertion_header for another edge." + text[at:]
+	certs, after, found := strings.Cut(text, "\n"+remote+"\"certs_url\": {")
+	entry, after, closed := strings.Cut(after, "\n"+remote+"}")
+	if !found || !closed {
+		panic("talos: the settings schema has no dashboard.remote.certs_url")
+	}
+	added := ""
+	for _, key := range [][2]string{
+		{"issuer", "Another secure edge than Cloudflare Access: the exact https:// issuer (iss) of its RS256 tokens. Not together with team."},
+		{"assertion_header", "With issuer: Authorization (a Bearer token), or the name of the one header in which your proxy passes the token."},
+	} {
+		added += ",\n" + remote + `"` + key[0] + "\": {\n" + remote + "  \"type\": \"string\",\n" + remote + `  "description": "` + machineKey + " " + key[1] + "\"\n" + remote + "}"
+	}
+	text = certs + "\n" + remote + "\"certs_url\": {" + entry + "\n" + remote + "}" + added + after
+	return slices.Concat(head, []byte("\n    \"dashboard\": {\n"), []byte(text), []byte("\n    },\n"), tail)
+})
 
 // Assets returns the read-only shipped files, rooted at agents/ and templates/.
 func Assets() fs.FS { return assets }

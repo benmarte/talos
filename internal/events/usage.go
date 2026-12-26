@@ -223,20 +223,21 @@ func usageOwner(repos map[string]*usageRepo, brief, cwd string) *usageRepo {
 	return hit
 }
 
-func usageRole(meta Event, brief string) string {
-	valid := func(s string) bool {
-		switch s {
-		case "validator", "pm", "planner", "designer", "developer", "qa", "reviewer", "security", "docs", "adversarial":
-			return true
-		}
-		return false
+func usageRoleName(s string) bool {
+	switch s {
+	case "validator", "pm", "planner", "designer", "developer", "qa", "reviewer", "security", "docs", "adversarial":
+		return true
 	}
+	return false
+}
+
+func usageRole(meta Event, brief string) string {
 	kind, _ := meta.Text("agentType")
 	kind = strings.TrimPrefix(kind, "talos:")
-	if valid(kind) {
+	if usageRoleName(kind) {
 		return kind
 	}
-	if m := briefRole.FindStringSubmatch(brief); m != nil && valid(strings.ToLower(m[1])) {
+	if m := briefRole.FindStringSubmatch(brief); m != nil && usageRoleName(strings.ToLower(m[1])) {
 		return strings.ToLower(m[1])
 	}
 	return "other"
@@ -525,7 +526,12 @@ func (s *usageStats) apply(ctx context.Context, path string, records []*usageRec
 		}
 		size = info.Size()
 		at := newCursor()
-		tail, _, err := scanRows(io.NewSectionReader(f, 0, size), at, x.add)
+		tail, _, err := scanRows(io.NewSectionReader(f, 0, size), at, func(row Event) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return x.add(row)
+		})
 		if err != nil || !unchanged(path, info) {
 			return
 		}

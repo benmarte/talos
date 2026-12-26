@@ -232,8 +232,9 @@ func TestRetryNoticePerBlock(t *testing.T) {
 	f, _ := retryFixture(0)
 	var notices int
 	// A hosted engine outside a checkout is read-only, even for debug notices.
-	f.e = openEngine(t, t.TempDir(), `{"vcs":{"provider":"file"}}`, func(line string) {
-		if strings.Contains(line, "event=blocked") {
+	// Debug mode prints one payload per configured sink and starts no command.
+	f.e = openEngine(t, t.TempDir(), `{"vcs":{"provider":"file"},"notifications":{"cmd":"exit 1"}}`, func(line string) {
+		if strings.Contains(line, "[pipeline-notify DEBUG] CMD ") && strings.Contains(line, `{"event": "blocked", `) {
 			notices++
 		}
 	}, "PIPELINE_NOTIFY_DEBUG=1")

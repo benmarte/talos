@@ -49,23 +49,39 @@ func parseQuality(args []string, now time.Time) (qualityOptions, error) {
 	default:
 		return opt, invalid
 	}
+	// The schedule parser accepts only long flags. In particular,
+	// --dry-run=false must not turn a malformed preview into a paid run.
+	for _, arg := range args[1:] {
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") ||
+			strings.HasPrefix(arg, "--dry-run=") || strings.HasPrefix(arg, "--install=") {
+			return opt, invalid
+		}
+	}
 	flags := flag.NewFlagSet("quality", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	decimal := func(name string, dest *int) {
+		flags.Func(name, "", func(value string) error {
+			n, err := strconv.Atoi(value)
+			*dest = n
+			return err
+		})
+	}
 	weekday := "fri"
 	days := 7
 	if opt.cmd == "schedule" {
 		flags.StringVar(&weekday, "weekday", "fri", "")
 		flags.StringVar(&p.Anchor, "anchor", "", "")
-		flags.IntVar(&days, "every-days", 7, "")
+		decimal("every-days", &days)
 		flags.StringVar(&p.At, "at", "17:00", "")
 		flags.BoolVar(&opt.install, "install", false, "")
 	} else {
-		flags.IntVar(&days, "days", 7, "")
+		decimal("days", &days)
 		flags.BoolVar(&opt.preview, "dry-run", false, "")
 	}
 	flags.StringVar(&p.Role, "role", "", "")
 	flags.StringVar(&p.Scorer, "scorer", "", "")
-	flags.IntVar(&p.Limit, "limit", 3, "")
+	p.Limit = 3
+	decimal("limit", &p.Limit)
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 		return opt, invalid
 	}
@@ -282,9 +298,9 @@ func qualityCommand(ctx context.Context, opt qualityOptions, now time.Time, time
 		env.Quality.Installed = len(units) == len(timer.paths)
 		return analytics.Run(env, "quality", []string{"status"}, out, diag), nil
 	}
-	cfg, code := loadConfig(ctx, lanes.GitEnv(os.Environ()), diag, true)
+	cfg, code := loadConfig(ctx, lanes.GitEnv(pipelineEnvironment(false)), diag, true)
 	if code != 0 {
-		return code, nil
+		return pipelineStop(out, "config-unreadable", 1), nil
 	}
 	repo, _ := cfg.Text("vcs.repo")
 	enabled, _ := cfg.Text("events.enabled")

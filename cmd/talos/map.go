@@ -62,25 +62,35 @@ func runMap(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if code != 0 {
 		return pipelineStop(stdout, "config-unreadable", 1)
 	}
-	project, err := projectmap.Resolve(ctx, ".", env, cfg)
-	if err != nil {
-		return fail(err)
-	}
+	// The provider answers first. A failed collect is what the operator must
+	// hear about, also where this checkout has no page to draw yet.
+	var state *router.State
+	var e *engine.Engine
 	if refresh {
-		e, err := engine.Open(ctx, ".", env, cfg, func(line string) { fmt.Fprintln(stderr, line) })
+		var err error
+		e, err = engine.Open(ctx, ".", env, cfg, func(line string) { fmt.Fprintln(stderr, line) })
 		if err != nil {
 			return pipelineStop(stdout, "state-unavailable", 1)
 		}
-		state, err := e.Collect(ctx, 0)
+		state, err = e.Collect(ctx, 0)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fail(ctx.Err())
+			}
+			if note := engine.CollectNote("map", err); note != "" {
+				fmt.Fprintln(stderr, note)
 			}
 			if stop := router.StopFor(err); stop != nil && stop.Reason == router.StopStateUnavailable {
 				return stateFailure(stdout, err)
 			}
 			return pipelineStop(stdout, "state-unavailable", 1)
 		}
+	}
+	project, err := projectmap.Resolve(ctx, ".", env, cfg)
+	if err != nil {
+		return fail(err)
+	}
+	if refresh {
 		if err = refreshMap(ctx, project, state, e.Provider.Do, stderr); err != nil {
 			return fail(err)
 		}

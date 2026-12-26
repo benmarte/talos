@@ -31,17 +31,32 @@ import (
 // A single log spans all providers and pools in a stage. A retry and the
 // eventual stage_complete must never account for the same attempt twice.
 type stageLog struct {
-	e         *Engine
-	ctx       context.Context
-	req       prompt.Request
-	dir       string
-	env       []string
-	pending   runner.Attempt
-	observers []*stageObserver
-	state     string
-	envFile   bool
-	fleet     *dashboard.FleetWriter
-	lane      dashboard.FleetLane
+	e               *Engine
+	ctx             context.Context
+	req             prompt.Request
+	dir             string
+	env             []string
+	pending         runner.Attempt
+	standaloneCheck func(context.Context) error
+	observers       []*stageObserver
+	state           string
+	envFile         bool
+	fleet           *dashboard.FleetWriter
+	lane            dashboard.FleetLane
+}
+
+func (l *stageLog) check(ctx context.Context) error {
+	if l.standaloneCheck != nil {
+		return l.standaloneCheck(ctx)
+	}
+	return config.CheckRun(ctx, l.dir, l.env)
+}
+
+func (l *stageLog) issue() *int64 {
+	if l.req.Issue == 0 {
+		return nil
+	}
+	return events.Count(int64(l.req.Issue))
 }
 
 func (l *stageLog) pr() *int64 {
@@ -80,7 +95,7 @@ func (l *stageLog) append(ctx context.Context, row events.Event) {
 }
 
 func (l *stageLog) post(stage events.Stage, hook bool) {
-	stage.Issue, stage.Repo = events.Count(int64(l.req.Issue)), l.repo()
+	stage.Issue, stage.Repo = l.issue(), l.repo()
 	row := events.PostStage(stage, l.identity(), time.Now())
 	l.append(l.ctx, row)
 	if hook {
@@ -202,14 +217,14 @@ func (l *stageLog) complete(result runner.Result) {
 	}
 }
 
-// Commands here come only from the sealed configuration. Argument and payload
+// Commands here come only from the guarded configuration. Argument and payload
 // data never become shell syntax. Use the stage's working directory and env,
 // not the driver's process globals, including for the optional hooks.
 func (l *stageLog) command(ctx context.Context, command string, env []string, timeout time.Duration, payload []byte) ([]byte, error) {
 	if command == "" {
 		return nil, nil
 	}
-	if err := config.CheckRun(ctx, l.dir, l.env); err != nil {
+	if err := l.check(ctx); err != nil {
 		return nil, err
 	}
 	var out bytes.Buffer
@@ -259,7 +274,7 @@ func (l *stageLog) start(req *runner.Request) error {
 	}
 	if command, _ := l.e.Config.Text("hooks.pre_dispatch"); command != "" {
 		hint := strings.FieldsFunc(envValue(l.env, "TALOS_FILES_HINT"), func(r rune) bool { return r == '\n' })
-		payload, err := (events.PreDispatch{Role: l.req.Role, Issue: events.Count(int64(l.req.Issue)), PR: l.pr(),
+		payload, err := (events.PreDispatch{Role: l.req.Role, Issue: l.issue(), PR: l.pr(),
 			Repo: l.repo(), BaseBranch: l.e.Base, WorktreePath: l.dir, FilesHint: hint}).Payload()
 		if err == nil {
 			if block := events.ContextBlock(l.hook(command, payload)); block != "" {
@@ -270,7 +285,7 @@ func (l *stageLog) start(req *runner.Request) error {
 	if block := l.previousFindings(); block != "" {
 		req.Context = append(req.Context, block)
 	}
-	if err := config.CheckRun(l.ctx, l.dir, l.env); err != nil {
+	if err := l.check(l.ctx); err != nil {
 		l.stop()
 		return err
 	}
@@ -311,8 +326,11 @@ var observerVariable = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 func (l *stageLog) startObservers() error {
 	raw, _ := l.e.Config.Get("observers")
 	configured, _ := raw.([]any)
-	if len(configured) == 0 {
+	if len(configured) == 0 || l.req.Issue == 0 {
 		return nil
+	}
+	if l.e.Lanes == nil {
+		return events.ErrNoRepository
 	}
 	state, err := l.e.Lanes.StateDir(l.ctx)
 	if err != nil {
@@ -579,7 +597,7 @@ func (l *stageLog) finish() error {
 	}
 	l.stop()
 	l.report(filepath.Join(l.state, "last.json"), last)
-	if sections.Len() > 0 && decisionKey(l.e.Config, "comments.enabled") == "true" && config.CheckRun(l.ctx, l.dir, l.env) == nil {
+	if sections.Len() > 0 && decisionKey(l.e.Config, "comments.enabled") == "true" && l.check(l.ctx) == nil {
 		body := sections.String()
 		if _, err := l.e.Gate.Do(l.ctx, "comment-issue", []string{strconv.Itoa(l.req.Issue), "--body-file", "-"}, []byte(body+"\n<!-- talos:observer-findings -->\n")); err != nil {
 			l.warn("observer issue comment failed")

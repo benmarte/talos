@@ -3,7 +3,6 @@ package dashboard
 import (
 	"context"
 	"crypto/subtle"
-	_ "embed"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -15,9 +14,6 @@ import (
 	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/settings"
 )
-
-//go:embed settings.html
-var settingsHTML []byte
 
 // Options binds a local dashboard to the invocation's checkout and user home.
 // A read-only server never accepts settings changes, including profile swaps.
@@ -62,14 +58,7 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 		return errors.New("settings require an absolute TALOS_HOME or HOME")
 	}
 	if opt.AllowWrites {
-		for _, key := range []string{"TALOS_RUN_POLICY", "TALOS_RUN_SEAL", "TALOS_RUN_PROJECT", "TALOS_RUN_BASE_BLOB", "TALOS_RUN_DRAFT", "TALOS_RUN_PID", "TALOS_DISPATCH_ID"} {
-			if _, present := vars[key]; present {
-				return errors.New("cannot enable dashboard writes inside a run")
-			}
-		}
-		if vars["TALOS_RESULT_READONLY"] == "1" {
-			return errors.New("reason=result-readonly")
-		}
+		if err:=opt.operator();err!=nil{return err}
 	}
 	d.runs.Home = home
 	global := filepath.Join(home, "talos.pipeline.json")
@@ -89,19 +78,23 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 	d.fleet.configure(dir, vars, slug)
 	// Re-resolve after every save. In particular the original checkout's
 	// PIPELINE_CONFIG must never leak into a different project's view.
-	env = slices.DeleteFunc(env, func(v string) bool {
-		return strings.HasPrefix(v, "PIPELINE_CONFIG=") || strings.HasPrefix(v, "PIPELINE_REPO=")
-	})
-	env = slices.Clip(env)
+	env=slices.Clip(slices.DeleteFunc(env,func(v string)bool{return strings.HasPrefix(v,"PIPELINE_CONFIG=")}))
+	other:=make([]string,0,len(env))
+	for _,v:=range env{
+		key,_,_:=strings.Cut(v,"=")
+		if !config.CheckoutVariable(key){other=append(other,v)}
+	}
+	other=slices.Clip(other)
 	effective := func(ctx context.Context, p *settings.Project) (settings.Lookup, error) {
 		var current *config.Config
 		var err error
 		if p == nil {
-			current, err = config.LoadGlobal(ctx, dir, env)
+			current, err = config.LoadGlobal(ctx, dir, other)
 		} else {
-			selected := env
+			selected := other
+			if project!=nil&&project.Slug==p.Slug&&project.Root==p.Root{selected=env}
 			if p.Pointed || filepath.Join(p.Root, "talos.pipeline.json") != p.Path {
-				selected = append(env, "PIPELINE_CONFIG="+p.Path)
+				selected = append(selected, "PIPELINE_CONFIG="+p.Path)
 			}
 			current, err = config.Load(ctx, p.Root, selected)
 		}
@@ -118,13 +111,18 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 	if err != nil {
 		return err
 	}
-	d.projects = projectAccess{store: store, env: env}
+	d.projects = projectAccess{store: store, env: env,other:other}
+	if project!=nil {d.projects.root=project.Root}
 	d.info.CSRF, d.info.Writable = token(), opt.AllowWrites
 	d.info.Managed = opt.Managed
-	d.settings, err = settings.NewHandler(store, settings.HandlerOptions{
-		Authorized: d.authorized, BasePath: "/api/settings", AllowWrites: opt.AllowWrites,
+	handler:=settings.HandlerOptions{
+		Authorized: d.authorized, AllowWrites: opt.AllowWrites,
 		Origins:   []string{"http://" + d.host, "http://" + d.localhost},
 		CSRFToken: func(*http.Request) string { return d.info.CSRF },
-	})
+	}
+	d.editor,err=settings.NewHandler(store,handler)
+	if err!=nil{return err}
+	handler.BasePath="/api/settings"
+	d.settings,err=settings.NewHandler(store,handler)
 	return err
 }
