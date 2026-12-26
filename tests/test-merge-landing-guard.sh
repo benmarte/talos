@@ -100,37 +100,87 @@ done
 
 printf '%s\n' '{"vcs":{"provider":"gitlab","repo":"acme/widget"}}' > talos.pipeline.json
 export STUB_GITLAB_MR_VIEW='{"iid":9,"state":"opened","sha":"'"$head"'","target_branch":"main","labels":[]}'
+gl_writes() { grep -cE 'mr merge|merge_requests/9/merge' "$GH_LOG"; }
 reset_trace
 STUB_GITLAB_ISSUE_VIEW='{"iid":5,"state":"opened","labels":["bug"]}' merge
-assert_eq '5 0' "$rc $(grep -c 'mr merge' "$GH_LOG")" 'GitLab issue-only edit prevents a merge'
-STUB_GITLAB_ISSUE_VIEW='{"iid":5,"state":"opened","labels":[]}' merge
-assert_eq_ctx '0 1' "$rc $(grep -c "mr merge 9 --sha $head --auto-merge=false" "$GH_LOG")" 'GitLab must not defer a guarded write to a future pipeline' "$(cat err)"
+assert_eq '5 0' "$rc $(gl_writes)" 'GitLab issue-only edit prevents a merge'
+export STUB_GITLAB_ISSUE_VIEW='{"iid":5,"state":"opened","labels":[]}'
+STUB_GITLAB_MR_VIEW="${STUB_GITLAB_MR_VIEW%\}}"',"merge_when_pipeline_succeeds":true,"head_pipeline":{"status":"running"}}' merge
+assert_eq '5 0' "$rc $(gl_writes)" 'GitLab refuses an armed auto-merge whose pipeline is unfinished'
+merge
+assert_eq_ctx '0 1 1' "$rc $(gl_writes) $(grep -c "api --include --method PUT projects/acme%2Fwidget/merge_requests/9/merge -f sha=$head -F auto_merge=false" "$GH_LOG")" \
+  'GitLab must not defer a guarded write to a future pipeline' "$(cat err)"
+reset_trace
+STUB_GITLAB_MR_VIEW="${STUB_GITLAB_MR_VIEW%\}}"',"merge_when_pipeline_succeeds":true}' merge
+assert_eq '5 0' "$rc $(gl_writes)" 'an unknown pipeline state does not disarm an existing auto-merge'
+printf '%s\n' '{"vcs":{"provider":"gitlab","repo":"https://git.example.test:8443/acme/widget.git"}}' > talos.pipeline.json
+merge
+assert_eq_ctx '0 1' "$rc $(grep -c 'projects/acme%2Fwidget/merge_requests/9/merge .*-R https://git.example.test:8443/acme/widget.git' "$GH_LOG")" \
+  'a guarded GitLab merge targets the configured host and port, not the checkout host' "$(cat err)"
+printf '%s\n' '{"vcs":{"provider":"gitlab","repo":"acme/widget"}}' > talos.pipeline.json
+
+# <exit>|<answer>: only the HTTP status of the merge request proves a refusal.
+# The exit code and the error text of glab claim one in every row.
+for row in '5|405:{"message":"405 Method Not Allowed"}' '5|422:{"message":"Branch cannot be merged"}' \
+           '5|401:{}' '5|403:{}' '1|409:{"message":"409 Conflict: Resource lock"}' '1|408:{}' \
+           '1|503:HTTP/2.0 405 Method Not Allowed' '1|none' \
+           '6|200:{"iid":9,"state":"opened","merge_when_pipeline_succeeds":true}' '6|202:{}' \
+           '6|200:{"iid":8,"state":"merged"}' '6|200:HTTP/2.0 405 Method Not Allowed'; do
+  for raw in 5 7; do
+    [ "$raw" = 5 ] || [ "${row#*|}" = none ] || continue
+    reset_trace
+    STUB_GITLAB_MERGE_RESPONSE="${row#*|}" STUB_GITLAB_MERGE_RC="$raw" \
+      STUB_GITLAB_MERGE_ERR='glab: 405 Method Not Allowed (HTTP 405), HTTP 429 rate limited' merge
+    assert_eq_ctx "${row%%|*} 1" "$rc $(gl_writes)" "GitLab answer ${row#*|} (glab exit $raw) exits ${row%%|*} after one write" "$(cat err)"
+  done
+done
 
 printf '%s\n' '{"vcs":{"provider":"azure","repo":"acme/widget","azure":{"org_url":"https://dev.azure.com/acme","project":"demo"}}}' > talos.pipeline.json
 export STUB_AZURE_PR_9='{"pullRequestId":9,"status":"active","lastMergeSourceCommit":{"commitId":"'"$head"'"},"targetRefName":"refs/heads/main"}'
 export STUB_AZURE_PR_LABELS='{"value":[]}'
+az_writes() { cat "$GH_LOG" "$CURL_LOG" | grep -cE $'\\[patch\\]|\tPATCH$'; }
 reset_trace
 STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.State":"Active","System.Tags":"bug; pipeline:blocked"}}' merge
-assert_eq '5 0' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'Azure work-item tags prevent a stale completion'
+assert_eq '5 0' "$rc $(az_writes)" 'Azure work-item tags prevent a stale completion'
 for fields in '{}' '{"System.State":null}' '{"System.State":1}' '{"System.State":" "}' \
               '{"System.State":"Closed"}' '{"System.State":"Done"}' '{"System.State":"Removed"}' \
               '{"System.State":" closed "}'; do
   reset_trace
   STUB_AZURE_WORKITEM_JSON="{\"id\":5,\"fields\":$fields}" merge
-  assert_eq '5 0' "$rc $(grep -c '\[patch\]' "$GH_LOG")" "Azure refuses terminal or unreadable state: $fields"
+  assert_eq '5 0' "$rc $(az_writes)" "Azure refuses terminal or unreadable state: $fields"
 done
 STUB_AZURE_WORKITEM_SHOW_FAIL=1 merge
-assert_eq '5 0' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'Azure refuses a failed work-item read'
-reset_trace
-TALOS_MERGE_ISSUE_LABELS=$'bug\nui' STUB_AZURE_PR_PATCH_RESPONSE='{"pullRequestId":9,"status":"completed"}' merge
-assert_eq_ctx '0 1' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'Azure New work item with matching tags can land' "$(cat err)"
-reset_trace
+assert_eq '5 0' "$rc $(az_writes)" 'Azure refuses a failed work-item read'
+reset_trace '{"pullRequestId":9,"status":"completed"}'
+TALOS_MERGE_ISSUE_LABELS=$'bug\nui' merge
+assert_eq_ctx '0 1' "$rc $(az_writes)" 'Azure New work item with matching tags can land' "$(cat err)"
 export STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.State":"In Progress","System.Title":"no tags"}}'
-STUB_AZURE_PR_PATCH_RESPONSE='{"pullRequestId":9,"status":"active"}' merge
-assert_eq '6 1' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'an asynchronous Azure acknowledgement is not a confirmed landing'
+reset_trace '{"pullRequestId":9,"status":"active"}'
+merge
+assert_eq '6 1' "$rc $(az_writes)" 'an asynchronous Azure acknowledgement is not a confirmed landing'
+reset_trace '{"pullRequestId":9,"status":"completed"}'
+merge
+assert_eq_ctx '0 1 1' "$rc $(az_writes) $(grep -c "/pullRequests/9?api-version=7.1.*lastMergeSourceCommit.*$head" "$CURL_LOG")" 'Azure completes a matching PR with its source commit condition' "$(cat err)"
+
+# As for GitLab: the status, or the error type of a 409, and never the message.
+for row in '5|400:{}' '5|401:{}' '5|403:{"message":"TF401027: You need permission"}' '5|404:{}' \
+           '5|409:{"typeKey":"GitPullRequestStaleException"}' \
+           '1|409:{"message":"HTTP 403 GitPullRequestStaleException","typeKey":"OtherException"}' '1|409:not json' \
+           '1|302:{}' '1|503:{"message":"HTTP 403 Forbidden"}' '6|202:{}' '6|200:HTTP/1.1 403 Forbidden'; do
+  reset_trace "${row#*|}"
+  merge
+  assert_eq_ctx "${row%%|*} 1" "$rc $(az_writes)" "Azure answer ${row#*|} exits ${row%%|*} after one write" "$(cat err)"
+done
+for raw in 5 7 28; do
+  reset_trace
+  STUB_CURL_FAIL_METHOD=PATCH STUB_CURL_FAIL_RC="$raw" merge
+  assert_eq '1 1' "$rc $(az_writes)" "a lost Azure reply (curl exit $raw) keeps the landing pending"
+done
 reset_trace
-STUB_AZURE_PR_PATCH_RESPONSE='{"pullRequestId":9,"status":"completed"}' merge
-assert_eq_ctx '0 1' "$rc $(grep -c "^AZ BODY: .*lastMergeSourceCommit.*$head" "$GH_LOG")" 'Azure completes a matching PR with its source commit condition' "$(cat err)"
+STUB_AZURE_TOKEN_FAIL=1 merge
+assert_eq '5 0' "$rc $(az_writes)" 'a missing Azure token is a refusal before the write'
+AZ_STUB_NO_EXT=1 merge
+assert_eq '5 0' "$rc $(az_writes)" 'a missing Azure extension is a refusal before the write'
 
 # A different Azure target must not inherit a pending landing for the same PR.
 scope() {
@@ -150,4 +200,7 @@ for defaults in "${STUB_AZURE_CONFIGURE_LIST/acme/other}" "${STUB_AZURE_CONFIGUR
 done
 (STUB_AZURE_CONFIGURE_LIST='project = demo' scope >/dev/null)
 assert_eq 1 "$?" 'missing Azure organization prevents recovery'
+reset_trace
+STUB_AZURE_CONFIGURE_LIST='project = demo' merge
+assert_eq '5 0' "$rc $(az_writes)" 'an unresolved Azure repository is a refusal before the write'
 finish

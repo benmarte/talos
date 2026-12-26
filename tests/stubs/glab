@@ -490,6 +490,19 @@ open(os.environ["F"], "w").write("".join(json.dumps(r) + "\n" for r in rows))
     fi
     printf '{}\n'
     exit 0 ;;
+  "api --include --method PUT projects/"*"/merge_requests/"*"/merge "*)
+    # Guarded merge-pr. As the real glab: status line, headers, blank line and body
+    # on stdout for every HTTP answer, exit 1 for a non-2xx.
+    # STUB_GITLAB_MERGE_RESPONSE=<status>:<body> (unset: merged), or `none` for no
+    # HTTP answer, which exits STUB_GITLAB_MERGE_RC. STUB_GITLAB_MERGE_ERR is stderr.
+    [ -z "${STUB_GITLAB_MERGE_ERR:-}" ] || printf '%s\n' "$STUB_GITLAB_MERGE_ERR" >&2
+    _mg_n="${args#*/merge_requests/}"; _mg_n="${_mg_n%%/*}"
+    _mg="${STUB_GITLAB_MERGE_RESPONSE:-}"
+    [ -n "$_mg" ] || _mg="200:{\"iid\":$_mg_n,\"state\":\"merged\"}"
+    [ "$_mg" != none ] || exit "${STUB_GITLAB_MERGE_RC:-1}"
+    printf 'HTTP/2.0 %s Stub\r\nContent-Type: application/json\r\n\r\n%s\n' "${_mg%%:*}" "${_mg#*:}"
+    case "$_mg" in 2??:*) exit 0 ;; esac
+    exit 1 ;;
   "api --method PUT projects/"*"/merge_requests/"*)
     # edit-pr-body (#762): log the --input file (the JSON body) to GH_LOG as
     # `GLAB BODY: ...`. STUB_GITLAB_API_FAIL=1 fails the write.

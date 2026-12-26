@@ -357,16 +357,17 @@
 #                                             no provider call, --dry-run too).
 #                                             github: the merge PUT's `sha` (a moved
 #                                             head is a 409, exit 1, branch kept);
-#                                             gitlab: `glab mr merge --sha`; azure:
-#                                             az rest PATCH with lastMergeSourceCommit
+#                                             gitlab: guarded API PUT with sha, else
+#                                             `glab mr merge --sha`; azure: REST
+#                                             PATCH with lastMergeSourceCommit
 #                                             and the same completionOptions; file:
 #                                             ignored. Without it: unchanged.
 #                                             Driver snapshots (TALOS_MERGE_ISSUE,
 #                                             *_PR_LABELS, *_ISSUE_LABELS, and for
 #                                             a queue *_BASE_SHA and *_TREE) also
 #                                             require the guarded final read. Exit
-#                                             5: guard refused, no write; 6: landed
-#                                             but receipt unverified, never retry.
+#                                             5: definite refusal; 6: completion
+#                                             unverified, never blindly retry.
 #   rate-limit                               The core and graphql quota of GitHub's
 #                                             REST API (#1004): {"core": {"limit",
 #                                             "remaining", "reset"}, "graphql": {...}}.
@@ -9175,7 +9176,7 @@ $_GL_CHECKS_PY"
 _gitlab() {
   if ! command -v glab >/dev/null 2>&1; then
     echo "pipeline-vcs: 'glab' not found. Install from https://gitlab.com/gitlab-org/cli" >&2
-    exit 1
+    exit $((_MERGE_GUARD ? 5 : 1))
   fi
 
   # Shadow `glab` for the same reason _github shadows `gh` (#173): a single
@@ -9420,7 +9421,7 @@ print(host.lower() + "\t" + path)
     [ -n "$_h" ] || _h="$(_gl_split_repo "$(git remote get-url origin 2>/dev/null)" | cut -f1)"
     case "$_h" in *.*) printf '%s' "$_h" ;; esac
   }
-  # REST project reference for `glab api` (#303), which takes no -R flag:
+  # REST project reference for `glab api` (#303):
   # the URL-encoded project path (GitLab accepts it wherever :id goes), or
   # glab's own :id placeholder for the current directory's project.
   _gl_api_project() {
@@ -10051,7 +10052,40 @@ if d.get("state") == "merged":
     merge-pr)
       # --sha (#941): glab merges only while the source branch HEAD is it.
       if [ -n "$_MERGE_GUARD" ] && [ "$DRY_RUN" != true ]; then
+        # `glab mr merge` reports a rejection only as text and exit 1. The same
+        # merge endpoint through `glab api --include` prints the HTTP status
+        # line first; its exit code and stderr decide nothing. `command` skips
+        # the retry wrapper, which drops stdout when stderr mentions a 429.
+        local _gm_proj _gm_raw _gm_st="" _gm_re='^HTTP/[0-9.]+ ([0-9]{3})([^0-9]|$)'
+        _gm_proj="$(_gl_api_project)" && [ -n "$_gm_proj" ] \
+          || { echo "pipeline-vcs: merge-pr: could not resolve the GitLab project; nothing merged" >&2; exit 5; }
+        # Use the same repository override as the guard reads. --hostname
+        # rejects custom ports; without an override api uses the checkout.
         _vcs_landing_guard "$1" || exit 5
+        _gm_raw="$(command glab api --include --method PUT "projects/$_gm_proj/merge_requests/$1/merge" \
+          -f "sha=$_MERGE_SHA" -F auto_merge=false ${REPO:+-R "$REPO"})" || :
+        if [[ "$_gm_raw" =~ $_gm_re ]]; then _gm_st="${BASH_REMATCH[1]}"; fi
+        case "$_gm_st" in
+          2??) ;;
+          *)
+            echo "pipeline-vcs: merge-pr: no merge confirmed for MR !$1 (HTTP ${_gm_st:-none})" >&2
+            if _vcs_merge_refused "$_gm_st"; then exit 5; fi
+            exit 1 ;;
+        esac
+        # An accepted request is a landing only when the answer says merged.
+        if ! printf '%s' "$_gm_raw" | python3 -I -c '
+import json, re, sys
+try:
+    mr = json.loads(re.split(rb"\r?\n\r?\n", sys.stdin.buffer.read(), maxsplit=1)[1])
+    sys.exit(0 if str(mr["iid"]) == sys.argv[1] and mr["state"] == "merged" else 1)
+except (IndexError, KeyError, TypeError, ValueError):
+    sys.exit(1)' "$1"; then
+          _vcs_journal_write
+          echo "pipeline-vcs: merge-pr: MR !$1 merge unverified; do not repeat the merge" >&2
+          exit 6
+        fi
+        echo "Merged PR #$1"
+        return 0
       fi
       # glab defaults to deferred auto-merge while a pipeline runs. The
       # landing lock and snapshot cannot authorize a later server-side write.
@@ -10598,10 +10632,11 @@ _AZ_TOK="" _AZ_GB="" _AZ_STAGE="" _AZ_ST="" _AZ_RESP="" _AZ_WHY="" _AZ_OID=""
 # empty when curl got no response) and _AZ_RESP (the body); returns 0 on a 2xx.
 _az_ev_req() {
   local _r _cfg
+  case "$2$_AZ_TOK" in *[[:cntrl:]]*|*'"'*) _AZ_ST=""; _AZ_RESP=""; return 5 ;; esac
   _cfg="url = \"${2//\\/\\\\}\"
 header = \"Authorization: Bearer $_AZ_TOK\""
   if [ -n "${3:-}" ]; then
-    _r="$(printf '%s\n' "$_cfg" | curl -sS -w '\n%{http_code}' -X "$1" -K - \
+    _r="$(printf '%s\n' "$_cfg" | curl -q -g -sS -w '\n%{http_code}' -X "$1" -K - \
       -H 'Content-Type: application/json' --data-binary "@$3")" || _r=""
   else
     _r="$(printf '%s\n' "$_cfg" | curl -sS -w '\n%{http_code}' -X "$1" -K -)" || _r=""
@@ -11238,13 +11273,13 @@ _azure() {
 
   if ! command -v az >/dev/null 2>&1; then
     echo "pipeline-vcs: 'az' (Azure CLI) not found. Install from https://aka.ms/installazurecli" >&2
-    exit 1
+    exit $((_MERGE_GUARD ? 5 : 1))
   fi
 
   # Check for azure-devops extension
   if ! az extension list --query "[?name=='azure-devops']" -o tsv 2>/dev/null | grep -q azure-devops; then
     echo "pipeline-vcs: azure-devops extension missing. Run: az extension add --name azure-devops" >&2
-    exit 1
+    exit $((_MERGE_GUARD ? 5 : 1))
   fi
 
   # Shadow `az` for the same reason _github shadows `gh` (#173): a single
@@ -12636,15 +12671,17 @@ if d.get("status") == "completed":
         # --sha (#941): `az repos pr update` has no source-commit flag, so the PR is
         # completed through REST with lastMergeSourceCommit = the sha (ADO refuses a
         # moved head) and completionOptions mapped as the flags above map today.
-        local _mp_gitbase _mp_url _mp_tf
-        _mp_gitbase="$(_azure_git_base)" || { echo "pipeline-vcs: azure merge-pr needs org/project/repo" >&2; exit 1; }
+        # Before the write, a guarded failure is a proven refusal (exit 5).
+        local _mp_gitbase _mp_url _mp_tf _mp_pre=1
+        [ -z "$_MERGE_GUARD" ] || _mp_pre=5
+        _mp_gitbase="$(_azure_git_base)" || { echo "pipeline-vcs: azure merge-pr needs org/project/repo" >&2; exit "$_mp_pre"; }
         _mp_url="$_mp_gitbase/pullRequests/$1?api-version=7.1"
         if [ "$DRY_RUN" = "true" ]; then
           echo "[dry-run] az rest PATCH $_mp_url {\"status\":\"completed\",\"lastMergeSourceCommit\":{\"commitId\":\"$_MERGE_SHA\"},\"completionOptions\":<merge.method>}"
           return 0
         fi
         _mp_tf="$(mktemp)" && [ -n "$_mp_tf" ] \
-          || { echo "pipeline-vcs: merge-pr: could not create a temp file; nothing merged" >&2; exit 1; }
+          || { echo "pipeline-vcs: merge-pr: could not create a temp file; nothing merged" >&2; exit "$_mp_pre"; }
         python3 -I -c '
 import json, sys
 path, sha, method, title = sys.argv[1:5]
@@ -12658,28 +12695,52 @@ elif method != "rebase":
 with open(path, "w") as f:
     json.dump({"status": "completed", "lastMergeSourceCommit": {"commitId": sha}, "completionOptions": opts}, f)
 ' "$_mp_tf" "$_MERGE_SHA" "$MERGE_METHOD" "$_mp_title" \
-          || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr: could not build the request body; nothing merged" >&2; exit 1; }
-        if [ -n "$_MERGE_GUARD" ] && ! _vcs_landing_guard "$1"; then
+          || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr: could not build the request body; nothing merged" >&2; exit "$_mp_pre"; }
+        if [ -n "$_MERGE_GUARD" ]; then
+          # `az rest` reports a rejection only as text. The guarded write takes
+          # its HTTP status from curl; the token is read before the final guard.
+          command -v curl >/dev/null || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr needs curl; nothing merged" >&2; exit 5; }
+          _AZ_TOK="$(az account get-access-token --resource "$ADO_RESOURCE" --query accessToken --output tsv 2>/dev/null)" || _AZ_TOK=""
+          if [ -z "$_AZ_TOK" ]; then
+            rm -f "${_mp_tf:?}"
+            echo "pipeline-vcs: merge-pr: could not get an Azure DevOps access token (az login?); nothing merged" >&2
+            exit 5
+          fi
+          if ! _vcs_landing_guard "$1"; then
+            rm -f "${_mp_tf:?}"
+            exit 5
+          fi
+          local _mp_rc=0
+          _az_ev_req PATCH "$_mp_url" "$_mp_tf" || _mp_rc=$?
+          if [ "$_mp_rc" != 0 ]; then
+            rm -f "${_mp_tf:?}"
+            [ "$_mp_rc" != 5 ] || { echo "pipeline-vcs: merge-pr: invalid request; nothing merged" >&2; exit 5; }
+            echo "pipeline-vcs: merge-pr: no completion confirmed for PR $1 (HTTP ${_AZ_ST:-none})" >&2
+            if _vcs_merge_refused "$_AZ_ST"; then exit 5; fi
+            # A 409 is proof only when ADO's error type names the stale source commit.
+            if [ "$_AZ_ST" = 409 ] \
+              && [ "$(printf '%s' "$_AZ_RESP" | _gh_field typeKey 2>/dev/null)" = GitPullRequestStaleException ]; then exit 5; fi
+            exit 1
+          fi
           rm -f "${_mp_tf:?}"
-          exit 5
-        fi
-        local _mp_result
-        _mp_result="$(az rest --method patch --url "$_mp_url" --resource "$ADO_RESOURCE" \
-          --headers "Content-Type=application/json" --body "@$_mp_tf" --output json)" \
-          || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr: az rest PATCH failed for PR $1 (head moved from $_MERGE_SHA?)" >&2; exit 1; }
-        rm -f "${_mp_tf:?}"
-        # ADO can accept a completion request while the PR is still active.
-        # Do not run post-merge on an acknowledgement of queued work.
-        if [ -n "$_MERGE_GUARD" ] && ! printf '%s' "$_mp_result" | python3 -I -c '
+          # ADO can accept a completion request while the PR is still active.
+          # Do not run post-merge on an acknowledgement of queued work.
+          if ! printf '%s' "$_AZ_RESP" | python3 -I -c '
 import json, sys
 try:
     pr = json.load(sys.stdin)
     sys.exit(0 if str(pr["pullRequestId"]) == sys.argv[1] and pr["status"] == "completed" else 1)
 except (KeyError, TypeError, ValueError):
     sys.exit(1)' "$1"; then
-          _vcs_journal_write
-          echo "pipeline-vcs: merge-pr: PR $1 completion unverified; do not repeat the merge" >&2
-          exit 6
+            _vcs_journal_write
+            echo "pipeline-vcs: merge-pr: PR $1 completion unverified; do not repeat the merge" >&2
+            exit 6
+          fi
+        else
+          az rest --method patch --url "$_mp_url" --resource "$ADO_RESOURCE" \
+            --headers "Content-Type=application/json" --body "@$_mp_tf" --output json >/dev/null \
+            || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr: az rest PATCH failed for PR $1 (head moved from $_MERGE_SHA?)" >&2; exit 1; }
+          rm -f "${_mp_tf:?}"
         fi
         echo "Merged PR #$1"
       elif [ -n "$_mp_title" ]; then
@@ -16665,6 +16726,12 @@ _vcs_landing_lock() {
   fi
 }
 
+# _vcs_merge_refused <status> -- 0 when a guarded GitLab or Azure merge answered
+# with an HTTP status that proves the write was rejected. The status must come
+# from the transport, never from an exit code or error text. 408, 409, 423, 5xx
+# and an empty status are not proof: the merge may have landed or be running.
+_vcs_merge_refused() { [[ "$1" =~ ^(400|401|403|404|405|406|413|415|422|429)$ ]]; }
+
 # No view-* normalization here: a missing labels field must not become [].
 # Only GitHub permits different transports for the tracker and review host.
 _vcs_landing_guard() {
@@ -16683,11 +16750,11 @@ _vcs_landing_guard() {
         _gh_req GET "$_GH_API/issues/$TALOS_MERGE_ISSUE"
       )" || return 1 ;;
     gitlab)
-      pr="$(glab mr view "$n" --output json $RARG)" || return 1
-      issue="$(glab issue view "$TALOS_MERGE_ISSUE" --output json $RARG)" || return 1
+      pr="$(glab mr view "$n" --output json ${REPO:+-R "$REPO"})" || return 1
+      issue="$(glab issue view "$TALOS_MERGE_ISSUE" --output json ${REPO:+-R "$REPO"})" || return 1
       # diff_refs.base_sha is the merge base, not today's branch tip.
       if [ -n "${TALOS_MERGE_BASE_SHA-}" ]; then
-        tip="$(glab api "projects/$(_gl_api_project)/repository/branches/$(_gh_urlenc "$base")")" || return 1
+        tip="$(glab api "projects/$(_gl_api_project)/repository/branches/$(_gh_urlenc "$base")" ${REPO:+-R "$REPO"})" || return 1
       fi ;;
     azure)
       pr="$(_az_pr_with_labels "$n")" || return 1
@@ -16728,6 +16795,8 @@ try:
         require(p["state"] == i["state"] == "opened" and not p.get("draft"))
         require((p.get("sha") or p["diff_refs"]["head_sha"]) == head)
         require((p.get("target_branch") or p["targetBranch"]) == base)
+        # Do not compete with an already scheduled merge.
+        require(not p.get("merge_when_pipeline_succeeds"))
         if expected:
             require(tip["name"] == base and tip["commit"]["id"] == expected)
     elif provider == "azure":

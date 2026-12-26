@@ -151,8 +151,9 @@ fi
 
 # A JSON body sent as `--data-binary @<file>` to a non-Azure URL (_gh_http, whose
 # stdin carries the token config) is logged by content, exactly like `@-`; an
-# Azure DevOps call (/_apis/) keeps the `<upload N bytes>` field and upload_file.
-if [ -n "$upload_file" ] && [[ "$url" != */_apis/* ]]; then
+# Azure DevOps call (/_apis/) keeps the `<upload N bytes>` field and upload_file,
+# except a PATCH (guarded merge-pr), whose body is always JSON.
+if [ -n "$upload_file" ] && { [[ "$url" != */_apis/* ]] || [ "$method" = PATCH ]; }; then
   payload="$(cat "$upload_file")"
 fi
 

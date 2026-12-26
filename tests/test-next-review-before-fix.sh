@@ -55,12 +55,12 @@ fixture() {
   printf 'FINDINGS: 1 blocking (the-late-adversarial-finding)\n' > "$STUB_DIR/message.adversarial"
   printf 'cp "$d/agent.stdin" "$d/developer.prompt"\n' > "$STUB_DIR/hook.developer.1"
 }
-# cm <role> <ok|findings> <sha> [author]: one thread comment, as the stage posts it.
+# cm <role> <ok|findings> <sha> [author] [finding]: one thread comment, as the stage posts it.
 cm() {
   python3 -I -c 'import json, sys
 r, k, s = sys.argv[1:4]
 m = "<!-- talos:approval sha=%s role=%s -->" % (s, r) if k == "ok" else "<!-- talos:reviewed sha=%s -->" % s
-v = "APPROVED" if k == "ok" else "FINDINGS — 1 blocking: x"
+v = "APPROVED" if k == "ok" else "FINDINGS — 1 blocking" + ("\n" + sys.argv[5] if len(sys.argv) > 5 else ": x")
 print(json.dumps({"author": {"login": sys.argv[4] if len(sys.argv) > 4 else "bot"}, "body": "**Agent:** %s (talos)\n\n**%s:** %s\n\n%s" % (r, r.title(), v, m)}))' "$@"
 }
 # A stage comment that is not a review: it ends the findings before it.
@@ -87,7 +87,7 @@ assert_eq "action=wait reason=blocked issue=9 pr=12 on=both" "$(nx)" "AC1 next r
 
 # ── reviewer and security both blocked A, then B was pushed by hand: security's new
 # verdict replaces its report on A in the developer's prompt; the reviewer's stays ──
-old() { cm "$1" findings "$HEAD_A" | sed "s/blocking: x/blocking\\\\n- [Important] $1.sh:1 — the-old-$1-finding/"; }
+old() { cm "$1" findings "$HEAD_A" bot "- [Important] $1.sh:1 — the-old-$1-finding"; }
 frames() { grep -c "^$1 findings:\$" <<<"$PROMPT"; }
 for CASE in findings clear unstamped; do
   fixture ""
