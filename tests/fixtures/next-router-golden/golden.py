@@ -239,7 +239,7 @@ def next_cases():
     add(issue_case('batched-then-dep-both', S(queued=[6, 7]),
                    [iss(6, [R], body='Batched into: #5'), iss(7, [R], body='Depends on: #5'), iss(5, [C])], roles='validator,planner'))
     # walk past a wait
-    add(issue_case('walk-blocked-candidate-ends-ready-walk', S(queued=[3, 4]), [iss(3, [R, B]), iss(4, [R])]))
+    add(issue_case('walk-blocked-candidate-is-skipped', S(queued=[3, 4]), [iss(3, [R, B]), iss(4, [R])]))
     add(issue_case('walk-none-candidate', S(queued=[3, 4]), [iss(3, []), iss(4, [R])], roles=''))
     add(issue_case('walk-inflight-then-ready', S(queued=[4], inflight=[6]), [iss(6, [D]), iss(4, [R])],
                    files={'check-attempt.6.rc': '0'}))

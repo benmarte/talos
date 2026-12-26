@@ -18,10 +18,17 @@ export TALOS_RETRY_SLEEP_SCALE=0
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 SHA="0123456789abcdef0123456789abcdef01234567"
 UPPER="0123456789ABCDEF0123456789ABCDEF01234567"
-PR_JSON='{"number": 9, "head": {"ref": "feat/x", "sha": "'"$SHA"'", "repo": {"full_name": "acme/widget"}}, "base": {"ref": "main", "repo": {"full_name": "acme/widget"}}}'
+PR_JSON='{"number": 9, "state":"open", "labels":[], "head": {"ref": "feat/x", "sha": "'"$SHA"'", "repo": {"full_name": "acme/widget"}}, "base": {"ref": "main", "repo": {"full_name": "acme/widget"}}}'
 
 logs_reset() { : > "$GH_LOG"; : > "$CURL_LOG"; : > "$CURL_QUEUE"; }
 mp() { OUT="$(bash "$VCS" "$@" 2>"$ERR")"; RC=$?; }
+guarded_failure() {
+  logs_reset
+  printf '%s\n' "$PR_JSON" '{"number":5,"state":"open","labels":[]}' "$1" > "$CURL_QUEUE"
+  TALOS_MERGE_ISSUE=5 TALOS_MERGE_PR_LABELS='' TALOS_MERGE_ISSUE_LABELS='' mp merge-pr 9 --sha "$SHA"
+  assert_eq_ctx "$2 1 0" "$RC $(grep -c '/pulls/9/merge' "$CURL_LOG") $(grep -c '/git/refs/heads/' "$CURL_LOG")" \
+    "($leg) guarded $1: exit $2, one merge attempt and no branch deletion" "$(cat "$ERR")"
+}
 
 # ── AC1, AC2, AC8: GitHub, both transports ───────────────────────────────────
 for leg in gh curl; do
@@ -40,6 +47,17 @@ for leg in gh curl; do
   mp merge-pr 9 --sha "$SHA"
   assert_eq "1" "$RC" "AC2 ($leg) a refused merge (409) exits 1"
   assert_eq "0" "$(grep -c '/git/refs/heads/' "$CURL_LOG")" "AC2 ($leg) a refused merge makes no DELETE of the head branch"
+
+  # The landing journal can be cleared only on a refusal or a quota wait.
+  for status in 401 403 404 422 429; do
+    guarded_failure "$status:{}" 5
+  done
+  guarded_failure '403:{"message":"API rate limit exceeded"}' 7
+  assert_contains "$(cat "$ERR")" 'rate-limited reset=' "($leg) guarded merge reports quota reset"
+  guarded_failure '503:{}' 1
+  if [ "$leg" = curl ]; then
+    STUB_CURL_FAIL_METHOD=PUT STUB_CURL_FAIL_RC=28 guarded_failure 'timeout' 1
+  fi
 
   logs_reset
   printf '%s\n%s\n' "$PR_JSON" '{"merged": true}' > "$CURL_QUEUE"
@@ -177,9 +195,9 @@ assert_eq "1" "$(journal | grep -c "^vcs merge-pr 12 --sha $HEAD_A\$")" \
 assert_eq "0" "$(journal | grep -c "merge-pr 12 --sha $HEAD_B")" "AC10 never the head pushed during the gate"
 # AC4 (#1539): the run hands the gate the head it read, so the gate's approval-SHA
 # check judges that same head -- the head pushed during the gate is never judged.
-assert_eq "1" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_A\$")" \
+assert_eq "1" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_A --active-only\$")" \
   "AC4 (#1539) the run merge arm passes its pre-gate head to the gate: step 2 judges --head <that head>"
-assert_eq "0" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_B\$")" \
+assert_eq "0" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_B --active-only\$")" \
   "AC4 (#1539) the head pushed during the gate is never what step 2 judged"
 first_head="$(journal | grep -n '^vcs pr-head 12$' | head -n 1 | cut -d: -f1)"
 first_gate="$(journal | grep -n '^vcs view-pr 12$' | head -n 1 | cut -d: -f1)"

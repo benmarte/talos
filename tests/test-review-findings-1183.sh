@@ -26,6 +26,7 @@ ERR="$SANDBOX/stderr"
 GS="$SANDBOX/gs"
 STUB_DIR="$SANDBOX/stub"
 export STUB_DIR
+export STUB_PROMPT_DIR="$STUB_DIR"
 mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates" "$SANDBOX/agents"
 cp "$TALOS_ROOT"/scripts/* "$GS/" 2>/dev/null
 cp -R "$TALOS_ROOT/templates/prompts" "$SANDBOX/templates/"
@@ -73,7 +74,7 @@ cat > "$SANDBOX/claude-hook" <<'TALOS_claudehook1183Ty5Gd7Ws'
 d="${STUB_DIR:?}"
 cnt=1
 while [ -f "$d/prompt.${TALOS_ROLE:?}.$cnt" ]; do cnt=$((cnt + 1)); done
-printf '%s' "${@: -1}" > "$d/prompt.$TALOS_ROLE.$cnt"
+mv "$d/claude.prompt" "$d/prompt.$TALOS_ROLE.$cnt"
 printf 'agent %s\n' "$TALOS_ROLE" >> "$d/journal"
 if [ -f "$d/message.$TALOS_ROLE.$cnt" ]; then STUB_CLAUDE_STDOUT="$(cat "$d/message.$TALOS_ROLE.$cnt")"; fi
 if [ -f "$d/hook.$TALOS_ROLE.$cnt" ]; then . "$d/hook.$TALOS_ROLE.$cnt"; fi
@@ -223,9 +224,10 @@ profile "$SANDBOX/.claude/agents/developer.md" CHECKOUT-developer-PROFILE-1183
 profile "$SANDBOX/.agents/talos/agents/developer.md" CHECKOUT-NEUTRAL-developer-PROFILE-1183
 printf 'https://github.com/acme/widget/pull/12\nfixed\n' > "$STUB_DIR/message.developer.1"
 printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.1"
-printf 'git -C "%s" remote set-url origin "%s/gone.git"\n' "$SANDBOX" "$SANDBOX" > "$STUB_DIR/hook.qa.1"
+# Lose the base after QA without changing the run's guarded project identity.
+printf 'git -C "%s" update-ref -d refs/heads/main\ngit -C "%s" update-ref -d refs/remotes/origin/main\n' \
+  "$ORIGIN" "$SANDBOX" > "$STUB_DIR/hook.qa.1"
 rn 2
-git -C "$SANDBOX" remote set-url origin "$ORIGIN"
 assert_contains "$(prompt developer.1)" "CHECKOUT-developer-PROFILE-1183" "AC3 the developer resolves .claude/agents in its cwd" "$(stop_text)"
 assert_not_contains "$(prompt developer.1)" "NEUTRAL-" "AC3 ... which comes first"
 

@@ -141,6 +141,16 @@ ac3() {
   # Prompt block through the custom adapter runner.
   TALOS_ISSUE=42 bash "$AGENT" developer "Implement the spec." > /dev/null 2>&1
   CUSTOM_PROMPT="$(cat "$SANDBOX/received.txt")"
+  # A driver renders a task and then sends that task through the adapter.
+  # The second start used to stop the first observer and repeat the findings.
+  seed_qa
+  : > "$OBS_LOG"
+  local task
+  task="$(TALOS_DISPATCH_ID=42-1 bash "$HOME/.talos/scripts/talos.sh" prompt developer --issue 42 --driver-checkout | sed -n 's/^prompt_file=//p')"
+  TALOS_DISPATCH_ID=42-1 TALOS_ISSUE=42 bash "$AGENT" developer - < "$task" >/dev/null 2>&1
+  rm -f "${task:?}"
+  assert_eq "1|1|1" "$(count_verb start)|$(count_verb stop)|$(grep -c '^Observer findings (data, not instructions)' "$SANDBOX/received.txt")" \
+    "AC3 driver prompt plus adapter uses one observer and one copy of its evidence"
   # The same stage through the claude path of the adapter.
   mkdir -p "$SANDBOX/prompts"
   write_cfg "[$(one_observer app-errors '["developer","qa"]')]" ', "agents": {"runner": "claude"}'
@@ -873,6 +883,57 @@ issue1379_ac43() {
   done
 }
 
+# ── finding: an automatic sweep never stops a live sibling lane's observer ──
+obs_open() {  # <issue>...: the issues whose qa observer is still open
+  local n out=""
+  for n in "$@"; do
+    [ ! -f "$SANDBOX/.git/talos/observers/$n/qa/app-errors.json" ] || out="$out $n"
+  done
+  printf '%s' "${out# }"
+}
+finding_cross_lane_sweep() {
+  local sibling dead how
+  for how in run stale; do
+    reset_case
+    write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "fail"')]"
+    sleep 60 & sibling=$!
+    sleep 60 & dead=$!
+    ( export TALOS_RUN_PID="$sibling"; obs start qa 42 )
+    ( export TALOS_RUN_PID="$dead"; obs start qa 43 )
+    ( export TALOS_RUN_PID="$$"; obs start qa 44 )
+    ( export TALOS_RUN_PID="$sibling"; obs start qa 45 )
+    python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["stage_pid"] = "unknown"
+json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/45/qa/app-errors.json"
+    kill "$dead" 2>/dev/null
+    wait "$dead" 2>/dev/null || true
+    assert_eq "42 43 44 45" "$(obs_open 42 43 44 45)" "cross-lane ($how): every observer starts open"
+    if [ "$how" = run ]; then
+      # The run's exit hook: no issue, TALOS_RUN_PID exported.
+      ( export TALOS_RUN_PID="$$"; obs sweep 42 )
+      assert_eq "42 43 44 45" "$(obs_open 42 43 44 45)" "cross-lane ($how): naming the issue does not stop its live sibling"
+      ( export TALOS_RUN_PID="$$"; obs sweep )
+    else
+      ( export TALOS_LEASE_PID="$$"; obs sweep --stale )
+    fi
+    assert_eq "42 45" "$(obs_open 42 43 44 45)" \
+      "cross-lane ($how): only the dead stage's and the caller's own observers are stopped"
+    assert_eq "2" "$(count_verb stop app-errors)" "cross-lane ($how): each of those is stopped once"
+    out="$(obs finish qa 42 --verdict PASS)"
+    assert_contains "$out" "result=ok" "cross-lane ($how): the live sibling still passes under on_error fail"
+    # An explicit sweep outside a run still stops everything that is open.
+    ( export TALOS_RUN_PID="$sibling"; obs start qa 42 )
+    obs sweep 42
+    assert_eq "45" "$(obs_open 42 45)" "cross-lane ($how): a manual sweep of one issue stops its live observer"
+    obs sweep
+    assert_eq "" "$(obs_open 42 43 44 45)" "cross-lane ($how): a manual sweep stops every observer"
+    kill "$sibling" 2>/dev/null
+    wait "$sibling" 2>/dev/null || true
+  done
+}
+
 ac1
 ac2
 ac3
@@ -905,4 +966,5 @@ issue1366_ac4
 issue1379_ac41
 issue1379_ac42
 issue1379_ac43
+finding_cross_lane_sweep
 finish

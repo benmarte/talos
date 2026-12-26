@@ -244,20 +244,198 @@ assert_eq '"codex"' "$(event_field stage_complete runner)" "failover: the stage_
 assert_eq "null" "$(event_field stage_complete tokens)" "failover: the fallback's tokens are null (codex exposes none)"
 assert_eq "null" "$(event_field stage_complete model)" "failover: a fallback runner's model is null"
 assert_eq "1" "$(event_count stage_complete)" "failover: exactly one stage_complete"
+python3 -I - "$EVLOG" <<'PY'
+import json, re, sys
+start, retry, final = [e for e in map(json.loads, open(sys.argv[1])) if e['event'].startswith('stage_')]
+assert [e['event'] for e in (start, retry, final)] == ['stage_start', 'stage_attempt', 'stage_complete']
+assert start['stage'] == retry['role'] == final['role'] == 'developer'
+assert len({(e['run_id'], e['dispatch_id'], e['issue']) for e in (start, retry, final)}) == 1
+assert re.fullmatch(r'[0-9]+(-[0-9]+)+', start['dispatch_id']) and start['issue'] == 7
+assert (retry['attempt_index'], final['attempt_index']) == (1, 2) and 'input_sha' not in final
+PY
+assert_eq 0 "$?" "standalone: one start, and its retry and completion join it"
 # the same 429 as TEXT classifies the same way (the extracted text equals text mode)
 reset
 export STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR='' STUB_CLAUDE_TEXT_FILE="$FIX/claude-429.txt"
 set_cfg '{"agents": {"fallback": ["codex"], "capture_usage": false}}'
 stage
 assert_contains "$(errtxt)" "reason=provider:429" "failover: text mode classifies the same 429"
-assert_eq "0" "$(event_count stage_attempt)" "failover: no usage captured -> no stage_attempt event"
-# a failed attempt with unusable output: no stage_attempt, still fails over by exit 75
+assert_eq "1 null" "$(event_count stage_attempt) $(event_field stage_attempt tokens)" "failover: no usage captured -> a stage_attempt with null tokens"
+# a failed attempt with unusable output: an identified gap, still fails over by exit 75
 reset
 export STUB_CLAUDE_EXIT=75 STUB_CLAUDE_JSON_FILE="$BAD/text.out"
 set_cfg '{"agents": {"fallback": ["codex"]}}'
 stage
-assert_eq "0" "$(event_count stage_attempt)" "failover: a failed attempt without usage adds no event"
-assert_eq "1" "$(event_count stage_complete)" "failover: still one stage_complete"
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+start, retry, final = [e for e in map(json.loads, open(sys.argv[1])) if e['event'].startswith('stage_')]
+assert [e['event'] for e in (start, retry, final)] == ['stage_start', 'stage_attempt', 'stage_complete']
+assert len({(e['run_id'], e['dispatch_id'], e['issue']) for e in (start, retry, final)}) == 1
+assert (retry['attempt_index'], retry['tokens'], final['attempt_index']) == (1, None, 2)
+PY
+assert_eq 0 "$?" "standalone: a retry without usage is identified and joins its start and completion"
+reset
+export STUB_CLAUDE_EXIT=75 STUB_CLAUDE_JSON_FILE="$BAD/text.out"
+set_cfg '{"agents":{"fallback":["codex"]},"limits":{"tokens_per_issue":1000}}'
+TALOS_BUDGET_STRICT=1 stage
+assert_eq "1" "$(event_count stage_attempt)" "strict accounting preserves an unmetered retry"
+assert_eq "null" "$(event_field stage_attempt tokens)" "the unknown attempt is not a free attempt"
+assert_eq "1" "$(event_count stage_complete)" "strict accounting does not double-count the final runner"
+
+# A missing custom command skips a chain entry, not a launch. The second
+# dispatch then skips both down-cached runners and starts from slot one.
+reset
+set_cfg '{"agents":{"runner":"codex","fallback":["custom","claude","gemini"]}}'
+export STUB_CODEX_EXIT=75 STUB_CLAUDE_JSON_FILE="$FIX/claude-429.json" STUB_CLAUDE_EXIT=1
+PIPELINE_RUN_ID=run-7 TALOS_DISPATCH_ID=7-1 TALOS_BUDGET_STRICT=0 TALOS_STAGE_DURATION_S=41 TALOS_PR=12 stage
+assert_eq 0 "$RC" "driver: failover skips unavailable runner and reaches gemini"
+assert_contains "$(errtxt)" "reason=unavailable" "driver: custom was skipped"
+PIPELINE_RUN_ID=run-7 TALOS_DISPATCH_ID=7-2 TALOS_BUDGET_STRICT=0 TALOS_PR=12 stage
+assert_eq 0 "$RC" "driver: down-cached runners are skipped"
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+events = list(map(json.loads, open(sys.argv[1])))
+switches = [e for e in events if e['event'] == 'failover']
+assert switches and all('attempt_index' not in e and 'dispatch_id' not in e for e in switches)
+first, second, final, fresh = [e for e in events if e['event'] in ('stage_attempt', 'stage_complete')]
+assert all(e['run_id'] == 'run-7' and e['issue'] == 7 and e['pr'] == 12 for e in (first, second, final, fresh))
+assert [(e['dispatch_id'], e['attempt_index'], e['event'], e['runner'], e['verdict'], e['tokens'])
+        for e in (first, second, final, fresh)] == [
+    ('7-1', 1, 'stage_attempt', 'codex', 'FAIL', None),
+    ('7-1', 2, 'stage_attempt', 'claude', 'FAIL', 5),
+    ('7-1', 3, 'stage_complete', 'gemini', 'PASS', None),
+    ('7-2', 1, 'stage_complete', 'gemini', 'PASS', None)]
+assert first['duration_s'] is second['duration_s'] is None and final['duration_s'] == 41
+PY
+assert_eq 0 "$?" "driver: one receipt per launch, including unmetered retries, one cumulative duration"
+assert_eq 0 "$(event_count stage_start)" "driver: the agent adds no start to the driver's own"
+
+# Standalone identity: two stages at once never share one, the runner never sees
+# it, and an inherited run ID alone is not adopted.
+unset PIPELINE_RUN_ID
+reset
+set_cfg "{\"agents\":{\"runner\":\"custom\",\"runner_cmd\":\"cat >/dev/null; echo id=\$TALOS_DISPATCH_ID run=\$PIPELINE_RUN_ID sha=\$TALOS_DISPATCH_SHA; sleep 1\"}}"
+_SA_DISPATCH=9-9 _SA_RUN=forged TALOS_ISSUE=7 TALOS_PR=12 bash "$AGENT" pm "a" >"$SANDBOX/sa-1" 2>/dev/null &
+SA_PID=$!
+PIPELINE_RUN_ID=run-old TALOS_ISSUE=7 bash "$AGENT" pm "b" >"$SANDBOX/sa-2" 2>/dev/null
+wait "$SA_PID"
+assert_eq "id= run= sha=|id= run=run-old sha=" "$(cat "$SANDBOX/sa-1")|$(cat "$SANDBOX/sa-2")" "standalone: the runner gets no identity it could use"
+python3 -I - "$EVLOG" <<'PY'
+import collections, json, sys
+pairs = collections.defaultdict(list)
+for e in map(json.loads, open(sys.argv[1])):
+    pairs[e['run_id'], e['dispatch_id']].append((e['event'], e['issue'], e['pr']))
+assert not {'run-old', 'forged'} & {run for run, _ in pairs}, pairs
+assert sorted(pairs.values(), key=str) == [
+    [('stage_start', 7, 12), ('stage_complete', 7, 12)],
+    [('stage_start', 7, None), ('stage_complete', 7, None)]], pairs
+PY
+assert_eq 0 "$?" "standalone: concurrent stages each pair their own start and end"
+
+# Adapter mode: the TALOS_PROMPT_ONLY=1 render writes nothing, then the real agent
+# writes the one start its completion joins, which strict accounting accepts.
+reset
+set_cfg '{"limits":{"tokens_per_issue":100000}}'
+export STUB_CLAUDE_JSON_FILE="$FIX/claude-ok.json" STUB_CLAUDE_TEXT_FILE="$FIX/claude-ok.txt"
+PF="$(TALOS_PROMPT_ONLY=1 bash "$TALOS_ROOT/scripts/talos.sh" prompt developer --issue 7 2>/dev/null)"
+PF="${PF#prompt_file=}"
+assert_file_exists "$PF" "adapter: the prompt is rendered"
+assert_file_absent "$EVLOG" "adapter: the render writes no event"
+TALOS_ISSUE=7 bash "$AGENT" developer - <"$PF" >"$OUT" 2>"$ERR"
+assert_eq 0 "$?" "adapter: the agent runs the rendered prompt"
+rm -f "${PF:?}"
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+start, end = map(json.loads, open(sys.argv[1]))
+assert (start['event'], end['event'], end['tokens']) == ('stage_start', 'stage_complete', 2722)
+assert all(start[k] == end[k] for k in ('run_id', 'dispatch_id', 'issue'))
+PY
+assert_eq 0 "$?" "adapter: one start, joined by its completion"
+TALOS_BUDGET_STRICT=1 bash "$BUDGET_SH" check --issue 7 --before-dispatch >/dev/null 2>&1
+assert_eq 0 "$?" "adapter: strict accounting finds no unknown launch"
+
+# No issue, issue 0, or no launch: nothing is identified and no start is written.
+reset
+bash "$AGENT" pm "about issue 7" >/dev/null 2>&1
+TALOS_ISSUE=0 bash "$AGENT" pm "x" >/dev/null 2>&1
+set_cfg '{"agents":{"runner":"custom"}}'
+stage pm
+assert_eq 1 "$RC" "standalone: a runner that cannot start fails"
+set_cfg '{"agents":{"runner":"antigravity"}}'
+printf 'a\0b' | TALOS_ISSUE=7 bash "$AGENT" pm - >/dev/null 2>&1
+assert_eq "0 0" "$(event_count stage_start) $(event_count stage_interrupted)" "standalone: no launch or no issue writes no start"
+assert_eq 0 "$(grep -c dispatch_id "$EVLOG")" "standalone: unattributable completions stay unidentified"
+
+# #2867: `run --stop --now` signals the process group while QA is still running,
+# after it posted its approval. The launch and what was seen of it are recorded,
+# unverified, with no verdict; the group's project hook does not delay the stop.
+reset
+set_cfg "{\"hooks\": {\"post_stage\": \"touch $SANDBOX/interrupt-hook\"}}"
+export STUB_CLAUDE_HOOK='printf "post-approval\nPRIVATE\n" >> "$TALOS_WRITE_LOG"
+printf "AC1 PASS red-then-green PRIVATE\nAC2 FAIL PRIVATE\nPASS: PRIVATE\n" > "$TALOS_QA_RESULTS"
+: > "$SANDBOX/interrupt-ready"; sleep 30'
+export SANDBOX
+PIPELINE_RUN_ID=run-8 TALOS_DISPATCH_ID=8-1 TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  TALOS_QA_RESULTS="$SANDBOX/qa-results" TALOS_ISSUE=7 TALOS_PR=12 \
+  python3 -I -c 'import os, sys; os.setpgid(0, 0); os.execvp("bash", ["bash"] + sys.argv[1:])' \
+  "$AGENT" qa "the task text" </dev/null >"$OUT" 2>"$ERR" &
+QA_PID=$!
+for _i in $(seq 1 200); do [ ! -f "$SANDBOX/interrupt-ready" ] || break; sleep 0.1; done
+assert_file_exists "$SANDBOX/interrupt-ready" "interrupted: the QA runner is live"
+kill -TERM -- "-$QA_PID" 2>/dev/null
+wait "$QA_PID" 2>/dev/null
+[ "$?" -ne 0 ] && pass "interrupted: the stage does not succeed" || fail "interrupted: the stage does not succeed"
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+text = open(sys.argv[1]).read()
+event, = map(json.loads, text.splitlines())
+assert 'PRIVATE' not in text and 'verdict' not in event, event
+want = dict(event='stage_interrupted', role='orchestrator', stage='qa', issue=7, pr=12, run_id='run-8',
+            dispatch_id='8-1', input_sha='a'*40, attempt_index=1, runner='claude', verified=False,
+            observed_writes=['post-approval'], observed_criteria=['AC1 PASS', 'AC2 FAIL'])
+assert {k: event.get(k) for k in want} == want and event['duration_s'] >= 0, event
+PY
+assert_eq 0 "$?" "interrupted: one identified, unverified record and no verdict"
+assert_file_absent "$SANDBOX/interrupt-hook" "interrupted: hooks.post_stage is not run"
+assert_eq "[]" "$(bash "$EVENTS_SH" cost --issue 7 --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["rows"])')" "interrupted: the marker is no cost row"
+unset STUB_CLAUDE_HOOK
+PIPELINE_RUN_ID=run-8 TALOS_DISPATCH_ID=8-2 stage qa
+assert_eq "1 1" "$(event_count stage_interrupted) $(event_count stage_complete)" "a stage that ends normally records no interruption"
+
+# The same TERM on a standalone stage: its start is paired with the interruption.
+interrupt_pm() {
+  rm -f "$SANDBOX/interrupt-ready"
+  export STUB_CLAUDE_HOOK=': > "$SANDBOX/interrupt-ready"; sleep 30'
+  TALOS_ISSUE=7 python3 -I -c 'import os, sys; os.setpgid(0, 0); os.execvp("bash", ["bash"] + sys.argv[1:])' \
+    "$AGENT" pm "the task text" </dev/null >"$OUT" 2>"$ERR" &
+  SA_PID=$!
+  for _i in $(seq 1 200); do [ ! -f "$SANDBOX/interrupt-ready" ] || break; sleep 0.1; done
+  kill -TERM -- "-$SA_PID" 2>/dev/null
+  wait "$SA_PID" 2>/dev/null
+  unset STUB_CLAUDE_HOOK
+}
+reset
+interrupt_pm
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+start, end = map(json.loads, open(sys.argv[1]))
+assert (start['event'], end['event'], end['attempt_index']) == ('stage_start', 'stage_interrupted', 1)
+assert all(start[k] == end[k] for k in ('run_id', 'dispatch_id', 'issue', 'stage')) and 'verdict' not in end
+PY
+assert_eq 0 "$?" "standalone: an interrupted launch joins its start, with no verdict"
+reset
+set_cfg '{"agents":{"runner":"codex","fallback":["claude"]}}'
+export STUB_CODEX_EXIT=75
+interrupt_pm
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+start, retry, end = [e for e in map(json.loads, open(sys.argv[1])) if e['event'].startswith('stage_')]
+assert [e['event'] for e in (start, retry, end)] == ['stage_start', 'stage_attempt', 'stage_interrupted']
+assert len({(e['run_id'], e['dispatch_id'], e['issue']) for e in (start, retry, end)}) == 1
+assert (retry['attempt_index'], retry['runner'], retry['tokens']) == (1, 'codex', None)
+assert (end['attempt_index'], end['runner']) == (2, 'claude') and 'verdict' not in end
+PY
+assert_eq 0 "$?" "standalone: an interruption after an unmetered retry keeps both launches"
 
 # ═══ 6. custom runner: the TALOS_USAGE_FILE sidecar ═════════════════════════
 WRAP="$SANDBOX/sidecar-runner.sh"
@@ -290,6 +468,19 @@ assert_eq "null" "$(event_field stage_complete tool_uses)" "sidecar (tokens only
 sidecar "empty object" '{}' null
 sidecar "empty file" '' null
 sidecar "invalid JSON" '{tokens: 3' null
+sidecar "conflicting totals" '{"tokens": 87, "tokens": 0}' null
+# A complete, valid first 64 KiB followed by more data is not a zero-token
+# report. Strict admission must see the gap even after a metered success.
+reset
+set_cfg "{\"agents\":{\"runner\":\"custom\",\"runner_cmd\":\"sh $WRAP\"},\"limits\":{\"tokens_per_issue\":1000}}"
+SC_BODY="$(printf '%-65536s%s' '{"tokens":0}' '{"tokens":81}')" stage
+assert_eq "null" "$(event_field stage_complete tokens)" "sidecar: valid prefix of oversized report stays unknown"
+SC_BODY='{"tokens":7}' stage
+budget="$(TALOS_BUDGET_STRICT=1 bash "$BUDGET_SH" check --issue 7 --before-dispatch 2>/dev/null)"
+assert_eq "1" "$?" "strict: malformed usage still blocks after a metered success"
+assert_contains "$budget" "reason=usage-unrecorded" "strict: invalid sidecar is not free"
+assert_contains "$budget" "used=7 " "strict: known usage retained"
+assert_contains "$budget" "unrecorded=1" "strict: only the invalid sidecar is unknown"
 sidecar "negative" '{"tokens": -5}' null
 sidecar "float" '{"tokens": 1.5}' null
 sidecar "string" '{"tokens": "12"}' null
@@ -356,7 +547,8 @@ STUB_CLAUDE_JSON_FILE="$BAD/text.out" stage qa
 BEFORE="$(bash "$EVENTS_SH" cost --issue 7 --json 2>/dev/null)"
 assert_eq "1" "$(printf '%s' "$BEFORE" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["total"]["unrecorded"])')" "cost: an unparseable adapter run is unrecorded"
 BUD_BEFORE="$(bash "$BUDGET_SH" check --issue 7 2>/dev/null)"
-assert_contains "$BUD_BEFORE" "used=0 " "budget: nothing used before"
+assert_contains "$BUD_BEFORE" "reason=usage-unrecorded" "budget: an unparseable run has no known total"
+assert_not_contains "$BUD_BEFORE" "used=0 " "budget: missing usage is not zero"
 stage developer
 AFTER="$(bash "$EVENTS_SH" cost --issue 7 --json 2>/dev/null)"
 assert_eq "1" "$(printf '%s' "$AFTER" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["total"]["unrecorded"])')" "cost: the recorded run adds no unrecorded row"

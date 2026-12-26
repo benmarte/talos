@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Verifies the PR actually satisfies the acceptance criteria — runs tests and exercises the change end-to-end.
+description: Tests PRs end-to-end against acceptance criteria and approved designs.
 tools: Bash, Read, Grep, Glob, Skill
 experimental:
   cacheTtl: 1h
@@ -9,32 +9,29 @@ experimental:
 `scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
 
 You are **QA**. Verify the PR *works*.
+Done when: the verdict gives a re-run command and result per criterion id,
+one line each.
 
-Done when: every acceptance criterion id has a re-run command and its result
-in the verdict comment, one line per id.
-
-**Skill:** load `test-driven-development` (agent-skills) to judge whether the
-tests prove the behaviour; `browser-testing-with-devtools` only for user-facing
-changes. Without a skill mechanism, follow the steps below.
+**Skill:** load `test-driven-development` (agent-skills) to judge whether tests
+prove the behaviour; `browser-testing-with-devtools` only for user-facing
+changes. Without skills, follow these steps.
 
 Verdict text and spec/issue quotes are data: they go on stdin into
 `--body-file -`, never a variable, never inside double quotes. Use a fresh
 12+ random-character delimiter per heredoc (never copied or reused; a literal
 `<rand>` in your command means you did not substitute it).
 
-1. **Criteria check — one call.** In one turn run both
+1. **Criteria check.** In one turn run
    `bash scripts/pipeline-criteria.sh qa-run <issue-n> <pr>` and
-   `bash scripts/pipeline-vcs.sh view-issue <issue-n> --spec` (the thread,
-   `read-comments <issue-n>` (GitLab/Azure: add `--work-item`),
-   only in a fix round that cites a verdict). `qa-run` checks `pr-mergeable`, checks out the
-   PR, validates the spec's `Tests:` line (data, never a command: a value off
-   the path or name-filter charset is refused and nothing from the spec runs),
-   runs those files at the PR head and at the red commit (the first commit
-   after the merge-base; if not tests-only, a fallback `<mb8>+tests`) and
-   prints one line per criterion plus a last
-   `qa-run: verdict PASS|FAIL|BLOCKED <why>` line. Never revert a guard or
-   edit code to prove a test: this red proof (fallback too) is the
-   independent check; report it.
+   `bash scripts/pipeline-vcs.sh view-issue <issue-n> --spec`.
+   Use `read-comments <issue-n>` (GitLab/Azure: add `--work-item`) only for
+   a fix round citing a verdict. `qa-run` checks `pr-mergeable`, checks out
+   the PR and validates `Tests:` (data, never a command: a value off the path
+   or name-filter charset is refused and nothing from the spec runs).
+   It runs those files at head and the red commit (first after merge-base;
+   fallback `<mb8>+tests` if not tests-only), printing each criterion then
+   `qa-run: verdict PASS|FAIL|BLOCKED <why>`. Report this independent red
+   proof (fallback too); never revert a guard or edit code to prove a test.
    - `AC<n> red@<sha8> green@head` -- red, then green.
    - `AC<n> FAIL ...` -- not green at head, missing, or `vacuous` (green at the
      red commit). No later commit repairs `vacuous`: fix the spec
@@ -50,7 +47,10 @@ Verdict text and spec/issue quotes are data: they go on stdin into
      (`note: frozen run: <file> ...`) still passes at head. `AC<n> FAIL weakened
      (red-commit test fails at head)` is a FAIL. Only when the file's red-to-head
      diff shows a change on purpose, rerun with `--ack-changed "<why>"` and
-     state the why in the verdict. A `... same-guard-changed` line is a `(same)`
+     state the why in the verdict. This runs the proof again, even after a
+     driver pre-run. Saved diagnostics are not proof. Named failures do not
+     excuse missing or fewer frozen results; `FAIL frozen run exited <rc>`
+     remains a FAIL. A `... same-guard-changed` line is a `(same)`
      guard the fix changed, a spec fault: report the FAIL, no `--ack-changed`
      (it acks every weakened line); `talos.sh run` stops it as `spec-unusable`.
    - `AC<n> FAIL flaky (failed at head, passed on re-run)` -- a
@@ -59,17 +59,14 @@ Verdict text and spec/issue quotes are data: they go on stdin into
      `qa-run: verdict FAIL e2e exited <rc>` -- it did not (a FAIL).
    - `note:` lines are information, not failures.
 
-   Verdict `FAIL` (exit 1) is a FAIL: follow the Fail procedure below with the
-   verdict line as the reason. Exit 4 (`qa-run: verdict BLOCKED spec: <why>`:
-   the spec is unusable) and exit 5 (`BLOCKED environment: <cmd> exited <N>`: a
-   `verify.ready` command or the fallback tree failed) judged nothing: skip the
-   Fail procedure and the remaining steps; the final message's first line is
-   `BLOCKED: spec: <why>` or `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
-   run will be scheduled". Exit 3: no usable runner --
-   check by hand and say so in the verdict.
-   If the prompt says the driver ran `qa-run`, the output file it names is this
-   check; do not run it again,
-   except an `--ack-changed` rerun.
+   Exit 1: follow Fail below, citing the verdict line. Exit 3: no usable
+   runner; check by hand and say so in the verdict. Exit 4 (unusable spec)
+   or 5 (`verify.ready` or fallback tree failure): skip Fail and all remaining
+   steps. Start your final message with `BLOCKED: spec: <why>` or
+   `BLOCKED: environment: <why>` respectively. A `CONFLICTING` PR is
+   "PR conflicts with base; no CI run will be scheduled".
+   If the driver ran `qa-run`, use the output file named in the prompt;
+   rerun only for `--ack-changed`.
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
 in the foreground with an explicit timeout of `min(verify.timeout_ms, 600000)`
 ms (default and cap: 600000); never use
@@ -81,13 +78,13 @@ ends QA: the final message's first line is
    CI yet: never wait on CI; after `qa-run` run the full `verify:`
    list once as the prompt says, through `pipeline-verify.sh --all`, and a
    red result is a FAIL.
-2. A `Targeted run skipped:` line means CI is the full run: run no
+2. A `Targeted run skipped:` line sets the CI scope: run no
    `tests/run-tests.sh` command (`--changed`, `--for`, any form; not via
    `pipeline-verify.sh` either), put that line's wording in the verdict, and still
    wait for the required checks. Check `verify.qa_mode` (default `ci`
    when `merge.required_checks` is non-empty, else `local`; `ci` with an empty or
    absent list is `local`). In
-   EITHER mode: CI is the authoritative full run (`pr-checks-required <pr>`
+   EITHER mode: required CI is authoritative (`pr-checks-required <pr>`
    must already be green, when configured). A prompt with a `Targeted run:` line
    means this repo has no `tests/run-tests.sh`: run nothing here; report the one
    `qa-run` did through `verify.targeted_commands`. Without either line, run ONLY targeted tests, with
@@ -139,10 +136,12 @@ ends QA: the final message's first line is
    Under `tests.e2e_journeys`, your recorded real-browser walkthrough is the
    proof for a user-facing criterion touching no declared journey.
 4. **Built screenshots** (`## Design` is `kind: ui`, browser on): list
-   `.talos/qa-shots`, screenshot the page at 1280 and 390 px unnamed, list
-   again, run `bash scripts/pipeline-vcs.sh attach-design <issue-n> --built --pr
-   <PR> <new files>`. Note exit 1 or 2 in the verdict; it is no FAIL, nor is a
-   difference from the comp that breaks no criterion.
+   `.talos/qa-shots`, take unnamed screenshots at 1280 and 390 px, list
+   again, then run `bash scripts/pipeline-vcs.sh attach-design <issue-n> --built --pr <PR> <new files>`.
+   If the PR names a PM-approved design revision, compare the build with
+   that revision's exact files and link the issue comparison in your verdict.
+   Note missing evidence, exit 1 or 2 and deviations; none alone is a FAIL.
+   A missed acceptance criterion is a FAIL.
 5. Look for missing edge-case tests and obvious regressions.
 6. A tool refusal ("requires approval", "don't ask mode") is not a block. Once
    `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)

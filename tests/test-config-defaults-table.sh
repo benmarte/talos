@@ -26,6 +26,7 @@ assert_eq "" "$_out" \
 # ── (d) the table's key set is the old known-keys list: no key lost ──────────
 OLD_KEYS="base_branch repo vcs.provider vcs.repo vcs.token_env vcs.token_command board.token_command vcs.commit_author vcs.azure.org_url
 vcs.azure.project vcs.azure.work_item_type vcs.azure.area_path vcs.file.source.path
+vcs.source vcs.tracker vcs.review vcs.ci
 board.enabled board.stage_label board.url board.project_number board.owner board.status_field board.iteration_field board.statuses.*
 board.status_map.* board.azure_team board.azure_board board.azure_columns.* board.azure_states.* board.azure_states.ready board.azure_states.in_progress
 board.azure_states.in_review board.azure_states.done verify verify.commands verify.qa_mode
@@ -33,9 +34,9 @@ verify.targeted verify.ci_scope verify.ci_covers qa.unverifiable qa.browser veri
 merge.required_checks merge.forbidden_files
 merge.forbidden_files_replace merge.forbidden_files_allow merge.approval_waiver_paths
 merge.union_paths merge.generated_paths merge.generate_command merge.auto_sync merge.require_current_base merge.queue merge.queue_ci merge.queue_batch merge.queue_parallel merge.queue_branch_prefix merge.queue_timeout_s merge.queue_timeout_factor merge.queue_retry merge.queue_lock merge.queue_lock_ttl_s merge.queue_solo_labels merge.queue_solo_paths merge.queue_precheck merge.queue_precheck_timeout_s issues.label_filter issues.skip_labels issues.findings_label
-issues.max_parallel issues.assignee issues.claim issues.prefer_current_sprint pipeline.risk_areas pipeline.stages pipeline.stage_when.* identity.name execution.isolation execution.worktree_warn_threshold execution.orchestrator execution.context_budget_tokens
+issues.max_parallel issues.assignee issues.claim issues.prefer_current_sprint pipeline.consolidate_roles pipeline.role_pilot_issue pipeline.role_pilot_issues pipeline.risk_areas pipeline.stages pipeline.stage_when.* identity.name execution.isolation execution.worktree_warn_threshold execution.orchestrator execution.context_budget_tokens
 roles.validator roles.pm roles.pm_skip_when_spec_present roles.qa roles.reviewer
-roles.security roles.adversarial roles.docs roles.docs_mode roles.planner roles.designer roles.fix_on_first_findings roles.required_when.* docs.paths
+roles.security roles.adversarial roles.docs roles.docs_mode roles.planner roles.designer roles.fix_on_first_findings roles.independent_risk roles.required_when.* design.approval design.approvers docs.paths
 comments.enabled comments.header comments.templates_dir
 notifications.slack_channel notifications.discord_channel notifications.buzz_channel
 notifications.buzz_relay notifications.buzz_timeout_s notifications.templates_dir
@@ -46,11 +47,11 @@ agents.roles.*.model agents.roles.*.runner agents.roles.*.runner_cmd agents.role
 agents.roles.*.restamp_model agents.roles.*.effort agents.roles.*.restamp_effort
 agents.claude_allowed_tools agents.claude_permission_mode agents.roles.*.claude_allowed_tools agents.roles.*.claude_permission_mode
 agents.fallback agents.roles.*.fallback agents.provider_down_s agents.stage_timeout_s agents.roles.*.stage_timeout_s agents.context_window agents.roles.*.context_window agents.capture_usage agents.claude_api_credits agents.profile agents.mode projects.* limits.max_fix_attempts
-limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
+limits.max_total_dispatches limits.max_conflict_rounds limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s observers events.enabled events.path map.enabled
 dashboard.autostart dashboard.port dashboard.remote dashboard.remote.port dashboard.remote.team dashboard.remote.aud
-dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait retro.propose retro.every_merges tests.e2e_journeys
+dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait admission.mode admission.provider_slots admission.verify_slots retro.propose retro.every_merges tests.e2e_journeys
 tests.budget.max_test_to_prod_ratio tests.budget.free_test_lines tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
 tests.budget.browser_specs_only_for_journeys tests.budget.override_label"
 
@@ -171,6 +172,45 @@ TALOS_JSONt6Jd1Mx8Rg
 _want="$(printf '%s\n' '[false]' '[false]' '[0.5]' '[0.5]' '[develop]' '[]' '[]')"
 assert_eq "$_want" "$(bash "$SANDBOX/probe-cfg.sh" "$TALOS_ROOT/scripts")" \
   "cfg with a config: an explicit value wins; an absent key still falls back"
+rm -f "${PROJ:?}/talos.pipeline.json"
+
+# ── pipeline.consolidate_roles: only a JSON true turns it on ─────────────────
+cat > "$SANDBOX/probe-roles.sh" <<'TALOS_PROBEc5Rt8Lw2Hn'
+#!/usr/bin/env bash
+set -u
+SCRIPT_DIR="$1"
+. "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+printf '%s' "$(cfg pipeline.consolidate_roles)"
+TALOS_PROBEc5Rt8Lw2Hn
+roles_direct() { bash "$CFG_SH" pipeline.consolidate_roles 2>"$SANDBOX/roles.err"; }
+roles_cached() { bash "$SANDBOX/probe-roles.sh" "$TALOS_ROOT/scripts" 2>/dev/null; }
+roles_pin() {
+  env TALOS_HOME="$SANDBOX/no-home" TALOS_RUN_PID="$$" TALOS_RUN_STARTED=2026-01-01T00:00:00Z PIPELINE_RUN_ID=fixture \
+    PIPELINE_CONFIG="$PROJ/talos.pipeline.json" TALOS_RUN_PROJECT="$PROJ/talos.pipeline.json" \
+    bash "$CFG_SH" --pin-run main >/dev/null 2>&1
+}
+assert_eq "false false" "$(roles_direct) $(roles_cached)" "consolidate_roles is off with no config"
+policy='"vcs":{"provider":"github","repo":"acme/widget"},"roles":{"independent_risk":true,"required_when":{"security":["src/auth/**"]}}'
+printf '{%s,"pipeline":{"risk_areas":["auth"]}}\n' "$policy" > talos.pipeline.json
+assert_eq "true true" "$(roles_direct) $(roles_cached)" "a complete independent risk policy selects consolidation by default"
+roles_pin; assert_eq 0 "$?" "a complete policy pins without an explicit consolidation flag"
+printf '{%s,"pipeline":{"risk_areas":["auth"],"consolidate_roles":false}}\n' "$policy" > talos.pipeline.json
+assert_eq "false false" "$(roles_direct) $(roles_cached)" "repo opt-out wins over a complete policy"
+for _v in true false; do
+  printf '{"pipeline": {"consolidate_roles": %s}}\n' "$_v" > talos.pipeline.json
+  assert_eq "$_v $_v" "$(roles_direct) $(roles_cached)" "consolidate_roles $_v reads the same directly and through cfg"
+  roles_pin; assert_eq "0" "$?" "a run starts with consolidate_roles $_v"
+done
+for _v in '"true"' 1 1.0 '[true]' '["true"]' '{"x": true}'; do
+  printf '{"pipeline": {"consolidate_roles": %s}}\n' "$_v" > talos.pipeline.json
+  assert_eq "false false" "$(roles_direct) $(roles_cached)" "consolidate_roles $_v never turns selection on"
+  roles_direct >/dev/null
+  assert_contains "$(cat "$SANDBOX/roles.err")" "pipeline.consolidate_roles must be true or false" "consolidate_roles $_v is named"
+  roles_pin; assert_eq "3" "$?" "a run refuses to start with consolidate_roles $_v"
+done
+printf '{"pipeline": {"consolidate_roles": false}, "pipeline.consolidate_roles": true}\n' > talos.pipeline.json
+assert_eq "false false" "$(roles_direct) $(roles_cached)" "a literal dotted key does not stand in for consolidate_roles"
+
 rm -f "${PROJ:?}/talos.pipeline.json"
 
 # ── A partial install without the table still works, with one warning ────────

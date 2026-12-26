@@ -12,6 +12,12 @@
 #   AC8 the CSS dark palette follows prefers-color-scheme unless data-theme is
 #       light, and always follows data-theme dark; the page never sets it
 #   AC9 file, updated and line are unchanged
+# and, for the pinned run that reads the registry:
+#   PRIVATE the registry is 0600 under umask 002; an unsafe or malformed one is
+#       refused and left as it is; a failed write leaves no temp file
+#   ORIGIN a changed origin never adds a second slug for a checkout or takes over
+#       another checkout's entry; map --forget is the way out; clones still work
+#   CLONES an automatic redraw never moves an entry to another clone; map does
 # AC7 and AC10 are prose (a 10 s wait and the doc wording).
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -221,5 +227,135 @@ assert_not_contains "$CSS" '<html lang="en" data-theme' "AC8 the html element ca
 assert_eq '"acme-widget.html"' "$(reg "$H1" acme/widget 'e["file"]')" "AC9 file is unchanged"
 assert_eq 'true' "$(reg "$H1" acme/widget 'e["line"] == "1 merged · 2 in flight · 4 stuck · 0 not started"')" "AC9 line is unchanged"
 assert_eq 'true' "$(reg "$H1" acme/widget 'bool(__import__("re").fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", e["updated"]))')" "AC9 updated is unchanged"
+
+# ── PRIVATE: the registry's mode, and one a pinned run would not trust ───────
+mode() { python3 -I -c 'import os, sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+slugs() { python3 -I -c 'import json, sys; print(" ".join(sorted(json.load(open(sys.argv[1] + "/maps/index.json")))))' "$1" 2>&1; }
+trusted() { ( . "$TALOS_ROOT/scripts/pipeline-secrets.sh"; talos_trust_check test config-file "$1" ) > /dev/null 2>&1; }
+HU="$FX/homeu"; UREG="$HU/maps/index.json"
+( umask 002; mapper "$HU" "$SD1" github acme/widget ); RC=$?
+assert_eq "0:600" "$RC:$(mode "$UREG")" "PRIVATE a fresh registry is 0600 under umask 002"
+trusted "$UREG"; assert_eq "0" "$?" "PRIVATE it passes the config-file trust check a pinned run makes"
+( umask 002; mapper "$HU" "$SD1" github acme/other )
+assert_eq "600 acme/other acme/widget" "$(mode "$UREG") $(slugs "$HU")" "PRIVATE an update keeps it 0600 and keeps the other entry"
+
+chmod 664 "$UREG"; BEFORE="$(cksum < "$UREG")"
+mapper "$HU" "$SD1" github acme/third; RC=$?
+assert_eq "1" "$RC" "PRIVATE a render refuses a group-writable registry"
+assert_contains "$(cat "$SANDBOX/err")" "chmod go-w" "PRIVATE the refusal names the fix"
+assert_file_absent "$HU/maps/acme-third.html" "PRIVATE the refused render writes no page"
+python3 -I "$MAPPY" --home "$HU" --forget acme/other > /dev/null 2> "$SANDBOX/err"; RC=$?
+assert_eq "1" "$RC" "PRIVATE --forget refuses a group-writable registry"
+assert_eq "664 $BEFORE" "$(mode "$UREG") $(cksum < "$UREG")" "PRIVATE neither changes its mode or its bytes"
+chmod go-w "$UREG"
+mapper "$HU" "$SD1" github acme/third; RC=$?
+assert_eq "0 acme/other acme/third acme/widget" "$RC $(slugs "$HU")" "PRIVATE once the user fixed the mode every entry is still there"
+
+printf '{not json\n' > "$UREG"
+mapper "$HU" "$SD1" github acme/widget; RC=$?
+assert_eq "1:{not json" "$RC:$(cat "$UREG")" "PRIVATE a malformed registry is refused, not replaced"
+
+mkdir -p "$FX/failed"
+printf '{}' > "$FX/failed/index.json"
+assert_eq "raised ['index.json'] {}" "$(python3 -I -B -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("talos_map", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+def refuse(*_):
+    raise OSError("no")
+os.replace = refuse
+path = os.path.join(sys.argv[2], "index.json")
+try:
+    m.write_registry(path, {"acme/widget": {}})
+    print("wrote")
+except OSError:
+    print("raised", os.listdir(sys.argv[2]), open(path).read())' "$MAPPY" "$FX/failed" 2>&1)" "PRIVATE a failed replace keeps the old registry and leaves no temp file"
+
+# ── ORIGIN: one checkout, one slug ───────────────────────────────────────────
+HR="$FX/homer"; RREG="$HR/maps/index.json"
+checkout() {  # <dir> <owner/name>: a repository with that origin; prints its physical path
+  git init -q "$1" && git -C "$1" remote add origin "git@github.com:$2.git" || return 1
+  printf '{"vcs": {"provider": "github"}}\n' > "$1/talos.pipeline.json"
+  (cd "$1" && pwd -P)
+}
+origin() { git -C "$1" remote set-url origin "git@github.com:$2.git"; }
+tmap() { (cd "$1" && TALOS_HOME="$HR" bash "$TALOS" map 2> /dev/null); }
+direct() {  # <checkout>: the renderer itself, whose stderr talos.sh drops
+  git -C "$1" remote get-url origin | python3 -I "$MAPPY" --home "$HR" --provider github --root "$1" \
+    --scripts "$TALOS_ROOT/scripts" 2>&1 > /dev/null
+}
+R1="$(checkout "$FX/r1" acme/old)" || exit 1
+R2="$(checkout "$FX/r2" acme/two)" || exit 1
+tmap "$R1" > /dev/null; tmap "$R2" > /dev/null
+assert_eq "acme/old acme/two" "$(slugs "$HR")" "ORIGIN two checkouts of two repositories register side by side"
+
+BEFORE="$(cksum < "$RREG")"
+origin "$R1" acme/new
+OUT="$(tmap "$R1")"; RC=$?
+assert_eq "1:stop reason=map-failed" "$RC:$OUT" "ORIGIN map stops after the origin is renamed"
+ERR="$(direct "$R1")"
+assert_contains "$ERR" "already registered as acme/old" "ORIGIN the renderer names the registered slug"
+assert_contains "$ERR" 'talos.sh map --forget acme/old' "ORIGIN and the command that releases it"
+assert_eq "$BEFORE" "$(cksum < "$RREG")" "ORIGIN the registry is byte-identical after the refusals"
+
+# The new origin is a slug another checkout holds: its entry and page stay its own.
+PAGE2="$(cksum < "$HR/maps/acme-two.html")"
+origin "$R1" acme/two
+tmap "$R1" > /dev/null; RC=$?
+assert_eq "1 $BEFORE" "$RC $(cksum < "$RREG")" "ORIGIN a changed origin does not take over another checkout's entry"
+assert_eq "$PAGE2" "$(cksum < "$HR/maps/acme-two.html")" "ORIGIN nor its page"
+
+origin "$R1" acme/new
+OUT="$(TALOS_HOME="$HR" bash "$TALOS" map --forget acme/old 2> /dev/null)"
+assert_eq "forgot=acme/old" "$OUT" "ORIGIN --forget releases the old slug"
+tmap "$R1" > /dev/null; RC=$?
+assert_eq "0 acme/new acme/two" "$RC $(slugs "$HR")" "ORIGIN then map registers the new one"
+assert_eq "\"$R1\"" "$(reg "$HR" acme/new 'e["root"]')" "ORIGIN for the same checkout"
+
+# Two entries an older version left: neither is dropped or picked for the user.
+python3 -I -c '
+import json, sys
+reg = json.load(open(sys.argv[1]))
+reg["acme/old"] = dict(reg["acme/new"], file="acme-old.html")
+json.dump(reg, open(sys.argv[1], "w"))' "$RREG"
+BEFORE="$(cksum < "$RREG")"
+tmap "$R1" > /dev/null; RC=$?
+assert_eq "1 $BEFORE" "$RC $(cksum < "$RREG")" "ORIGIN an existing duplicate is refused and left for the user"
+TALOS_HOME="$HR" bash "$TALOS" map --forget acme/old > /dev/null 2>&1
+tmap "$R1" > /dev/null; RC=$?
+assert_eq "0 acme/new acme/two" "$RC $(slugs "$HR")" "ORIGIN --forget settles it"
+
+# A second clone of one repository: an explicit map still moves the entry to it.
+R3="$(checkout "$FX/r3" acme/new)" || exit 1
+tmap "$R3" > /dev/null; RC=$?
+assert_eq "0 acme/new acme/two" "$RC $(slugs "$HR")" "ORIGIN a second clone maps with one entry for the slug"
+assert_eq "\"$R3\"" "$(reg "$HR" acme/new 'e["root"]')" "ORIGIN an explicit map in the clone registers that clone, as before"
+
+# ── CLONES: only an explicit map moves an entry between two clones ───────────
+# r1 and r3 are both clones of acme/new, and the entry is r3's. `direct` has the
+# environment of a skill-driven stage's redraw; TALOS_RUN_PID makes it a run's.
+BEFORE="$(cksum < "$RREG")"; PAGE3="$(cksum < "$HR/maps/acme-new.html")"
+ERR="$(TALOS_RUN_PID=$$ direct "$R1")"; RC=$?
+assert_eq "0:" "$RC:$ERR" "CLONES a run's redraw in the other clone is no failure"
+assert_eq "$BEFORE $PAGE3" "$(cksum < "$RREG") $(cksum < "$HR/maps/acme-new.html")" "CLONES and leaves the entry and its page alone"
+ERR="$(direct "$R1")"; RC=$?
+assert_eq "0:" "$RC:$ERR" "CLONES a skill-driven redraw in the other clone is no failure"
+assert_eq "$BEFORE $PAGE3" "$(cksum < "$RREG") $(cksum < "$HR/maps/acme-new.html")" "CLONES and leaves the entry and its page alone too"
+OUT="$(cd "$R1" && TALOS_RUN_PID=$$ TALOS_HOME="$HR" bash "$TALOS" map 2> "$SANDBOX/err")"; RC=$?
+assert_eq "1:stop reason=map-failed" "$RC:$OUT" "CLONES map inside a run does not claim to have moved the entry"
+assert_contains "$(cat "$SANDBOX/err")" "registered to another checkout" "CLONES and says why"
+assert_eq "$BEFORE" "$(cksum < "$RREG")" "CLONES the entry is still the registered clone's"
+
+rm -f "$HR/maps/acme-new.html"
+ln -s "$R3" "$FX/r3-link"
+TALOS_RUN_PID=$$ direct "$FX/r3-link" > /dev/null
+assert_file_exists "$HR/maps/acme-new.html" "CLONES the registered clone's own run still redraws, by any path to it"
+
+mv "$R3" "$FX/r3-gone"
+TALOS_RUN_PID=$$ direct "$R1" > /dev/null
+assert_not_contains "$(reg "$HR" acme/new 'e["root"]')" "$R1" "CLONES a missing checkout's entry is not taken over by a redraw"
+tmap "$R1" > /dev/null; RC=$?
+assert_eq "0 \"$R1\"" "$RC $(reg "$HR" acme/new 'e["root"]')" "CLONES an explicit map moves it"
 
 finish

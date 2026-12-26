@@ -254,7 +254,8 @@ mkdir -p "$TREE" "$SANDBOX/proj"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
 printf '#!/usr/bin/env bash\ncase "${1:-}" in\n  queue-ci) echo "${QCI_STUB:-candidate}" ;;\n  ready-gate) echo off ;;\n  ci-parallel) echo false ;;\n  *) echo true ;;\nesac\n' > "$TREE/scripts/pipeline-draft-check.sh"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf draft\nexit 0\n' > "$TREE/scripts/pipeline-vcs.sh"
+export GATE_PRD_OUT=draft GATE_PRD_RC=0
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 render_qa() {
   local o f
   o="$(cd "$SANDBOX" && bash "$TREE/scripts/talos.sh" prompt qa --issue 9 --pr 12 --worktree "$SANDBOX/proj" 2>/dev/null)"

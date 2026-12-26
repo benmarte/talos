@@ -35,7 +35,7 @@ lease_call() {
     SCRIPT_DIR="$2"
     _fn="$3"; shift 3
     "$_fn" "$@"
-  ' lease_call "$TALOS" "$SCRIPTS" "$_fn" "$@" 2>"$ERR")"
+  ' "$TALOS" "$TALOS" "$SCRIPTS" "$_fn" "$@" 2>"$ERR")"
   RC=$?
 }
 
@@ -111,7 +111,10 @@ assert_exit_code "0" "$RC" "AC16 the issue is free at t0+121"
 bound_of() { _talos_prepare lease >/dev/null; _run_stage_bound "$1"; }
 export -f bound_of
 lease_call bound_of developer
-assert_eq "" "$OUT" "AC16 with neither key set renewal is unbounded"
+assert_eq "21600" "$OUT" "AC16 renewal respects the developer default"
+printf '%s' '{"vcs": {"provider": "github"}, "agents": {"stage_timeout_s": 0}}' > "$SANDBOX/talos.pipeline.json"
+lease_call bound_of developer
+assert_eq "" "$OUT" "AC16 zero disables the renewal bound"
 printf '%s' '{"vcs": {"provider": "github"}, "agents": {"stage_timeout_s": 120}}' > "$SANDBOX/talos.pipeline.json"
 lease_call bound_of developer
 assert_eq "120" "$OUT" "AC16 agents.stage_timeout_s is the bound"
@@ -147,13 +150,15 @@ run_stage() {
   OUT="$(bash -c '
     set -u
     . "$1" help >/dev/null 2>&1
+    . "$SCRIPT_DIR/pipeline-lanes.sh"
+    _talos_prepare lease >/dev/null
     SCRIPT_DIR="$2"; _CFG_CACHE_DIR="$3"
     _talos_relay() { :; }
     _run_agent developer "$3/../prompt" "$3/../out" 42
     printf "rc=%s\n" "$_AG_RC"
     cp "$4" "$3/../after"
     sleep 2
-  ' run_stage "$TALOS" "$RA/scripts" "$RA/cache" "$LEASE" 2>"$ERR")"
+  ' "$TALOS" "$TALOS" "$RA/scripts" "$RA/cache" "$LEASE" 2>"$ERR")"
   unset TALOS_RUN_PID TALOS_LEASE_RENEW_S
 }
 run_stage 1

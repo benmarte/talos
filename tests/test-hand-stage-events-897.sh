@@ -94,12 +94,17 @@ done
 
 # ── AC4 ─────────────────────────────────────────────────────────────────────
 rm -f "$LOG"
+mkdir -p .git/talos/stage-start
+printf '%s %s 42\n' "$(date +%s)" "$STUB_SHA" > .git/talos/stage-start/qa-pr12
+export TALOS_DISPATCH_ID=42 TALOS_DISPATCH_SHA="$STUB_SHA"
 TALOS_ROLE=qa approve qa --issue 7 >/dev/null
 assert_eq "0" "$(count qa)" "AC4 TALOS_ROLE set: no role event"
 assert_eq "0" "$(count hand_note)" "AC4 TALOS_ROLE set: no hand_note, as before"
 TALOS_RUN_STARTED=2026-10-18T00:00:00Z approve qa --issue 7 >/dev/null
 assert_eq "0" "$(count qa)" "AC4 TALOS_RUN_STARTED set: no role event"
 assert_eq "0" "$(count hand_note)" "AC4 TALOS_RUN_STARTED set: no hand_note, as before"
+unset TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+rm -f .git/talos/stage-start/qa-pr12
 TALOS_ROLE= approve qa --issue 7 >/dev/null
 assert_eq "1" "$(count qa)" "AC4 an empty TALOS_ROLE counts as no stage"
 

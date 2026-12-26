@@ -89,6 +89,54 @@ else
     "fleet=$F1/$F2/$F3 dashboard=$D1/$D2/$D3 started: $(head -c 300 <<<"$STARTED")"
 fi
 
+# One snapshot for the whole Fleet; writes to shared and per-checkout inputs
+# must still be visible on the very next poll.
+if TALOS_HOME="$SANDBOX/poll" python3 -I -B - "$TALOS_ROOT/scripts/talos-settings.py" <<'PY'
+import importlib.util, json, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("settings", sys.argv[1])
+settings = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(settings)
+home = Path(os.environ["TALOS_HOME"])
+index = home / "maps" / "index.json"
+index.parent.mkdir(parents=True)
+roots = [home / name for name in ("alpha", "beta", "gamma")]
+for root in roots:
+    (root / ".git").mkdir(parents=True)
+index.write_text(json.dumps({root.name: {"root": str(root)} for root in roots}))
+shared = home / "talos.pipeline.json"
+shared.write_text("{}")
+log = roots[0] / ".git" / "talos" / "events.jsonl"
+log.parent.mkdir()
+log.write_text('{"event":"run_end"}\n')
+reads = []
+def audit(event, args):
+    # macOS TMPDIR can end in '/', leaving a double separator in the open path.
+    if event == "open" and isinstance(args[0], str):
+        reads.append(Path(args[0]))
+sys.addaudithook(audit)
+def poll():
+    reads.clear()
+    result = settings.live_stamp(settings.Scope([], None, {}), "/")
+    assert reads.count(index) == reads.count(shared) == 1 and log not in reads, reads
+    return result
+first = poll()
+assert first == poll()
+log.write_text("")
+truncated = poll()
+assert first != truncated
+shared.write_text('{"agents":{"model":"shared"}}')
+second = poll()
+assert truncated != second
+(roots[-1] / "talos.pipeline.json").write_text('{"agents":{"model":"local"}}')
+assert second != poll()
+PY
+then
+  pass "AC7 each Fleet poll reads the registry and shared config once and sees every checkout"
+else
+  fail "AC7 each Fleet poll reads the registry and shared config once and sees every checkout"
+fi
+
 # ── AC1-AC6: the served script under node ────────────────────────────────────
 if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 18 ]; then
   echo "  skip  AC1-AC6: node >= 18 is not on PATH"
@@ -402,7 +450,7 @@ function world(made, options = {}) {
     w.asked.push(url);
     if (!w.up) throw new TypeError("fetch failed");
     const body = url.startsWith("/changed") ? { stamp: w.stamp }
-      : url.startsWith("/folders") ? { ok: true, path: "/home", parent: null, folders: [] } : null;
+      : url === "/choose-folder" ? w.choice : null;
     return { ok: w.status === 200, status: w.status, json: async () => body, text: async () => w.html() };
   };
   Object.assign(w, load(w.html(), { fetch: w.fetch, clock: w.clock, ...options }));
@@ -456,9 +504,8 @@ test("AC3 scroll, chart choice, theme and opened details survive an update, and 
     chart: `<nav><a href="#range-7d">7D</a></nav><div class="mc-range standing" id="range-14d"><p>${v}</p></div>`
       + `<div class="mc-range" id="range-7d"><p>${v}</p></div>`,
     list: `<ul class="drop"><li>${v}</li></ul>`,
-    add: `<form id="add"><input name="path"><button type="button" id="browse-btn" aria-expanded="false">Browse</button></form>`
-      + `<div id="browse" hidden><button id="browse-up">Up</button><code id="browse-path"></code>`
-      + `<ul id="folder-list"></ul><p id="browse-note"></p></div><p>${v}</p>`,
+    add: `<form id="add"><input name="path"><button type="button" id="browse-btn">Choose folder</button>`
+      + `<p class="error"></p></form><p>${v}</p>`,
     switcher: `<input id="pick-search" value=""><p id="pick-title"></p><ul id="pick-list"></ul>`,
     notes: `<details><summary>more</summary><p>same</p></details>`,
   });
@@ -479,9 +526,19 @@ test("AC3 scroll, chart choice, theme and opened details survive an update, and 
   check(q(".drop").scrollTop === 40, "a list scrolled back");
   check(w.document.documentElement.getAttribute("data-theme") === "dark", "the theme changed");
   check(q("#part-notes details").open, "an opened details closed");
+  w.choice = { ok: true, path: "/second/François repo" };
   fire(w.document, "click", q("#browse-btn"));
   await w.clock.advance(100);
-  check(!q("#browse").hidden && w.asked.some((u) => u.startsWith("/folders")), "a button in a replaced part does nothing");
+  check(q("#add input").value === w.choice.path, "selected checkout did not reach the refreshed form");
+  w.choice = { ok: true, path: null };
+  fire(w.document, "click", q("#browse-btn"));
+  await w.clock.advance(100);
+  check(q("#add input").value === "/second/François repo", "cancel cleared the selection");
+  w.choice = { ok: false, errors: [{ message: "Enter a path" }] };
+  fire(w.document, "click", q("#browse-btn"));
+  await w.clock.advance(100);
+  check(q("#add .error").textContent === "Enter a path" && !q("#browse-btn").disabled, "picker error blocked retry");
+  check(!w.asked.includes("/add"), "choosing a folder registered a project without confirmation");
 });
 
 test("AC4 an unchanged part is not touched and running times count up", async () => {
@@ -535,6 +592,43 @@ test("AC6 an unreachable server is said, the content is kept, and it recovers by
   w.status = 403;
   await w.clock.advance(2500);
   check(said() && w.shows("one", "new"), "a refusing server is not said");
+});
+
+test("#1725 a stop request keeps its card until answered and never loses the controls it still needs", async () => {
+  const at = (v) => ({ lanes: `<div data-run="a" data-seen="9:qa" data-label="x"><span role="status">${v}</span>`
+    + `<button data-stop="graceful">Stop lane</button><button data-stop="now">Stop now</button></div>` });
+  const w = world(at("Running"));
+  let answer;
+  const fetch = (url) => url === "/stop-lane" ? new Promise((yes, no) => { answer = { yes, no }; }) : w.fetch(url);
+  Object.assign(w, load(w.html(), { fetch, clock: w.clock }));
+  w.window.confirm = () => true;
+  const button = (mode) => w.document.querySelector(`[data-stop="${mode}"]`);
+  const press = async (mode) => { fire(w.document, "click", button(mode)); await flush(); };
+  const is = (text, graceful, now, when) => check(w.document.querySelector('[role="status"]').textContent === text
+    && button("graceful").disabled === !graceful && button("now").disabled === !now, when + ": " + w.part("lanes").outerHTML);
+  const card = w.part("lanes");
+  await press("graceful");
+  w.change(at("Running, next stage"));
+  await w.clock.advance(4500);
+  check(w.part("lanes") === card, "an update replaced the card of a pending request");
+  is("Requesting stop…", false, false, "pending");
+  answer.yes({ ok: false, status: 503 });
+  await flush();
+  is("Stop failed", true, true, "refused");
+  await w.clock.advance(500);
+  is("Running, next stage", true, true, "caught up");
+  await press("graceful");
+  answer.yes({ ok: true, status: 202 });
+  await flush();
+  is("Stop requested", false, true, "graceful");
+  await press("now");
+  answer.no(new TypeError("fetch failed"));
+  await flush();
+  is("Stop not confirmed — refresh to check", false, true, "no answer");
+  await press("now");
+  answer.yes({ ok: true, status: 202 });
+  await flush();
+  is("Stop requested", false, false, "immediate");
 });
 
 // The real server: records change on disk, the open pages show it.

@@ -77,6 +77,8 @@ assert_contains "$OUT" "forgot=" "AC4 map --forget prints forgot="
 # ── AC5 ──────────────────────────────────────────────────────────────────────
 run run --issue 1
 assert_contains "$OUT$ERR" "reason=profile-unusable" "AC5 run --issue 1 fails with profile-unusable"
+assert_eq "stop reason=config-unreadable" "$OUT" "AC5 an unusable runner still refuses startup"
+assert_not_contains "$ERR" "requested=" "AC5 run does not log profile identifiers"
 run prompt developer --issue 1
 assert_contains "$OUT$ERR" "reason=profile-unusable" "AC5 prompt developer --issue 1 fails with profile-unusable"
 

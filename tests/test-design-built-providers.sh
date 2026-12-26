@@ -84,6 +84,7 @@ for line in sys.argv[1].split("\n"):
 }
 
 # ── AC5: every mode on every provider ────────────────────────────────────────
+digest1280="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$DS/a-1280.png")"
 for P in github github-api gitlab azure; do
   use_prov "$P"
   design 7 "$DS/a-1280.png" "$DS/a-390.png"
@@ -91,6 +92,8 @@ for P in github github-api gitlab azure; do
   design 7 --built "$QS/b-1280.png" "$QS/b-390.png"
   assert_eq_ctx "0" "$RC" "AC5 [$P] --built exits 0" "$OUT"
   bodies 7; seven="$BODY"
+  proposed="$(cell 1280 1)"
+  assert_contains "$proposed" "$digest1280-a-1280.png" "AC5 [$P] the table links the versioned proposal"
   design 8 --merged 5 01234567 --section-file "$STATE/section.md"
   assert_eq_ctx "0" "$RC" "AC5 [$P] --merged on an issue with no design comment exits 0" "$OUT"
   bodies 8
@@ -102,6 +105,7 @@ for P in github github-api gitlab azure; do
   bodies 7
   assert_eq "1" "$DESIGN" "AC5 [$P] issue 7 has exactly one design comment"
   assert_contains "$BODY" "Built in PR " "AC5 [$P] the existing comment gained the Built in PR line"
+  assert_eq "$proposed" "$(cell 1280 1)" "AC5 [$P] --merged preserves the proposal link"
   assert_contains "$(cell 1280 2)" "b-1280.png" "AC5 [$P] --merged kept the table"
 done
 printf '%s\n' '{"vcs": {"provider": "file"}}' > talos.pipeline.json
@@ -119,7 +123,7 @@ bodies 7
 assert_contains "$(cell 1280 2)$(cell 390 2)" "d-1280.png" "AC6 the second call's images are in the Built cells"
 assert_not_contains "$BODY" "b-1280.png" "AC6 the first call's 1280 image is gone"
 assert_not_contains "$BODY" "b-390.png" "AC6 the first call's 390 image is gone"
-assert_contains "$(cell 1280 1)" "a-1280.png" "AC6 the Proposed column is kept"
+assert_contains "$(cell 1280 1)" "$digest1280-a-1280.png" "AC6 the Proposed column is kept"
 STUB_EVIDENCE_PUT_FAIL=b-1280 design 7 --built "$QS/b-1280.png" "$QS/b-390.png"
 bodies 7
 assert_contains "$(cell 1280 2)" "b-1280.png: not attached (" "AC17 a failed upload shows 'not attached' in the 1280 Built cell"

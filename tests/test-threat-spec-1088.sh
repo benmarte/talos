@@ -14,6 +14,7 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
 use_stubs
+export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
 export TALOS_RETRY_SLEEP_SCALE=0

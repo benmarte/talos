@@ -99,13 +99,16 @@ LEASE="$SANDBOX/.git/talos-lease.ledger"
 journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
 rn() { OUT="$(bash "$RUN" run "$@" 2>"$ERR")"; RC=$?; }
 
-# fixture <extra top-level config members> <collect stage>
+# fixture <extra top-level config members> <collect stage> [required checks]
 fixture() {
+  local checks='["test (ubuntu-latest)"]'
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -f "$LEASE" "${LEASE:?}.lock.d"
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["test (ubuntu-latest)"]}%s}' "$1" \
+  # Let QA mode follow the checks. Explicit CI with no checks is invalid.
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": %s}%s}' "${3:-$checks}" "$1" \
     > "$SANDBOX/talos.pipeline.json"
-  printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
+  printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "body", "state": "open", "comments":[]}' > "$STUB_DIR/view-issue.9.out"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' "$2" \
     > "$STUB_DIR/collect.json"
   printf ready > "$STUB_DIR/pr-is-draft.12.out"
@@ -131,7 +134,7 @@ fixture ', "ci": {"parallel_with_qa": false}' ready
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "ready-pr pr-checks-required qa" "$(verbs)" "AC2 parallel_with_qa false keeps today's order: the CI wait before QA"
 
-fixture ', "merge": {"required_checks": []}' ready
+fixture "" ready '[]'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "ready-pr qa" "$(verbs)" "AC2 no required_checks keeps today's flow: qa_mode reads local, no CI wait, QA after ready-pr"
 
@@ -142,17 +145,12 @@ OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict FAIL --summary-file "$SAN
 assert_eq "1" "$(journal | grep -c '^vcs draft-pr 12')" "AC9 a QA FAIL still runs draft-pr before the fix developer is dispatched"
 
 # ── AC4: the rendered QA prompt, the verdict template, the agent profile ─────
-render_qa() {
-  local o f
-  o="$(cd "$SANDBOX" && bash "$TALOS_ROOT/scripts/talos.sh" prompt qa --issue 9 --pr 12 --worktree "$SANDBOX/proj")"
-  f="${o#prompt_file=}"
-  if [ -f "$f" ]; then cat "$f"; rm -f "${f:?}"; else printf '%s\n' "$o"; fi
-}
 TREE="$SANDBOX/tree"
 mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf ready\nexit 1\n' > "$TREE/scripts/pipeline-vcs.sh"
+export GATE_PRD_OUT=ready GATE_PRD_RC=1 STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 render_tree() { local o f; o="$(cd "$SANDBOX" && bash "$TREE/scripts/talos.sh" prompt qa --issue 9 --pr 12 --worktree "$SANDBOX/proj")"; f="${o#prompt_file=}"; if [ -f "$f" ]; then cat "$f"; rm -f "${f:?}"; else printf '%s\n' "$o"; fi; }
 printf '{"vcs":{"provider":"github"},"pr":{"draft":true},"verify":{"qa_mode":"ci","ci_wait_s":600},"merge":{"required_checks":["ci-complete"]}}' > "$SANDBOX/talos.pipeline.json"
 par="$(render_tree)"
@@ -162,9 +160,12 @@ assert_contains "$par" "CI per-job results" "AC4 the parallel prompt names the C
 assert_not_contains "$seq" "CI per-job results" "AC4 the sequential prompt is unchanged: no per-job table"
 assert_not_contains "$par" "full verify" "AC4 the parallel prompt carries no full-suite instruction"
 assert_contains "$par" "Never run the full suite" "AC4 the parallel prompt forbids the full suite"
+# The inline dispatch prefix binds both outcomes to this head; it is not a step to post now.
+assert_contains "$(normalize_dispatch_id <<< "$par")" "Prefix every post-approval and post-verdict command with: TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=$STUB_PR_HEAD_SHA" "AC4 the parallel prompt pins both verdicts to the PR head"
+assert_contains "$par" "pipeline-vcs.sh pr-checks-required 12 --wait " "AC4 the parallel prompt waits for required CI with a budget"
 wait_at="$(printf '%s\n' "$par" | grep -n 'pr-checks-required' | head -n 1 | cut -d: -f1)"
-local_at="$(printf '%s\n' "$par" | grep -n 'qa-run' | head -n 1 | cut -d: -f1)"
-post_at="$(printf '%s\n' "$par" | grep -n 'post-approval' | head -n 1 | cut -d: -f1)"
+local_at="$(printf '%s\n' "$par" | grep -nF 'pipeline-criteria.sh qa-run 9 12' | head -n 1 | cut -d: -f1)"
+post_at="$(awk '/^Prefix every post-approval and post-verdict command with: / {next} /post-approval/ {print NR; exit}' <<< "$par")"
 if [ -n "$wait_at" ] && [ -n "$local_at" ] && [ -n "$post_at" ] && [ "$local_at" -lt "$wait_at" ] && [ "$wait_at" -lt "$post_at" ]; then
   pass "AC4 the CI wait comes after the local checks and before post-approval"
 else

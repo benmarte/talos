@@ -378,13 +378,15 @@ async function page(path, store, { spans = [], refuse } = {}) {
     ids["#raw-text"] = element({ defaultValue: plain(area[1]) });
   }
   const slugs = Array.from(html.matchAll(/data-project="([^"]+)"[^>]*>/g), (m) => element({ dataset: { project: m[1] } }));
+  const main = element();
   const listeners = {};
   const posts = [];
   const context = vm.createContext({
     document: {
       body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
       querySelector: (s) => ids[s] || null,
-      querySelectorAll: (s) => s === ".edit" ? spans : s === "#raw-file option[data-project]" ? slugs : [],
+      querySelectorAll: (s) => s === ".edit" ? spans : s === "#raw-file option[data-project]" ? slugs
+        : s.split(", ").includes("main") ? [main] : [],
       createElement: () => element(),
       addEventListener: (type, run) => { listeners[type] = run; },
     },
@@ -401,7 +403,7 @@ async function page(path, store, { spans = [], refuse } = {}) {
   });
   vm.runInContext(APP, context);
   const click = (target) => listeners.click({ target });
-  return { context, ids, posts, click };
+  return { context, ids, posts, click, main };
 }
 
 async function until(done, what) {
@@ -449,6 +451,23 @@ await check("AC4 a refused check releases the editor, keeps the draft and report
   same(["set agents.effort"], ops(store, GFILE));
   same(["not checked"], shown.ids["#checks"].children.map((c) => c.textContent.split(":")[0]));
   if (!shown.ids["#status"].textContent) throw new Error("no status line");
+});
+
+await check("A save locks the draft through redraws; a refusal restores editing without losing the change", async () => {
+  const store = await formDraft();
+  const shown = await page("/global", store, { refuse: { ok: false, reason: "changed-on-disk", errors: [] } });
+  const saving = shown.context.save();
+  shown.context.render();  // a check can finish while /save is pending
+  same(true, shown.main.inert);
+  same(true, shown.ids["#save"].disabled);
+  same(true, shown.ids["#discard"].disabled);
+  const duplicate = shown.context.save();
+  await Promise.all([saving, duplicate]);
+  same(["/save"], shown.posts);
+  same(false, shown.main.inert);
+  same(false, shown.ids["#save"].disabled);
+  same(false, shown.ids["#discard"].disabled);
+  same(["set agents.effort"], ops(store, GFILE));
 });
 
 // A global repo-only key, moved to acme/other from the raw page.
@@ -507,7 +526,7 @@ else
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "4" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC4/AC5 every page-script case reported"
+  assert_eq "5" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC4/AC5 every page-script case reported"
 fi
 
 kill "$SRV_PID" 2>/dev/null

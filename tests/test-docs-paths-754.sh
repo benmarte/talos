@@ -46,6 +46,7 @@ reset() {
   rm -rf "${STUB_DIR:?}" "${SANDBOX:?}/.git/talos-lease.ledger"; mkdir -p "$STUB_DIR"
   cfg_json "$(printf '{"vcs": {"provider": "github"}, "comments": {"enabled": false}%s}' "${2:-}")"
   printf '%s\n' "$1" > "$STUB_DIR/pr-files.out"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
 }
 # dg: run the verb; OUT, RC. PF is the paths file it names (if any).
 dg() {

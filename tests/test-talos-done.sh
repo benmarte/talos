@@ -312,7 +312,8 @@ assert_eq "continue" "$(line_of next)" "AC5 docs RESTAMP_PASS: next=continue"
 # next pass finds no label and runs the full docs stage, so no developer round.
 reset_stubs
 dn docs --issue 42 --pr 57 --verdict RESTAMP_FAIL --summary-file "$SUM"
-assert_eq "vcs label-pr 57 --remove docs:done
+assert_eq "vcs comment-pr 57 --body-file -
+vcs label-pr 57 --remove docs:done
 notify docs #42 - 42
 hooks post_stage docs docs 42 --pr 57 --verdict RESTAMP_FAIL --summary-file F
 events cost --issue 42 --pr 57 --line" "$(jr)" "AC6 docs RESTAMP_FAIL: docs:done is removed before the relay; no blocked notice, no blocked event, no pipeline:blocked"
@@ -333,7 +334,7 @@ vcs view-issue 42 --spec" "$(jr)" "developer PR_OPENED: board In review, relay, 
 assert_eq "continue" "$(line_of next)" "developer PR_OPENED: continue (the playbook runs the mergeability gate)"
 reset_stubs
 dn developer --issue 42 --verdict BLOCKED --summary-file "$SUM"
-assert_eq "vcs label-issue 42 --add pipeline:blocked
+assert_eq "vcs label-issue 42 --add pipeline:blocked --remove pipeline:spec-unusable
 status 42 Blocked
 notify developer #42 - 42
 hooks post_stage developer developer 42 --verdict BLOCKED --summary-file F
@@ -549,11 +550,11 @@ assert_contains "$direct_hooks" '_talos_run_capture hook bash "$SCRIPT_DIR/pipel
 direct_cost="$(grep -n 'pipeline-events.sh" cost --issue' "$TALOS" || true)"
 assert_eq "2" "$(printf '%s\n' "$direct_cost" | grep -c .)" "the cost --line and --markdown calls exist once each"
 assert_eq "3" "$(sed -n '/^_talos_spend() {/,/^}/p' "$TALOS" | grep -c 'pipeline-events.sh" cost --issue\|upsert-pr-comment')" "all of them are inside _talos_spend"
-for fn in _talos_gate_fix_round _talos_post_merge_run _talos_done; do
+for fn in _talos_gate_fix_round _talos_merge_messages _talos_done; do
   body="$(sed -n "/^$fn() {/,/^}/p" "$TALOS")"
   case "$fn" in
     _talos_gate_fix_round) assert_contains "$body" "_talos_post_stage budget-blocked" "$fn writes through _talos_post_stage" ;;
-    _talos_post_merge_run) assert_contains "$body" '_talos_post_stage merged' "$fn writes through _talos_post_stage"
+    _talos_merge_messages) assert_contains "$body" '_talos_post_stage merged' "$fn writes through _talos_post_stage"
                            assert_contains "$body" '_talos_spend "$_n" "$_pr"' "$fn spends through _talos_spend" ;;
     _talos_done) assert_contains "$body" '_talos_post_stage "$_role" "$_role"' "$fn writes through _talos_post_stage"
                  assert_contains "$body" '_talos_spend "$_n" "$_pr"' "$fn spends through _talos_spend" ;;

@@ -9,6 +9,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
+unset TALOS_RESOURCE_SLOTS TALOS_RISK_ORDER
 
 NEXT="$TALOS_ROOT/scripts/pipeline-next.py"
 STUB_DIR="$SANDBOX/stub"
@@ -58,14 +59,16 @@ d = {'prs': [], 'pr_total': 0, 'ignored': 0, 'blocked': [], 'queued': ids(sys.ar
 if len(sys.argv) > 3 and sys.argv[3]: d['priority'] = json.loads(sys.argv[3])
 print(json.dumps(d))" "$1" "$2" "${3-}" > "$SANDBOX/state.json"
 }
-# walk <max-parallel|-> <leased,|-> : the issue-side answer into OUT.
+# walk <max-parallel|-> <leased,|-> [options] : the issue-side answer into OUT.
 walk() {
   local _l="" _m=()
   [ "$2" = "-" ] || _l="$2"
   [ "$1" = "-" ] || _m=(--max-parallel "$1")
-  OUT="$(python3 -I "$NEXT" issue-side "$SANDBOX/state.json" --vcs "$SANDBOX/vcs.sh" --issue '' \
-    --roles validator --label-filter pipeline:ready --skip-labels '' \
-    ${_m[@]+"${_m[@]}"} --pm-skip false --leased "$_l" 2>/dev/null)"
+  shift 2
+  OUT="$(python3 -I "$NEXT" issue-side "$SANDBOX/state.json" --vcs "$SANDBOX/vcs.sh" \
+    --roles "${WALK_ROLES:-validator}" --label-filter pipeline:ready --skip-labels '' \
+    ${_m[@]+"${_m[@]}"} --pm-skip false --leased "$_l" "$@" 2>"$SANDBOX/why")"
+  RC=$?
 }
 reset() { rm -f "$STUB_DIR"/*; }
 
@@ -79,6 +82,17 @@ walk 4 "1,2,3,4"
 assert_eq "action=wait reason=cap held=1,2,3,4" "$OUT" "AC1 max-parallel 4 answers wait reason=cap at 4 leases"
 walk - "1"
 assert_eq "action=wait reason=cap held=1" "$OUT" "AC1 max-parallel unset answers wait reason=cap at one lease"
+
+reset
+state "2,3" "1"
+walk 1 "1"
+assert_eq "action=wait reason=cap held=1" "$OUT" "a full lane never starts new work"
+assert_eq "" "$(cat "$STUB_DIR/calls.log" 2>/dev/null)" "no provider reads to rank undispatchable issues"
+issue 4 "pipeline:confirmed" ""
+state "2,3" "1,4"
+walk 1 "1"
+assert_eq "action=dispatch stage=developer issue=4" "$OUT" "a full ready queue still resumes an unleased in-flight issue"
+assert_eq "view-issue 4" "$(cat "$STUB_DIR/calls.log")" "resumption reads only that issue"
 
 # ── AC2: a files list that overlaps an in-flight issue is demoted ─────────────
 reset
@@ -171,6 +185,12 @@ issue 3 "pipeline:ready,p2" "$(files scripts/b.sh)"
 state "2,3" "1" '{"2": 0, "3": 2}'
 walk 4 "1"
 assert_eq "action=dispatch stage=validator issue=2" "$OUT" "AC7 a better priority is dispatched before a non-overlapping worse one"
+assert_eq 'view-issue 2' "$(cat "$STUB_DIR/calls.log")" "no overlap reads for an untied priority"
+rm -f "$STUB_DIR/calls.log"
+state "2,3" "1"
+walk 4 -
+assert_eq "action=dispatch stage=developer issue=1" "$OUT" "an in-flight resume precedes a ready tie"
+assert_eq 'view-issue 1' "$(cat "$STUB_DIR/calls.log")" "resuming never ranks an unreached tie"
 reset
 issue 2 "pipeline:ready" "$(files scripts/a.sh)"
 issue 3 "pipeline:ready" "$(files scripts/b.sh)"
@@ -178,5 +198,72 @@ state "2,3" "-"
 walk 4 "-"
 assert_eq "action=dispatch stage=validator issue=2" "$OUT" "AC7 with nothing in flight the queue order is untouched"
 if grep -q -- '--spec' "$STUB_DIR/calls.log"; then fail "AC7 no overlap read with nothing in flight"; else pass "AC7 no overlap read with nothing in flight"; fi
+
+# Resource headroom is independent of the lane count. No issue reads for
+# overlap, risk, or routing when nothing could be admitted.
+reset
+export TALOS_RISK_ORDER=high-first
+state "2,3" "1"
+for resource in provider inference cpu memory ci; do
+  TALOS_RESOURCE_SLOTS="{\"$resource\":0}" walk 4 1 --explain true
+  assert_eq "0|action=wait reason=cap hint=resource:$resource" "$RC|$OUT" "$resource exhaustion holds the ready queue"
+  assert_eq "schedule resources=$resource" "$(cat "$SANDBOX/why")" "explain names the $resource constraint"
+done
+for invalid in 'not-json' '{}' '[]' '{"inference":true}' '{"cpu":-1}' '{"memory":0.5}' '{"ci":"1"}' \
+               '{"provider":0,"provider":1}' '{"secret-key":1}'; do
+  TALOS_RESOURCE_SLOTS="$invalid" walk 4 1 --explain true
+  assert_eq '1|stop reason=state-unavailable' "$RC|$OUT" "invalid snapshot fails closed: $invalid"
+done
+assert_eq 'schedule resources=invalid' "$(cat "$SANDBOX/why")" "malformed input is not reflected"
+assert_eq "" "$(cat "$STUB_DIR/calls.log" 2>/dev/null)" "closed admission never reads issues"
+issue 1 "pipeline:dev" "$(files scripts/a.sh)"
+issue 2 "pipeline:ready" "$(files scripts/b.sh)"
+issue 3 "pipeline:ready" "$(files db/migrations/0042_private.sql)"
+TALOS_RESOURCE_SLOTS='{"ci":1,"cpu":1,"memory":1,"provider":1,"inference":1}' walk 2 1 --explain true
+assert_eq "action=dispatch stage=validator issue=3" "$OUT" "free slots are net of leases and a migration wins a tie"
+assert_contains "$(cat "$SANDBOX/why")" 'issue=3 risk=migration' "explain names a migration, not its path"
+assert_not_contains "$(cat "$SANDBOX/why")" 'private' "explain omits private filenames"
+assert_eq $'view-issue 1\nview-issue 2\nview-issue 3' "$(cat "$STUB_DIR/calls.log")" "risk and overlap share the issue reads"
+issue 1 "pipeline:dev" "$(files db/migrations/0041_a.sql)"
+walk 2 1 --explain true
+assert_eq "action=dispatch stage=validator issue=2" "$OUT" "overlap still demotes a risky migration"
+assert_contains "$(cat "$SANDBOX/why")" 'issue=3 overlap=demoted' "overlap explains why risk lost"
+
+reset
+state "2,3" "-"
+issue 2 "pipeline:ready" "$(files web/index.html)"
+issue 3 "pipeline:ready" "no list"
+spec 3 $'## Files touched\n- src/AUTH/token.py'
+unset TALOS_RISK_ORDER
+walk 2 - --risk-areas auth
+assert_eq 'action=dispatch stage=validator issue=2' "$OUT" "risk areas alone do not change the queue order"
+export TALOS_RISK_ORDER=high-first
+walk 2 - --risk-areas auth --explain true
+assert_eq 'action=dispatch stage=validator issue=3' "$OUT" "a configured risk area in the PM file list wins a tie"
+assert_contains "$(cat "$SANDBOX/why")" 'issue=3 risk=path' "path signal is explained"
+issue 3 "pipeline:ready,area:AUTH" "$(files web/login.html)"
+walk 2 - --risk-areas auth --explain true
+assert_eq 'action=dispatch stage=validator issue=3' "$OUT" "area labels can signal risk independently"
+assert_contains "$(cat "$SANDBOX/why")" 'issue=3 risk=area' "area signal is explained"
+state "2,3" "-" '{"2":0,"3":1}'
+rm -f "$STUB_DIR/calls.log"
+walk 2 - --risk-areas auth
+assert_eq 'action=dispatch stage=validator issue=2' "$OUT" "risk never jumps priority"
+assert_eq 'view-issue 2' "$(cat "$STUB_DIR/calls.log")" "an untied first choice does not fetch lower priority bodies"
+
+reset
+state "2,3" "1,4"
+issue 1 "pipeline:dev" ""
+issue 4 "pipeline:confirmed" ""
+TALOS_RESOURCE_SLOTS='{"ci":0,"inference":0}' walk 4 -
+assert_eq 'action=wait reason=cap hint=resource:inference' "$OUT" "a hard limit takes precedence over CI pressure on resumes"
+TALOS_RESOURCE_SLOTS='{"ci":0}' WALK_ROLES=pm walk 4 - --explain true
+assert_eq 'action=dispatch stage=pm issue=4' "$OUT" "CI pressure passes over a developer to resume spec work"
+assert_eq $'view-issue 1\nview-issue 4' "$(cat "$STUB_DIR/calls.log")" "no ready or overlap reads under CI pressure"
+state "-" "1"
+TALOS_RESOURCE_SLOTS='{"ci":0}' walk 4 -
+assert_eq 'action=wait reason=cap hint=resource:ci' "$OUT" "a deferred sole developer is not an empty queue"
+TALOS_RESOURCE_SLOTS='{"ci":0}' walk 4 - --issue 1
+assert_eq 'action=wait reason=cap hint=resource:ci' "$OUT" "a pin cannot override missing developer capacity"
 
 finish

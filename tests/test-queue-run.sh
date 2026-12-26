@@ -22,7 +22,7 @@ ORIGIN="$SANDBOX/origin.git"
 SEED="$SANDBOX/seed"
 UPD="$SANDBOX/origin-updates.log"
 git remote set-url origin "$ORIGIN"
-export Q_ORIGIN="$ORIGIN"
+export Q_ORIGIN="$ORIGIN" Q_SEED="$SEED"
 
 GQ="$SANDBOX/gq"
 mkdir -p "$GQ"
@@ -173,6 +173,24 @@ assert_eq "0" "$(grep -c '^checkout=' <<<"$OUT")" "a returned or kept checkout a
 q_reset; q_three; q_cfg ""; printf 'talos:checkout state=failed reason=dirty' > "$STUB_DIR/worktree.out"
 qr
 assert_line "a member whose post-merge could not return the checkout prints checkout=failed" "checkout=failed"
+assert_eq 11 "$(merged_prs)" "a failed checkout keeps the next queue member from landing"
+assert_line "a pending repair stops the drain" "reason=queue-state-unverified"
+q_reset; q_three; q_cfg ""; printf 1 > "$STUB_DIR/status.rc"
+qr
+assert_eq 11 "$(merged_prs)" "a board failure preserves the first receipt before another landing"
+assert_line "an acknowledged merge with failed cleanup is not reported as an all-clear" "reason=queue-state-unverified"
+assert_line "the board failure is visible in queue run" "warn reason=board-failed issue=41"
+q_reset; q_three; q_cfg ""; printf 3 > "$STUB_DIR/batch-members.41.rc"
+qr
+assert_eq "" "$(merged_prs)" "an unreadable issue batch prevents even the first queued merge"
+assert_line "the queue warns when it cannot bind the batch" "warn reason=batch-members-unreadable issue=41"
+q_reset; q_three; q_cfg ""; printf '44\n' > "$STUB_DIR/batch-members.41"
+printf 1 > "$STUB_DIR/comment-issue.44.rc"
+qr
+assert_eq 11 "$(merged_prs)" "a failed member comment stops further queue landings"
+assert_line "the member warning reaches queue run" "warn reason=comment-failed issue=44"
+assert_eq "1|0|0" "$(jc '^worktree to-base 41')|$(jc '^status 41 Done')|$(jc '^hooks post_stage queue_merge ')" \
+  "the checkout returns without a board move or queue merge event"
 
 # ── AC2: the two keys and their defaults ─────────────────────────────────────
 EMPTY="$SANDBOX/no-config"
@@ -373,6 +391,34 @@ TALOS_upsGn5Tx2Wq8Lc
 }
 held() { printf '{"labels": [{"name": "%s"}], "state": "open"}' "$2" > "$STUB_DIR/$1"; }
 data_line() { upsert_body "$1" | grep '^queue: ' | tail -n 1 | sed 's/ head=.* eligible=[^ ]*//'; }
+
+q_two
+printf '%s\n' 'printf "{\"labels\":[]}" > "$d/view-issue.41"' > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "verdict=wait||reason=approvals-missing" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "withdrawing skip-qa during CI requires approvals again"
+
+q_two
+printf '%s\n' 'git -C "$Q_SEED" commit -q --allow-empty -m outside && git -C "$Q_SEED" push -q origin main' > "$STUB_DIR/hook.pr-merge-commit"
+qr
+assert_eq "verdict=wait|11|reason=base-moved" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "external advance between members stops the batch"
+
+q_two
+printf '{"labels":[]}' > "$STUB_DIR/view-issue.41"
+printf '{"labels":[{"name":"qa:pass"},{"name":"docs:done"},{"name":"review:approved"},{"name":"security:approved"},{"name":"adversarial:approved"}]}' > "$STUB_DIR/view-pr.11"
+printf 1 > "$STUB_DIR/check-approval-sha.11.rc"
+qr
+assert_eq "verdict=wait||reason=approvals-stale" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "stale evidence cannot authorize a merge even with all approval labels"
+
+q_two
+printf '{"labels":[{"name":"qa:pass"}]}' > "$STUB_DIR/view-pr.11"
+printf 1 > "$STUB_DIR/check-approval-sha.11.rc"
+qr
+assert_eq "verdict=wait||reason=approvals-stale" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "skip-qa cannot waive stale approval evidence"
+
+q_two
+printf 1 > "$STUB_DIR/pr-merge-commit.11.rc"
+qr
+assert_eq "verdict=wait|11|reason=queue-state-unverified" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "a missing merge receipt does not authorize the next member"
 
 q_two; held view-pr.12 pipeline:blocked
 qr

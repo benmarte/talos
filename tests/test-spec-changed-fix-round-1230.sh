@@ -157,6 +157,7 @@ state() {
 fresh() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -rf "${LEASE:?}"* "${SANDBOX:?}/.git/talos-spec-qa."*
+  rm -f "${SANDBOX:?}/.git/talos-fix-resume.12"
   MAXP=1 cfg
   printf 'tester\n' > "$STUB_DIR/current-user.out"
   spec_doc "${1:-[]}" "$SPEC_NEW" > "$STUB_DIR/view-issue.9"
@@ -304,15 +305,15 @@ check "$CHANGED" "AC8 control: the same stamp by a trusted_authors login counts"
 fresh
 state "$(pr 12 9 blocked)" "" '["PR", 12], ["issue", 9]'
 nx
-check "action=wait reason=blocked" "AC9 the blocked wait is not rewritten"
+check "action=wait reason=blocked issue=9 pr=12 on=both" "AC9 the blocked wait is not rewritten"
 fresh
 state "$(pr 12 9 qa true)" "" "" '{"n": 9, "status": "unanswered", "question": "which db?"}'
 nx
-check "action=wait reason=owner" "AC9 the owner wait is not rewritten"
+check "action=wait reason=owner issue=9 pr=12" "AC9 the owner wait is not rewritten"
 fresh
 state "$(pr 12 9 ci)"
 nx
-check "action=wait reason=ci" "AC9 the ci wait is not rewritten"
+check "action=wait reason=ci pr=12 issue=9" "AC9 the ci wait is not rewritten"
 fresh
 state "$(pr 12 9 qa)" "" "" '{"n": 9, "status": "unanswered", "question": "which db?"}' 9
 nx --issue 9
@@ -346,7 +347,7 @@ fresh
 : > "$STUB_DIR/spec.fail"
 state "$(pr 12 9 qa)"
 nx --issue 9
-check "action=dispatch stage=qa pr=12 issue=9" "AC10 a spec read that fails leaves the answer unchanged"
+check "action=wait reason=spec-stamp-unread pr=12 issue=9" "AC10 a spec read that fails dispatches no QA"
 assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC10 a spec read that fails warns spec-stamp-unread on stderr"
 fresh
 stamp "$(key_of "$SPEC_OLD")" > "$STUB_DIR/read-comments.14"
@@ -376,8 +377,8 @@ assert_eq "yes" "$(L1="$(journal | grep -n -m1 '^vcs record-attempt 9 developer 
   "AC11 the gate runs before the developer"
 assert_contains "$P" "Fix round: PR #12 is already open" "AC11 the developer gets the fix-round shape"
 assert_contains "$P" "The spec of issue #9 changed after PR #12 was built" "AC11 the prior stage summary starts with the spec change"
-assert_contains "$P" "read the latest spec" "AC11 the summary tells it to read the latest spec"
-assert_contains "$P" "implement the delta on the PR's existing branch and push" "AC11 the summary tells it to implement the delta on the existing branch and push"
+assert_contains "$P" "$SPEC_NEW" "AC11 the developer gets the actual spec next selected"
+assert_contains "$P" "implement the delta on the existing branch, push" "AC11 changes go to the existing branch"
 assert_contains "$P" "open no new PR" "AC11 the summary tells it to open no new PR"
 assert_eq "0" "$(journal | grep -c '^agent qa$')" "AC11 QA is not dispatched on the stale PR"
 assert_not_contains "$OUT" "reason=lease" "AC11 the run takes no second lease (no lease wait)"
@@ -387,7 +388,16 @@ assert_contains "$(cat "$STUB_DIR/read-comments.12")" "spec: key=$(key_of "$SPEC
 nx --issue 9
 check "action=dispatch stage=qa pr=12 issue=9" "AC13 the next next --issue 9 answers the PR's own stage, not spec-changed"
 
-# AC12: a round that pushes nothing blocks and stops.
+# A direct TERM in the agent wait must finish done, not just stage_complete.
+run_fixture
+printf 'kill -TERM "$TALOS_RUN_PID"\n' >> "$STUB_DIR/hook.developer.1"
+drv 2
+assert_contains "$(journal)" "hooks run_end stop reason=stop-requested --issue 9" "TERM closes the developer run"
+assert_eq "0" "$(journal | grep -c '^agent qa$')" "TERM suppresses the next dispatch"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "TERM leaves the new stamp; no extra spec-changed round"
+
+# AC12: a PR URL alone cannot verify that no change was needed.
 run_fixture
 rm -f "$STUB_DIR/hook.developer.1"
 drv 3
@@ -396,6 +406,93 @@ assert_eq "stop reason=fix-round-unchanged-head pr=12 issue=9" "$(printf '%s\n' 
 assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC12 pipeline:blocked on the PR"
 assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC12 pipeline:blocked on the issue"
 assert_eq "1" "$(journal | grep -c '^agent developer$')" "AC12 exactly one developer dispatch"
+assert_not_contains "$(journal)" "upsert-pr-comment" "AC12 no stamp for a bare URL"
+
+# The answer is exact: an old or ambiguous verification cannot authorize a
+# new head, a different issue's PR or even a different spec on the same PR.
+A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+VERIFIED="VERIFIED_NO_CHANGE: pr=12 spec=$K2 head=$A verify=PASS"
+no_change() {
+  run_fixture
+  rm -f "$STUB_DIR/hook.developer.1"
+  printf '%s\n' "$VERIFIED" > "$STUB_DIR/message.developer.1"
+  printf 'PASS: verified at the same head\n' > "$STUB_DIR/message.qa.1"
+}
+no_change
+drv 2
+assert_contains "$(<"$STUB_DIR/prompt.developer.1")" "$VERIFIED" "AC81 the prompt names the exact verification receipt"
+assert_eq_ctx "developer qa" "$(journal | awk '/^agent /{print $2}' | paste -sd' ' -)" "AC81 QA follows in the same run" "$OUT $(cat "$ERR")"
+assert_not_contains "$(journal)" "--add pipeline:blocked" "AC81 no block on verified no-change"
+assert_contains "$(journal)" "label-pr 12 --remove qa:pass" "AC82 remove stale QA"
+assert_not_contains "$(journal)" "--remove docs:done" "AC82 docs judged the same code"
+assert_contains "$(<"$STUB_DIR/read-comments.12")" "spec: key=$K2" "AC83 correction stamped B"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC83 the same spec does not send the PR through the developer twice"
+
+for bad in "pr=12" "${VERIFIED/pr=12/pr=14}" "${VERIFIED/$K2/$K1}" "${VERIFIED/PASS/FAIL}" \
+           "BLOCKED: $VERIFIED" "$VERIFIED"$'\nBLOCKED: unable to verify' ""; do
+  no_change
+  printf '%s\n' "$bad" > "$STUB_DIR/message.developer.1"
+  drv 2
+  assert_not_contains "$(journal)" "upsert-pr-comment" "AC85 no stamp for <$bad>"
+  assert_not_contains "$(journal)" "agent qa" "AC85 no QA for <$bad>"
+done
+
+no_change
+printf '%s\n' "$A" reviewer 'reviewer findings: unsafe boundary' > "$SANDBOX/.git/talos-fix-resume.12"
+drv 1
+assert_contains "$OUT" "fix-round-unchanged-head" "AC86 a resumed finding still requires a push"
+assert_not_contains "$(journal)" "upsert-pr-comment" "AC86 a finding cannot acknowledge a new spec"
+
+SPEC_C="${SPEC_NEW/QA lane/third lane}"
+for change in pushed verified retry interrupted; do
+  no_change
+  spec_doc '[]' "$SPEC_C" > "$STUB_DIR/C"
+  printf 'cp "$d/C" "$d/view-issue.9"\n' > "$STUB_DIR/hook.developer.1"
+  case "$change" in
+    pushed)
+      printf 'pr=12\n' > "$STUB_DIR/message.developer.1"
+      printf 'printf %%040d 42 > "$d/pr-head.12"\n' >> "$STUB_DIR/hook.developer.1" ;;
+    retry | interrupted)
+      cp "$STUB_DIR/message.developer.1" "$STUB_DIR/message.developer.2"
+      if [ "$change" = retry ]; then
+        printf 'BLOCKED: environment: shell unavailable\n' > "$STUB_DIR/message.developer.1"
+      else
+        printf 'exit 69\n' >> "$STUB_DIR/hook.developer.1"
+        drv 1
+        assert_not_contains "$(journal)" "upsert-pr-comment" "AC84 interruption never acknowledged B"
+      fi ;;
+  esac
+  drv 1
+  case "$change" in
+    retry | interrupted)
+      assert_contains "$(<"$STUB_DIR/prompt.developer.2")" "$SPEC_NEW" "AC84 $change uses B"
+      assert_not_contains "$(<"$STUB_DIR/prompt.developer.2")" "third lane" "AC84 $change never substitutes C" ;;
+  esac
+  assert_contains "$(<"$STUB_DIR/read-comments.12")" "spec: key=$K2" "AC84 $change stamps B"
+  nx --issue 9
+  check "$CHANGED" "AC84 $change leaves C for the next pass"
+done
+
+for rc in 0 1; do
+  no_change
+  printf '%s' "$rc" > "$STUB_DIR/upsert-pr-comment.rc"
+  rm -f "$STUB_DIR/hook.upsert-pr-comment"
+  drv 2
+  assert_contains "$OUT" "spec-stamp-failed" "AC85 missing stamp is reported even on a silent no-op (rc=$rc)"
+  assert_not_contains "$(journal)" "agent qa" "AC85 no QA after a failed stamp (rc=$rc)"
+  assert_not_contains "$(journal)" "--remove qa:pass" "AC85 no label cleanup before the stamp is visible (rc=$rc)"
+done
+
+no_change
+printf 'case "$*" in *"--remove qa:pass"*) exit 1 ;; esac\n' > "$STUB_DIR/hook.label-pr"
+drv 2
+assert_not_contains "$(journal)" "agent qa" "AC85 no QA if label removal failed"
+assert_contains "$(<"$STUB_DIR/read-comments.12")" "spec: generation=" "AC82 invalidation survives failed label cleanup"
+rm -f "$STUB_DIR/hook.label-pr"
+drv 1
+assert_eq "1" "$(journal | grep -c '^agent developer$')" "AC83 a committed checkpoint cannot repeat the developer"
+assert_contains "$(journal)" "agent qa" "AC82 the interrupted correction resumes at QA"
 
 # ── AC14: the red-check re-post re-stamps the PR ────────────────────────────
 # A first-round developer opens PR 12; red-check finds a kind mismatch, the run
@@ -803,6 +900,26 @@ for CASE in "AC62 a change of text:$SPEC_NEW" "AC61 a marker edit:$SPEC_COVERED"
 done
 nx --issue 9
 check "$QA_AGAIN" "AC61 so next asks QA about the edited spec"
+# With PM design approval, the strict read includes design history. This
+# issue has no design label, so only the spec identity controls the stamp.
+for CASE in stable changed; do
+  qa_asked
+  printf '%s\n' '{"roles":{"qa":true,"pm":true,"designer":true},"design":{"approval":"pm"},"pipeline":{"stage_when":{"designer":["labels:needs-design"]}},"comments":{"enabled":false}}' > "$PIPELINE_CONFIG"
+  if [ "$CASE" = changed ]; then
+    spec_doc '[]' "$SPEC_NEW" > "$STUB_DIR/new-spec"
+    printf '%s\n' 'if [ "${TALOS_DESIGN_REVIEW:-}" = 1 ] && [ "${3:-}" = --spec ]; then mv "$d/new-spec" "$d/view-issue.9"; fi' >> "$STUB_DIR/hook.view-issue"
+  fi
+  dnq
+  if [ "$CASE" = stable ]; then
+    assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$SPEC_NOTE")" \
+      "AC61 matching strict design read stamps the spec QA passed"
+  else
+    assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC61 a later strict design read cannot stamp an unreviewed spec"
+    assert_contains "$OUT" "warn reason=spec-stamp-failed" "AC61 conflicting design read reports the failed stamp"
+    nx --issue 9
+    check "$CHANGED" "AC61 the new requirements still route to the developer"
+  fi
+done
 qa_asked
 dnq RESTAMP_PASS
 assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC61 a QA re-stamp of a delta does not move the spec stamp"

@@ -102,6 +102,10 @@ IFS= read -r -d '' _TALOS_DEFAULTS_RAW <<'TALOS_Qz7vK2mXr9Lp' || true
 base_branch	str		derived	PIPELINE_BASE_BRANCH	repo
 repo	str		derived	-	repo
 vcs.provider	enum	github	-	-	repo
+vcs.source	enum	git	-	-	repo
+vcs.tracker	enum		derived	-	repo
+vcs.review	enum		derived	-	repo
+vcs.ci	enum		derived	-	repo
 vcs.repo	str		derived	PIPELINE_REPO	repo
 vcs.token_env	str		-	-	any
 vcs.token_command	str		-	-	any
@@ -194,6 +198,9 @@ issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any
 issues.prefer_current_sprint	bool	false	-	-	any
+pipeline.consolidate_roles	bool	false	-	-	repo
+pipeline.role_pilot_issue	int		-	-	repo
+pipeline.role_pilot_issues	list		-	-	repo
 pipeline.risk_areas	list		-	-	repo
 pipeline.stages	list		-	-	repo
 pipeline.stage_when.*	list		-	-	repo
@@ -214,7 +221,10 @@ roles.docs_mode	enum	auto	-	-	any
 roles.planner	bool	false	-	-	any
 roles.designer	bool	false	-	-	any
 roles.fix_on_first_findings	bool	false	-	-	any
+roles.independent_risk	bool	false	-	-	repo
 roles.required_when.*	list		-	-	repo
+design.approval	enum	none	-	-	any
+design.approvers	list		-	-	any
 qa.unverifiable	enum	note	-	-	repo
 qa.browser	enum	off	-	-	repo
 docs.paths	list	README.md\ndocs/*\nscripts/pipeline-defaults.sh	-	-	any
@@ -273,6 +283,7 @@ agents.mode	enum		-	-	any
 projects.*	map		-	-	any
 limits.max_fix_attempts	int	3	-	MAX_FIX_ATTEMPTS	any
 limits.max_total_dispatches	int	8	-	-	any
+limits.max_conflict_rounds	int	3	-	-	any
 limits.same_area_rounds	int	2	-	-	any
 limits.max_retries	int	5	-	-	any
 limits.tokens_per_issue	int		-	-	any
@@ -302,6 +313,9 @@ dashboard.remote.certs_url	str		-	-	user
 run.lanes_dir	path		-	-	any
 run.max_lanes	int	4	-	-	any
 run.on_wait	enum	exit	-	-	any
+admission.mode	enum	static	-	-	any
+admission.provider_slots	list		-	-	any
+admission.verify_slots	int	0	-	-	any
 retro.propose	bool	false	-	-	repo
 retro.every_merges	int		-	-	repo
 TALOS_Qz7vK2mXr9Lp
@@ -318,9 +332,15 @@ _talos_defaults_row() {
   [ -n "$_k" ] || return 1
   case "$_TALOS_DEFAULTS_TSV" in
     *$'\n'"$_k"$'\t'*)
-      _TD_KEY="$_k"
-      _rest="${_TALOS_DEFAULTS_TSV#*$'\n'"$_k"$'\t'}"
-      _line="${_rest%%$'\n'*}"
+      # Bash 3.2's shortest-prefix removal over the whole table is
+      # quadratic. Scan the rows already split by the integrity check.
+      _talos_defaults_split
+      for _t in ${_TD_ROWS[@]+"${_TD_ROWS[@]}"}; do
+        case "$_t" in
+          "$_k"$'\t'*) _TD_KEY="$_k"; _line="${_t#*$'\t'}"; break ;;
+        esac
+      done
+      [ -n "$_TD_KEY" ] || return 1
       ;;
     *)
       # Only the "*" template rows can match. Walking them as a pre-split array

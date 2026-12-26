@@ -3,6 +3,12 @@
 #
 # Source this file to import _resolve_talos_dir().
 #
+# _talos_provider_key <variable> <profile> <runner>: shared by failover and
+# quota waits. The writer stores bare:<runner> as <runner> with scope=bare.
+_talos_provider_key() {
+  printf -v "$1" '%s:%s' "${2:+profile:}${2:-bare}" "$3"
+}
+
 # _resolve_talos_dir [probe_file]
 #   Prints the resolved Talos scripts directory to stdout.
 #   Probe order (first directory containing probe_file wins):
@@ -99,35 +105,116 @@ _talos_state_dir() {
   printf '%s' "$state"
 }
 
+# _talos_saved_work_note <developer|docs> (#1681, #1687): `pipeline-worktree.sh
+# restore`'s state lines on stdin; what the stage's prompt says about them on
+# stdout (nothing when nothing was saved). Those lines are repeated on stderr.
+_talos_saved_work_note() {
+  local _l _c
+  while IFS= read -r _l; do
+    _c="$(sed -n 's/.* commit=\([0-9a-f]*\).*/\1/p' <<<"$_l")"
+    case "$_l" in
+      "talos:saved-work state=restored "*)
+        printf 'The unfinished work of an earlier %s stage, which did not finish, is back in this checkout: its branch, local commits and uncommitted changes (`git status`, `git diff`). Continue from it; do not reset it or start over.' "$1"
+        case "$_l" in *" branch=none"*) printf ' It was on no issue branch yet, and HEAD is detached: make or check out the branch before you commit.' ;; esac
+        case "$_l" in *" merge="*) printf ' A merge is in progress: `git status` lists the files still in conflict.' ;; esac
+        printf '\n' ;;
+      "talos:saved-work state=kept "*)
+        printf 'Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.\n' \
+          "$1" "$(sed -n 's/.* why=\([a-z-]*\).*/\1/p' <<<"$_l")" "$_c" "$(sed -n 's/.* ref=\([^ ]*\).*/\1/p' <<<"$_l")" "$_c" "$_c" "$_c" ;;
+      # A config file `restore` left out: for the operator, not the agent.
+      "talos:saved-work state=held "*) : ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "$_l" >&2
+  done
+}
+
+# _TALOS_DIRTY_PY (#1687): the files of a checkout that differ from HEAD or are
+# untracked, with what each holds, and the stage-start record of them,
+# <state>/handoff/<issue>.dirty: the checkout's top-level path, then path and
+# hash pairs, NUL-terminated. `docs-pushed` counts only what that record does not
+# hold with the same content.
+_TALOS_DIRTY_PY='
+import hashlib, os, subprocess
+
+def digest(f):
+    # "-": no file there. None: not a file that can be compared, so it counts.
+    try:
+        if os.path.islink(f):
+            return b"l" + hashlib.sha1(os.readlink(f)).hexdigest().encode()
+        if not os.path.lexists(f):
+            return b"-"
+        h = hashlib.sha1()
+        with open(f, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest().encode()
+    except OSError:
+        return None
+
+def changed(top):
+    out = subprocess.run(["git", "--no-optional-locks", "-C", top, "status", "--porcelain", "-z", "--no-renames",
+                          "--untracked-files=all"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout
+    return [(e[:2], e[3:], digest(os.path.join(os.fsencode(top), e[3:]))) for e in out.split(b"\0") if e]
+
+def load(record, top):
+    # Empty for no record, one of another checkout, or one that cannot be read.
+    try:
+        with open(record, "rb") as fh:
+            words = fh.read().split(b"\0")
+    except OSError:
+        return {}
+    if len(words) % 2 or words[-1] or os.path.realpath(words[0]) != os.path.realpath(os.fsencode(top)):
+        return {}
+    return dict(zip(words[1:-1:2], words[2:-1:2]))
+'
+
 # _talos_write_baseline <issue> (#1116) -- the stage-start baseline: the
 # untracked, non-ignored paths of the current checkout, which
 # `pipeline-worktree.sh checkpoint <issue>` then leaves unstaged in that
 # checkout. <state>/handoff/<issue>.baseline, mode 0600, NUL-terminated records:
 # the checkout's top-level path, then one path (relative to it) each. Replaces
-# the issue's earlier baseline. Rc 0 and nothing written outside a git work
-# tree; rc 1 when it could not be written (an earlier one is kept).
+# the issue's earlier baseline, and its <issue>.dirty record (_TALOS_DIRTY_PY);
+# while the checkout holds restored work (`talos-restored`) the new record only
+# keeps what the earlier one has, so restored work still counts (#1687). Rc 0 and
+# nothing written outside a git work tree; rc 1 when it could not be written (an
+# earlier baseline is kept, the record is not).
 _talos_write_baseline() {
   local top state
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -n "$top" ] || return 0
   state="$(_talos_state_dir)" || return 1
-  python3 -I -c '
-import os, subprocess, sys
+  python3 -I -c "$_TALOS_DIRTY_PY"'
+import sys
 hdir, issue, top = sys.argv[1:4]
 target = os.path.join(hdir, issue + ".baseline")
+record = os.path.join(hdir, issue + ".dirty")
 tmp = os.path.join(hdir, ".%s.baseline.%d.tmp" % (issue, os.getpid()))
+
+def write(to, data):
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, to)
+
 try:
+    if any(os.path.islink(p) for p in (os.path.dirname(hdir), hdir, target, record)):
+        sys.exit(1)
+    earlier = load(record, top)
+    if os.path.lexists(record):
+        os.unlink(record)
     paths = subprocess.run(["git", "-C", top, "ls-files", "--others", "--exclude-standard", "-z"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout
-    if any(os.path.islink(p) for p in (os.path.dirname(hdir), hdir, target)):
-        sys.exit(1)
+    now = {p: h for _, p, h in changed(top) if h is not None}
+    mark = subprocess.run(["git", "-C", top, "rev-parse", "--git-path", "talos-restored"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout.rstrip(b"\n")
+    if os.path.lexists(os.path.join(os.fsencode(top), mark)):
+        now = {p: h for p, h in earlier.items() if now.get(p) == h}
     os.umask(0o077)
     os.makedirs(hdir, mode=0o700, exist_ok=True)
     os.chmod(hdir, 0o700)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(os.fsencode(top) + b"\0" + paths)
-    os.replace(tmp, target)
+    write(target, os.fsencode(top) + b"\0" + paths)
+    write(record, b"".join(w + b"\0" for w in [os.fsencode(top)] + [w for kv in now.items() for w in kv]))
 except (OSError, subprocess.SubprocessError):
     sys.exit(1)
 finally:
@@ -279,18 +366,24 @@ _guard_add() {
   _GUARD_FILES+=("$1")
   _GUARD_AT="$1"
 }
-# _guard_base_copy (#1219): rc 0 when the repo layer is the base branch's copy
-# that `talos.sh run` wrote (PIPELINE_CONFIG = TALOS_RUN_BASE_CONFIG). The
+# _guard_base_copy (#1219): the base branch's Git object inside a run, or an
+# explicitly supplied base copy for a standalone invocation. The
 # checkout's own talos.pipeline.json is then not a resolved config file: a PR's
 # change to it applies after merge (merge.forbidden_files holds it there).
-_guard_base_copy() { [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; }
+_guard_base_copy() {
+  [ -n "${TALOS_RUN_BASE_BLOB:-}" ] || { [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; }
+}
 _guard_collect() {
   local _p _top _user=""
   _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
   [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _user="${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
   [ -z "$_user" ] || _guard_add "$_user"
   _GUARD_USER="$_user"
-  _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
+  if [ -n "${TALOS_RUN_BASE_BLOB:-}" ]; then
+    _GUARD_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || _GUARD_TOP=""
+    return 0
+  fi
+  _p="${TALOS_RUN_PROJECT:-${PIPELINE_CONFIG:-talos.pipeline.json}}"
   case "$_p" in /*) ;; *) _p="$PWD/$_p" ;; esac
   _guard_add "$_p"
   [ "$_GUARD_AT" != "$_user" ] || _GUARD_USER=""
@@ -352,6 +445,7 @@ _guard_record() {
     [[ ! "$_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _GUARD_OLD+=$'\n'"$_sha"
   fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
+  [ -z "${TALOS_RUN_POLICY:-}" ] || return 0
   _GUARD_PROJECT="$(_guard_config --project-layer </dev/null)" || _GUARD_PROJECT=""
   _guard_view
   _GUARD_VIEW="$_GUARD_NOW"
@@ -398,11 +492,29 @@ _guard_at_head() {
 _guard_changed() {
   local _f _i=0
   _GUARD_MUTATED="" _GUARD_ELSEWHERE="" _GUARD_UNRESOLVED=""
-  _guard_view
+  if [ -n "${TALOS_RUN_POLICY:-}" ]; then
+    # The loader checks the exact bound input and the commands still in use.
+    # Only personal settings replaced by the pin can safely change in place.
+    if ! _guard_config --run-check </dev/null; then
+      _GUARD_MUTATED=run-policy
+      for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
+        if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
+          _GUARD_MUTATED="$_f"
+          break
+        fi
+        _i=$((_i + 1))
+      done
+      return 0
+    fi
+  else
+    _guard_view
+  fi
   _GUARD_DIGESTS="$(_guard_short "$_GUARD_VIEW")->$(_guard_short "$_GUARD_NOW")"
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
     if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
-      if [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then
+      if [ "$_f" = "$_GUARD_USER" ] && [ -n "${TALOS_RUN_POLICY:-}" ]; then
+        :
+      elif [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then
         _GUARD_ELSEWHERE="$_f"
       elif ! _guard_at_head "$_f"; then
         _GUARD_MUTATED="$_f"; return 0

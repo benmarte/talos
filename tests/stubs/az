@@ -34,6 +34,21 @@ if [ "${AZ_STUB_NO_EXT:-0}" = "1" ]; then
   esac
 fi
 
+# STUB_DESIGN_STATE: tags with their history (tests/fixtures/design_state.py).
+if [ -n "${STUB_DESIGN_STATE:-}" ]; then
+  _ds="$(dirname "$0")/../fixtures/design_state.py"
+  case "$args" in
+    "boards work-item show "*"System.Tags"*"-o tsv") exec python3 -I "$_ds" az-tags "$(_as_id "$@")" ;;
+    "boards work-item show "*"-o tsv" | "boards work-item show "*"--expand relations"* | "boards work-item show "*"System.BoardColumn"*) ;;
+    "boards work-item show "*) exec python3 -I "$_ds" az-show "$(_as_id "$@")" ;;
+    "rest --method get "*"/workItems/"*"/updates?"*) exec python3 -I "$_ds" az-updates "$args" ;;
+    "rest --method patch "*"/_apis/wit/workitems/"*)
+      for _a in "$@"; do
+        case "$_a" in @*) exec python3 -I "$_ds" az-patch "$args" "${_a#@}" ;; esac
+      done ;;
+  esac
+fi
+
 # Gate verbs (#304): env-driven responses. Each arm answers only when its
 # variable is set and otherwise falls through to the responses below, so
 # every older response is unchanged.
@@ -213,7 +228,8 @@ print(json.dumps(d))
             if [ -n "${GH_LOG:-}" ]; then { printf 'AZ BODY: '; cat "${_a#@}"; printf '\n'; } >> "$GH_LOG"; fi ;;
       esac
     done
-    printf '{}\n'; exit 0 ;;
+    if [ -n "${STUB_AZURE_PR_PATCH_RESPONSE:-}" ]; then printf '%s\n' "$STUB_AZURE_PR_PATCH_RESPONSE"; else printf '{}\n'; fi
+    exit 0 ;;
   "rest --method delete "*"/pullRequests/"*"/labels/"*)
     # list-needs-owner --clear-answered (#709): STUB_AZURE_LABEL_DELETE_FAIL=1 fails the delete.
     [ "${STUB_AZURE_LABEL_DELETE_FAIL:-}" = "1" ] && _stub_fail "TF401027: You need the Git 'PullRequestContribute' permission." ;;
@@ -281,7 +297,7 @@ if not d.get("continuationToken"):
         posts = []
     for i, p in enumerate(posts):
         d["comments"].append({"id": 900 + i, "text": p["text"],
-                              "createdBy": {"displayName": "Poster", "uniqueName": os.environ["AUTHOR"]},
+                              "createdBy": {"displayName": "Poster", "uniqueName": p.get("author") or os.environ["AUTHOR"]},
                               "createdDate": "2026-10-15T00:00:%02dZ" % i})
 print(json.dumps(d))
 '
@@ -383,7 +399,7 @@ case "$args" in
     CUR="$_as_cur" python3 -I -c "
 import json, os
 cur = os.environ['CUR']
-fields = {'System.Title': 'Fix login crash', 'System.Tags': 'bug; ui'}
+fields = {'System.Title': 'Fix login crash', 'System.State': 'New', 'System.Tags': 'bug; ui'}
 if cur:
     fields['System.AssignedTo'] = {'displayName': cur, 'uniqueName': cur}
 print(json.dumps({'id': 5, 'fields': fields}))

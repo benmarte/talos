@@ -27,7 +27,8 @@
   "_note_verify_ci_wait_s": "verify.ci_wait_s (default 900, must be a positive integer) bounds how long QA waits in the foreground for merge.required_checks to go green under qa_mode: ci, via pr-checks-required (scoped to just those checks), e.g. \"verify\": {\"ci_wait_s\": 900}.",
   "_note_verify_ci_requeue_stuck": "verify.ci_requeue_stuck (default true) makes the azure pr-checks-required requeue a Build policy evaluation that is queued with no build, once, then report it stuck; false leaves it pending.",
   "_note_verify_timeout_ms": "verify.timeout_ms (default 600000, must be a positive integer) is the explicit timeout in milliseconds substituted into the foreground rule next to every verify and CI-wait instruction in the developer/QA prompts, e.g. \"verify\": {\"timeout_ms\": 600000}.",
-  "_note_roles_required_when_role": "roles.required_when.<role> (repo-only list of globs, default unset -- off; <role> is reviewer, security or adversarial only) names the paths that make that review role mandatory: a diff that matches none of them skips the roles that have an entry, and any match, or any path or value Talos cannot classify, requires every enabled role, e.g. \"roles\": {\"required_when\": {\"security\": [\"internal/auth/**\", \"**/migrations/**\"]}}; see docs/reference.md, Risk-based review.",
+  "_note_roles_required_when_role": "roles.required_when.<role> (repo-only list of globs, default unset -- off; <role> is reviewer, security or adversarial only) names the paths that make that review role mandatory: a diff that matches none of them skips the roles that have an entry, and any match (unless roles.independent_risk is true), or any path or value Talos cannot classify, requires every enabled role, e.g. \"roles\": {\"required_when\": {\"security\": [\"internal/auth/**\", \"**/migrations/**\"]}}; see docs/reference.md, Risk-based review.",
+  "_note_roles_independent_risk": "roles.independent_risk (repo-only, default false) set to true makes security and adversarial each required only when a changed path matches that role's own roles.required_when globs, instead of any role's. An enabled reviewer always runs, a role with no entry stays required, and anything Talos cannot read or classify still requires every enabled role. List paths that need both reviews under both roles; see docs/reference.md, Independent risk roles.",
   "_note_roles_pm_skip_when_spec_present": "roles.pm_skip_when_spec_present (default true, GitHub only) skips PM when the issue body has an acceptance-criteria heading with checklist items or carries the spec:ready label, and pipeline-criteria.sh spec-usable passes on it, e.g. \"roles\": {\"pm_skip_when_spec_present\": true}.",
   "_note_roles_docs_mode": "roles.docs_mode (auto | always, default auto, GitHub only) gates whether the docs subagent dispatches at all: under auto, `talos.sh docs-gate` stamps docs:done directly (no subagent) when the PR touches none of README.md, docs/* or scripts/pipeline-defaults.sh (the default docs.paths globs; shell globs, `*` and `**` match across /; a repo whose docs live under .claude/ lists e.g. \".claude/docs/**\" and runs the docs role with claude_permission_mode: auto), whatever CHANGELOG.md holds, and dispatches when it touches any of them.",
   "_note_roles_docs_mode_reads": "When docs does dispatch under roles.docs_mode auto it reads only the changed doc paths + CHANGELOG hunk, not the full diff; always restores the pre-#200 behavior (docs always dispatches, always reads the full diff), e.g. \"roles\": {\"docs_mode\": \"always\"}.",
@@ -61,9 +62,10 @@
   "_note_execution_isolation": "execution.isolation (default \"worktree\") selects the working-copy strategy: worktree (default) -- each developer/QA stage runs in its own git worktree; branch -- stages run in the orchestrator's checkout on a per-issue branch (serialized, max_parallel: 1 only); checkout -- not yet implemented, refused, e.g. \"execution\": {\"isolation\": \"worktree\"}.",
   "_note_notifications_buzz_relay": "notifications.buzz_relay (default \"\", overridden by PIPELINE_BUZZ_RELAY) is the Buzz (Nostr) relay URL -- not a secret, identifies a deployment the same way buzz_channel does, e.g. \"notifications\": {\"buzz_relay\": \"wss://relay.example.com\"}.",
   "_note_limits_max_total_dispatches": "limits.max_total_dispatches (default 8) is the absolute ceiling on total developer dispatches per issue, across all stage changes -- never resets, even when the blocking stage changes, e.g. \"limits\": {\"max_total_dispatches\": 8}.",
+  "_note_limits_max_conflict_rounds": "limits.max_conflict_rounds (default 3, 1 to 100) caps the developer rounds that merge the base branch into a conflicting PR; they count against no other limit, e.g. \"limits\": {\"max_conflict_rounds\": 3}.",
   "_note_runner_failover": "Runner failover (#418, default: unset, no chain) is described here, not shown inline: agents.fallback is an ordered list of 1-5 runner names (claude | pi | codex | gemini | antigravity | custom, no duplicates) that pipeline-agent.sh tries in turn when a runner dies with a provider error (exit 75 on any runner, or a recognised claude rate-limit, quota, overload, auth or network line); agents.roles.<role>.fallback overrides it for one role; agents.provider_down_s (integer 60-86400, default 900) is how long a failed provider stays marked down in .talos/providers.json.",
   "_note_runner_failover_entries": "A task failure never fails over, and neither does a stage that already wrote (exit 69). An entry may be a runner name or a profile name (#539): a runner name uses the runner's own default model, agents.runner_args is not forwarded, and custom uses runner_cmd; a profile name brings its own runner and model. e.g. \"agents\": {\"fallback\": [\"codex\", \"gemini\"], \"provider_down_s\": 900}. An invalid value warns once and reads as absent.",
-  "_note_stage_timeout": "Stage timeout (#540, default: unset, no timeout) is described here, not shown inline: agents.stage_timeout_s (integer 60-86400 seconds) bounds each pipeline-agent.sh runner attempt, and agents.roles.<role>.stage_timeout_s overrides it for one role (role first, then the global value).",
+  "_note_stage_timeout": "agents.stage_timeout_s (60-86400 seconds, 0 disables) bounds each runner attempt; agents.roles.<role>.stage_timeout_s overrides it. Defaults: 21600 for developer, 7200 for other roles. Slow local models may need a higher value.",
   "_note_stage_timeout_expiry": "On expiry the runner and its children are killed, the exit code is 124, stderr gets `pipeline-agent: reason=stage-timeout role=<r> after_s=<n>`, and the attempt is a task failure: it never fails over and hooks.post_stage sees verdict FAIL. e.g. \"agents\": {\"stage_timeout_s\": 1800, \"roles\": {\"developer\": {\"stage_timeout_s\": 3600}}}. An invalid value warns once and reads as absent.",
   "_note_agents_context_window": "Context window (#1225, default: unset, nothing exported) is described here, not shown inline: agents.context_window (integer 1024-100000000 tokens) exports the Claude Code auto-compact window to a claude stage as CLAUDE_CODE_AUTO_COMPACT_WINDOW and to a custom runner as TALOS_CONTEXT_WINDOW (pi, codex, gemini and antigravity see neither), and agents.roles.<role>.context_window overrides it for one role (role first, then the global value), the same chain shape as agents.effort. e.g. \"agents\": {\"context_window\": 131072, \"roles\": {\"developer\": {\"context_window\": 262144}}}. An invalid value warns once and reads as absent.",
   "_note_agents_model_from": "Model from a gateway (#1216, default: unset, no fetch) is described here, not shown inline: with agents.model_from (an http/https /v1/models URL of an OpenAI-compatible gateway) and a model of auto or none, a stage reads the list before any runner starts and runs on the first data[].id, or the first one agents.model_match (a regex) matches; the claude runner also gets ANTHROPIC_MODEL and the three ANTHROPIC_DEFAULT_*_MODEL aliases. Only loopback hosts, or hosts listed in agents.model_from_allow in the USER-level file (a repo-file copy is ignored), are accepted (reason=model-from-refused, exit 4); a failed read stops the stage (reason=model-resolve-failed, exit 4). A token goes in ~/.talos/.env as MODEL_FROM_TOKEN, never here. e.g. \"agents\": {\"profiles\": {\"local\": {\"model\": \"auto\", \"model_from\": \"http://127.0.0.1:9000/v1/models\"}}}.",
@@ -98,8 +100,13 @@
 
   "base_branch": "dev",
 
+  "_note_vcs_adapters": "For a single host, omit tracker and review to inherit provider, and ci to inherit review. The explicit selections below show the GitHub defaults.",
   "vcs": {
     "provider": "github",
+    "source": "git",
+    "tracker": "github",
+    "review": "github",
+    "ci": "github",
     "token_env": "MY_BOT_TOKEN"
   },
 
@@ -174,6 +181,8 @@
     "prefer_current_sprint": false
   },
 
+  "_note_role_pilot": "For a trial, set pipeline.role_pilot_issues to a list of distinct positive issue numbers or pipeline.role_pilot_issue to one number in the repository. Start a fresh run. Keep both unset for normal routing. Independent reviews and QA still apply.",
+  "_note_consolidate_roles": "pipeline.consolidate_roles (repo-only) is automatic for complete independent risk policies. Set false for the previous routing. Keep QA and reviewer enabled, specify risk_areas and required_when, and enable independent_risk. Mandatory reviews apply immediately; after two blocked revisions all enabled specialists review subsequent revisions.",
   "pipeline": {
     "risk_areas": [],
     "stages": [],
@@ -196,7 +205,15 @@
     "docs": true,
     "planner": false,
     "designer": false,
-    "fix_on_first_findings": false
+    "fix_on_first_findings": false,
+    "independent_risk": false
+  },
+
+  "_note_design_approval": "design.approval (none | pm | owner) defaults to none. For automatic PM review before development, set roles.designer to true and design.approval to pm, keep roles.pm true and enable qa.browser: playwright for UI screenshots. No human approval or approval label is needed.",
+  "_note_design_owner": "design.approval: owner makes every design wait until an account in design.approvers adds the label design:approved (or design:changes with a comment). Talos must run as a different account than the approvers. Not on the file provider. See docs/reference.md, 'Owner approval'.",
+  "design": {
+    "approval": "none",
+    "approvers": []
   },
 
   "docs": {
@@ -221,6 +238,7 @@
   "limits": {
     "max_fix_attempts": 3,
     "max_total_dispatches": 8,
+    "max_conflict_rounds": 3,
     "same_area_rounds": 2,
     "max_retries": 5
   },
@@ -249,6 +267,13 @@
     "lanes_dir": "",
     "max_lanes": 4,
     "on_wait": "exit"
+  },
+
+  "_note_admission": "Opt-in limit on concurrent test runs on one machine; set it in the user config, the same for every driver. verify_slots (default 0 = off) is how many pipeline-verify.sh, qa-run and red-check runs go at once; the rest queue. mode \"adaptive\" (default \"static\") lowers that limit, never below one, while the load stays high. Turn it off with verify_slots 0 or by removing the block.",
+  "_note_provider_slots": "Optional admission.provider_slots limits per connection, e.g. [\"claude=3\", \"work=1\"]. Set the same limits in shared user settings for all drivers on this machine. A named profile overrides its runner's limit.",
+  "admission": {
+    "mode": "static",
+    "verify_slots": 0
   },
 
   "_note_retro": "retro.propose (default false, repo file only) switches on `talos.sh retro --propose`, which files at most three model-proposed issues from the retro report. retro.every_merges (a number, default unset = off, repo file only) makes `talos.sh run` do the retro every that many merges: it compares landed proposals and, with propose on, files new ones.",

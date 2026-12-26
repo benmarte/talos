@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/talos-usage-hook.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/talos-usage-hook.sh\"",
             "timeout": 5
           }
         ]

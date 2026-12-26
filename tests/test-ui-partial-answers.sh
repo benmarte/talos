@@ -38,7 +38,7 @@ out="$(bash "$COPY/talos.sh" ui 2>/dev/null)"
 assert_eq "stop reason=scripts-missing" "$out" "AC3 talos.sh ui without talos_ui_answers.py is scripts-missing"
 
 cp "$TALOS_ROOT/scripts/talos_ui_answers.py" "$COPY/talos_ui_answers.py" || exit 1
-for mod in talos_ui.py talos_ui_live.py talos_mission_control.py talos_judge.py; do
+for mod in talos_ui.py talos_ui_live.py talos_mission_control.py talos_judge.py talos_fleet.py talos_runs.py; do
   rm -f "$COPY/$mod"
   out="$(bash "$COPY/talos.sh" settings --no-open 2>&1)"
   assert_eq "stop reason=scripts-missing" "$out" "AC1 talos.sh settings without $mod is scripts-missing"

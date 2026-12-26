@@ -7,7 +7,6 @@ page's script, served as /live.js; the saved map file and the settings pages
 do not load it. Stdlib only.
 """
 
-import datetime
 import hashlib
 import os
 
@@ -55,21 +54,24 @@ def _records(root, events, now):
             [(name, _stat(os.path.join(scorers, name, "scorer.json"))) for name in _listing(scorers)])
 
 
-def stamp(home, projects, events, scripts, session=()):
+def stamp(home, entries, projects, events, scripts, session=()):
     """A value that stays the same while nothing a page is drawn from changes.
-    projects: [(slug, root, env)]; events: {root: events log} of the pages this
-    server drew; session: what the server itself holds that a page shows."""
+    entries: the registry used to select projects (slug, root, env); events:
+    {root: events log}; session: what the server itself holds that a page shows."""
     now = talos_mission_control.now_utc()
     # The hour: a stage turns stalled and a day ends with no record written.
     found = [now.strftime("%Y-%m-%d %H"), session, _stat(talos_mission_control.titles_dir()),
              _stat(os.path.join(home, "maps", "index.json"))]
     found += [(name, _stat(os.path.join(home, name))) for name in _listing(home) if name.endswith(".pipeline.json")]
+    # Project environments vary only in repo settings. Include the server's
+    # shared inputs once, not a copy of every registry root in every project.
+    found.append(talos_ui_answers.shared_stamp(os.environ, scripts, entries))
     for slug, root, env in projects:
         if not os.path.isdir(root):
             found.append((slug, None))
             continue
         try:
-            found.append((slug, talos_ui_answers.stamp(root, env, scripts), _records(root, events.get(root), now)))
+            found.append((slug, talos_ui_answers.project_stamp(root, env), _records(root, events.get(root), now)))
         except (OSError, ValueError) as error:
             found.append((slug, type(error).__name__))
     return hashlib.sha256(repr(found).encode("utf-8", "replace")).hexdigest()
@@ -135,6 +137,7 @@ LIVE_JS = r"""
     const focus = document.activeElement;
     return (!!focus && focus !== document.body && el.contains(focus))
       || withSelf(el, OPENED).length > 0
+      || withSelf(el, "[data-busy]").length > 0
       || (!!pressed && el.contains(pressed))
       || all(el, "input, textarea, select").some(changed)
       || selected(el);
@@ -269,6 +272,38 @@ LIVE_JS = r"""
     soon = setTimeout(settle, 200);
   }
 
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-stop]");
+    if (!button || button.disabled) return;
+    const card = button.closest("[data-run]");
+    const mode = button.dataset.stop;
+    const question = mode === "now"
+      ? "Stop now? Interrupt this stage immediately. Unfinished edits may need recovery."
+      : "Stop lane? Finish the current stage and stop before dispatching more work.";
+    if (!window.confirm(question + "\n" + card.dataset.label)) return;
+    const status = card.querySelector('[role="status"]');
+    const live = all(card, "button").filter((item) => !item.disabled);
+    for (const item of live) item.disabled = true;
+    card.dataset.busy = "1";  // no update replaces the card before its answer shows
+    status.textContent = "Requesting stop…";
+    let failed = "";
+    try {
+      const response = await fetch("/stop-lane", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: card.dataset.run, seen: card.dataset.seen, mode }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) failed = response.status === 409 ? "Stale or finished run"
+        : response.status === 403 ? "Stop rejected" : "Stop failed";
+    } catch (error) {
+      failed = "Stop not confirmed — refresh to check";
+    }
+    status.textContent = failed || "Stop requested";
+    // A failed request gives its controls back; a graceful stop can still be hurried.
+    for (const item of live) item.disabled = !failed && (mode === "now" || item.dataset.stop !== "now");
+    delete card.dataset.busy;
+    later();
+  });
   document.addEventListener("pointerdown", (event) => { pressed = event.target; }, true);
   const release = () => { pressed = null; later(); };
   for (const end of ["pointerup", "pointercancel", "dragend", "contextmenu"]) document.addEventListener(end, release, true);

@@ -17,7 +17,7 @@ mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
 # pr-is-draft answers from GATE_PRD_*: ready for the skip shape.
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf "%%s" "${GATE_PRD_OUT:-}"\nexit "${GATE_PRD_RC:-2}"\n' > "$TREE/scripts/pipeline-vcs.sh"
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 TALOS="$TREE/scripts/talos.sh"
 
 WT_HAS="$SANDBOX/wt-has"

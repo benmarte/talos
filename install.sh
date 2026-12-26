@@ -27,10 +27,10 @@
 #   points at another directory, with one line naming the old and new paths;
 #   --keep-marketplace leaves an existing talos marketplace untouched) and
 #   `claude plugin install talos@talos`, both guarded: a failure prints a
-#   notice and never aborts the install. Claude Code loads a versioned copy
-#   of the plugin taken at install or update time, not the checkout itself
-#   (#1295, correcting #591), so after a successful install `--global` runs
-#   `claude plugin update talos@talos` to refresh that copy (never fatal: a
+#   notice and never aborts the install. Depending on its version, Claude Code
+#   reads the plugin from the marketplace folder or from a versioned copy
+#   (#1295), so after a successful install `--global` runs
+#   `claude plugin update talos@talos` (often a no-op; never fatal: a
 #   failure prints a notice with the command to run by hand), and open
 #   sessions need a restart (or /reload-plugins) to load it; the marketplace
 #   entry points at this checkout, so re-run it from the new location if the
@@ -691,9 +691,9 @@ else:
 # form to plugin skills only, so copying SKILL.md files cannot do it. Never
 # fatal: every step is guarded, and CLAUDE_PLUGIN_REGISTERED stays false unless
 # `claude plugin install` exited 0, which is what allows stale-copy deletions.
-# Claude Code loads a versioned copy of the plugin taken at install or update
-# time, not the folder itself (#1295, correcting #591), so a successful install
-# is followed by `claude plugin update talos@talos`; installing the plugin also
+# Some Claude Code versions load a versioned copy of the plugin, others read a
+# directory marketplace's folder (#1295), so a successful install is always
+# followed by `claude plugin update talos@talos`; installing the plugin also
 # installs its agent-skills dependency from GitHub (network).
 # CLAUDE_PLUGIN_FROM is where the registered plugin comes from, for the closing
 # note: this checkout, or the marketplace that was left as is.
@@ -701,16 +701,16 @@ CLAUDE_PLUGIN_REGISTERED=false
 CLAUDE_PLUGIN_FROM=""
 
 # update_talos_plugin -- `claude plugin install` leaves an already-installed
-# plugin at its old version: Claude Code loads a versioned copy taken at
-# install or update time, not the checkout (#1295), so ask for the current
-# one. Never fatal.
+# plugin as it is, so ask for the current version (#1295). Exit 0 also covers
+# "already up to date", so success never claims a change. Never fatal.
 update_talos_plugin() {
   local out
   if out="$(claude plugin update talos@talos --json </dev/null 2>&1)"; then
-    echo "    talos: plugin copy updated to the marketplace's version (talos@talos)"
+    echo "    talos: update check finished (talos@talos); nothing changes if it was already current"
   else
     echo "    notice: 'claude plugin update talos@talos' failed: $(printable "$(printf '%s' "$out" | tail -n 1 | LC_ALL=C cut -c1-200)") -- to update it yourself: claude plugin update talos@talos"
   fi
+  echo "    to see which files Claude Code uses: claude plugin list --json, talos@talos entry. If readFromFolder is set, it reads the marketplace folder and installPath may be an old copy; if not, it loads the copy at installPath."
 }
 
 # update_agent_skills_plugin -- `claude plugin install` leaves an installed
@@ -815,12 +815,12 @@ install_claude_plugin() {
       echo "    registered: talos@talos (user scope), from $CLAUDE_PLUGIN_FROM, not from this checkout ($src_p), so edits here do not reach /talos:*; pass --local-plugin to track this checkout instead."
     else
       # One truth for the default path and --local-plugin: the marketplace is
-      # this checkout, and the update below refreshes the plugin copy Claude
-      # Code loads from it (#1295).
+      # this checkout; whether Claude Code reads it or a versioned copy depends
+      # on the Claude Code version (#1295).
       local rerun="install.sh --global"
       [ "$LOCAL_PLUGIN" = "true" ] && rerun="install.sh --global --local-plugin"
       CLAUDE_PLUGIN_FROM="this checkout ($src_p)"
-      echo "    registered: talos@talos (user scope). The marketplace is the local checkout $src_p; Claude Code loads a versioned copy of the plugin taken at install or update time, which this run now updates, so restart open Claude Code sessions (or run /reload-plugins) to load it; re-run $rerun from the new location if you move it."
+      echo "    registered: talos@talos (user scope). The marketplace is the local checkout $src_p; depending on its version, Claude Code reads the plugin from that folder or from a versioned copy, so restart open Claude Code sessions (or run /reload-plugins) to load it; re-run $rerun from the new location if you move it."
     fi
     update_talos_plugin
     [ "$WITH_SKILLS" = "true" ] && update_agent_skills_plugin

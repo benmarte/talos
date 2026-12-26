@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# test-canary-macos-shards-1125.sh -- the nightly canary runs the suite on macOS
-# as 6 shards, so each one fits its 30-minute limit at the macOS runner's speed
-# (#1125). Linux tests.yml keeps 4. Both workflows are read as text; no gh, no
-# network.
+# test-canary-macos-shards-1125.sh -- keep the macOS canary above the shard
+# counts that timed out. test-canary.sh checks completeness for any count.
 set -u
 . "$(dirname "$0")/helpers.sh"
 
@@ -24,9 +22,13 @@ trimmed() { sed -n "s/^[[:space:]]*\($2: .*\)\$/\1/p" <<<"$1"; }
 
 mac="$(job_block "$CANARY" macos)"
 
-assert_eq "shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']" "$(trimmed "$mac" shard)" \
-  "AC1 the canary's macos matrix lists the 6 shards 1/6 to 6/6"
-assert_contains "$mac" 'run: bash tests/run-tests.sh --no-cache --quiet --shard ${{ matrix.shard }}' \
+mac_shards="$(trimmed "$mac" shard | grep -oE '[0-9]+/[0-9]+' | wc -l)"
+if [ "$mac_shards" -gt 10 ]; then
+  pass "AC1 macOS has more than the 10 shards that timed out"
+else
+  fail "AC1 macOS needs more than 10 shards" "found $mac_shards"
+fi
+assert_contains "$mac" 'run: bash tests/run-tests.sh --no-cache --quiet --timings --shard ${{ matrix.shard }}' \
   "AC1 the canary's test step passes the matrix value to run-tests.sh --shard"
 
 assert_eq "timeout-minutes: 30" "$(trimmed "$mac" timeout-minutes)" \

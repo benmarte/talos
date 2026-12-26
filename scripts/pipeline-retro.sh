@@ -410,11 +410,16 @@ def cut(v, n=200):
     return v[:n] if isinstance(v, str) else None
 
 findings = []
-for rec in talos_events.read_events(log_path, since=since or None, kinds={"finding_outcome"}):
+logged = talos_events.read_events(log_path, since=since or None, kinds={"finding_outcome"})
+for rec in talos_events.finding_views(logged):
     issue = rec.get("issue")
     if is_int(issue) and issue in issues:
-        findings.append({k: cut(rec.get(k)) for k in ("stage", "finding", "outcome", "cause", "text", "note")})
-        findings[-1].update(issue=issue, pr=rec.get("pr") if is_int(rec.get("pr")) else None)
+        row = {k: cut(rec.get(k)) for k in ("stage", "finding", "outcome", "cause", "text", "note")}
+        if "task" in rec:  # head-bound (#1722): no path or text to quote
+            row = {k: cut(rec.get(k)) for k in ("stage", "cause", "discovery", "site")}
+            row["outcome"] = cut(talos_events.finding_state(rec))
+        row.update(issue=issue, pr=rec.get("pr") if is_int(rec.get("pr")) else None)
+        findings.append(row)
 findings = findings[-40:]
 
 blocks = [

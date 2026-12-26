@@ -233,6 +233,128 @@ assert_eq "0" "$rc" "AC10 gitlab: a refused commit still exits 0"
 assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC10 gitlab: a refused commit still posts the note"
 assert_contains "$(gl_bodies)" 'b.webm: not attached (ERROR: 500 Internal Server Error)' "AC10 gitlab: the refused file is listed as not attached with the glab error"
 
+# ── #1720: evidence belongs to the commit QA was dispatched on ───────────────
+# A shim in front of the four CLIs: the n-th read of the PR answers with line n of
+# $HEADS (`none`: no head; the last line from then on), so a push can land between
+# any two steps of one call.
+SHIM="$SANDBOX/shim"; STUB_BIN="$STUBS_DIR"; HEADS="$SANDBOX/heads"
+export STUB_BIN HEADS
+mkdir -p "$SHIM" || exit 1
+cat > "$SHIM/gh" <<'TALOS_drift1720Kx8'
+#!/usr/bin/env bash
+me="$(basename "$0")"
+case "$me $*" in
+  *"/pulls/"[0-9] | "glab mr view "* | "az repos pr show "*)
+    echo x >> "$HEADS.n"
+    sha="$(sed -n "$(grep -c x "$HEADS.n")p" "$HEADS")"
+    [ -n "$sha" ] || sha="$(tail -n 1 "$HEADS")"
+    [ "$sha" != none ] || sha=""
+    export STUB_PR_HEAD_SHA="$sha" STUB_GITLAB_MR_VIEW="{\"iid\":9,\"sha\":\"$sha\"}"
+    export STUB_AZURE_PR_9="{\"pullRequestId\":9,\"lastMergeSourceCommit\":{\"commitId\":\"$sha\"}}" ;;
+esac
+exec bash "$STUB_BIN/$me" "$@"
+TALOS_drift1720Kx8
+for c in curl glab az; do cp "$SHIM/gh" "$SHIM/$c"; done
+chmod +x "$SHIM"/*
+
+ev_provider() {  # <gh|curl|azure|gitlab>
+  P="$1" N=9
+  case "$P" in
+    gh | curl)
+      N=7 STUB_CURRENT_USER=owner
+      export STUB_EVIDENCE_DIR="$SANDBOX/evid-1720" STUB_COMMENT_STORE="$SANDBOX/store-1720.json"
+      github_leg "$P" ;;
+    azure)
+      STUB_CURRENT_USER="bot@acme.com"
+      printf '%s\n' '{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}' > talos.pipeline.json ;;
+    gitlab)
+      STUB_CURRENT_USER=bot
+      printf '%s\n' '{"vcs": {"provider": "gitlab", "repo": "acme/widget"}}' > talos.pipeline.json ;;
+  esac
+}
+ev_run() {  # <heads> <args...>: on a PR without evidence; sets GOT to <exit>:<uploads>:<comments>
+  local _up _posts
+  printf '%s\n' $1 > "$HEADS"; rm -f "$HEADS.n"; shift
+  case "$P" in
+    gh | curl) rm -rf "${STUB_EVIDENCE_DIR:?}"; mkdir -p "$STUB_EVIDENCE_DIR"; printf '[]' > "$STUB_COMMENT_STORE"; : > "$CURL_LOG" ;;
+    azure) az_fresh ;;
+    gitlab) gl_fresh ;;
+  esac
+  out="$(PATH="$SHIM:$PATH" bash "$VCS" "$@" 2>&1)"; rc=$?
+  case "$P" in
+    gh | curl)
+      _up="$(awk -F'\t' '$4=="PUT"' "$CURL_LOG" | wc -l | tr -d ' ')"
+      _posts="$(store_bodies "$STUB_COMMENT_STORE" | grep -c . || true)" ;;
+    azure) _up="$(count_log "$STUB_AZURE_GIT_LOG" '^PUSH')"; _posts="$(az_posts)" ;;
+    gitlab) _up="$(count_log "$GH_LOG" '^GLAB COMMIT: ')"; _posts="$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" ;;
+  esac
+  GOT="$rc:$_up:$_posts"
+}
+ev() { ev_run "$1" attach-files "$N" "$EV/a.png"; }
+
+for prov in gh curl azure gitlab; do
+  ev_provider "$prov"
+  ev "$SHA $SHA $SHA2"
+  assert_eq "1:1:0" "$GOT" "#1720 [$P] manual: a push before the comment posts nothing" "$out"
+  export TALOS_ROLE=qa TALOS_PR="$N" TALOS_DISPATCH_ID=42-1 TALOS_DISPATCH_SHA="$SHA"
+  ev "$SHA"
+  assert_eq_ctx "0:1:1" "$GOT" "#1720 [$P] the dispatched head: uploaded and posted" "$out"
+  ev "$SHA2"
+  assert_eq "1:0:0" "$GOT" "#1720 [$P] a head that moved since dispatch: no upload, no comment"
+  assert_contains "$out" "dispatch QA again" "#1720 [$P] and it says what to do"
+  ev none
+  assert_eq "1:0:0" "$GOT" "#1720 [$P] a dispatched call with an unreadable head posts nothing"
+  ev "$SHA $SHA2"
+  assert_eq "1:0:0" "$GOT" "#1720 [$P] a push during the preparation: no upload, no comment"
+  ev "$SHA $SHA none"
+  assert_eq "1:1:0" "$GOT" "#1720 [$P] a head not confirmed before the comment: no comment"
+  ev_run "$SHA2" upsert-pr-comment "$N" --marker qa-evidence --body-file "$HEADS"
+  assert_eq "1:0:0" "$GOT" "#1720 [$P] the marker by hand is no way around it"
+  unset TALOS_ROLE TALOS_PR TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+  ev_run "$SHA2" upsert-pr-comment "$N" --marker qa-evidence --body-file "$HEADS"
+  assert_eq_ctx "0:0:1" "$GOT" "#1720 [$P] a manual upsert still posts" "$out"
+done
+
+# Several files: a push between two uploads stops the second (gh commits one by one).
+ev_provider gh
+ev_run "$SHA $SHA $SHA2" attach-files 7 "$EV/a.png" "$EV/b.webm"
+assert_eq "1:1:0" "$GOT" "#1720 a push between two uploads stops there"
+
+# Who is asking: <expected> <label> <NAME=value>...
+who() {
+  local _want="$1" _label="$2"; shift 2
+  GOT="$(export "$@"; ev "$SHA"; printf '%s' "$GOT")"
+  assert_eq "$_want" "$GOT" "#1720 $_label"
+}
+who 1:0:0 "an identity without its head is refused" TALOS_DISPATCH_ID=42-1
+who 1:0:0 "a head without its identity is refused" TALOS_DISPATCH_SHA="$SHA"
+who 1:0:0 "a malformed head is refused" TALOS_DISPATCH_ID=42-1 TALOS_DISPATCH_SHA=01234567
+who 1:0:0 "another role is refused" TALOS_ROLE=reviewer TALOS_DISPATCH_ID=42-1 TALOS_DISPATCH_SHA="$SHA"
+who 1:0:0 "another PR is refused" TALOS_PR=8 TALOS_DISPATCH_ID=42-1 TALOS_DISPATCH_SHA="$SHA"
+who 1:0:0 "a stage without identity or receipt is refused" TALOS_ROLE=qa
+who 0:1:1 "the tested commit is the head" TALOS_EVIDENCE_HEAD="$SHA"
+who 1:0:0 "files of another commit are refused" TALOS_EVIDENCE_HEAD="$SHA2"
+who 1:0:0 "as they are when the dispatch names the head" TALOS_EVIDENCE_HEAD="$SHA2" TALOS_DISPATCH_ID=42-1 TALOS_DISPATCH_SHA="$SHA"
+
+# An inline qa-run has no identity: the receipt binds it.
+START="$SANDBOX/.git/talos/stage-start"; RECEIPT="$START/qa-pr7"
+mkdir -p "$START" || exit 1
+printf '1 %s 42-1\n' "$SHA" > "$RECEIPT"
+ev "$SHA"
+assert_eq_ctx "0:1:1" "$GOT" "#1720 inline: the head of the receipt" "$out"
+ev "$SHA2"
+assert_eq "1:0:0" "$GOT" "#1720 inline: a later head is not a manual call"
+printf '1 %s 41-1\n' "$SHA2" > "$RECEIPT"
+who 0:1:1 "the driver's qa-run precedes its receipt: an older one does not refuse it" TALOS_ROLE=qa TALOS_DISPATCH_ID=42-1 TALOS_DISPATCH_SHA="$SHA"
+printf 'garbage\n' > "$RECEIPT"
+ev "$SHA"
+assert_eq "1:0:0" "$GOT" "#1720 an unreadable receipt is refused"
+printf '1 %s 42-1\n' "$SHA" > "$SANDBOX/receipt"
+ln -sf "$SANDBOX/receipt" "$RECEIPT"
+ev "$SHA"
+assert_eq "1:0:0" "$GOT" "#1720 a linked receipt is refused"
+rm -f "$RECEIPT"
+
 # ── AC11: refused before any network call ────────────────────────────────────
 no_calls() {  # <label> <args...>: exit 1, and not one request or CLI call
   local _l="$1"; shift

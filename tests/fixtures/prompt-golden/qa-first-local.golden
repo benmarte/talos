@@ -5,6 +5,7 @@ PR: 77
 VCS provider: github
 Talos scripts: <TALOS_ROOT>/scripts
 Talos templates: <SANDBOX>/templates/comments
+Prefix every post-approval and post-verdict command with: TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Issue number: 468
 Worktree path: your working directory (git rev-parse --show-toplevel)
 Comment header: **Agent:** qa (talos)
@@ -16,7 +17,7 @@ CI wait budget: 570 seconds
 Verify timeout: 600000 ms
 Prior stage summary: none
 
-CI is the authoritative full run. Never run the full suite: targeted tests only
+Never run the full suite locally: targeted tests only
 (`--for <path> --strict`) through `pipeline-verify.sh` (it exports the identity
 itself; never export TALOS_ISSUE_NUMBER / TALOS_WORKTREE_PATH by hand). With
 `tests/run-tests.sh` add `--budget-s <budget-s>`: exit 6 is over budget, not run, not a

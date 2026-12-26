@@ -151,8 +151,9 @@ fi
 
 # A JSON body sent as `--data-binary @<file>` to a non-Azure URL (_gh_http, whose
 # stdin carries the token config) is logged by content, exactly like `@-`; an
-# Azure DevOps call (/_apis/) keeps the `<upload N bytes>` field and upload_file.
-if [ -n "$upload_file" ] && [[ "$url" != */_apis/* ]]; then
+# Azure DevOps call (/_apis/) keeps the `<upload N bytes>` field and upload_file,
+# except a PATCH (guarded merge-pr), whose body is always JSON.
+if [ -n "$upload_file" ] && { [[ "$url" != */_apis/* ]] || [ "$method" = PATCH ]; }; then
   payload="$(cat "$upload_file")"
 fi
 
@@ -174,6 +175,12 @@ fi
 # entries are response bodies with the default 200 status.
 http_status=200
 resp=""
+# STUB_COMMENT_STORE_DIR: one comment store per issue, <dir>/<n>.json, made on
+# first use, for a test with several issues (STUB_COMMENT_STORE serves them all).
+if [ -n "${STUB_COMMENT_STORE_DIR:-}" ] && [[ "$url" =~ /issues/([0-9]+)/comments(\?.*)?$ ]]; then
+  STUB_COMMENT_STORE="$STUB_COMMENT_STORE_DIR/${BASH_REMATCH[1]}.json"
+  [ -e "$STUB_COMMENT_STORE" ] || printf '[]' > "$STUB_COMMENT_STORE"
+fi
 if [[ "$url" == *"/user" && "$url" != *"/users/"* ]]; then
   resp="${STUB_CURRENT_USER_JSON:-$(printf '{"login":"%s"}' "${STUB_CURRENT_USER-talos-test-bot}")}"
   if [ -n "${STUB_CURRENT_USER_STATUS:-}" ]; then

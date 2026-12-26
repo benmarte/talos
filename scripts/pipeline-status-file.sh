@@ -42,11 +42,9 @@
 #             stage comes from pipeline-next.py, first match wins. With the QA
 #             pre-CI gate on (`pipeline-draft-check.sh ready-gate` = qa-local,
 #             passed as --ready-gate, #535) a draft PR routes qa last. With
-#             roles.fix_on_first_findings (#833, --fix-on-first-findings true) a
-#             ready PR does too: docs, reviewer, security, adversarial, then qa.
-#             With roles.required_when (#835, --required-when yes) each PR's
-#             review roles are narrowed by `pipeline-vcs.sh required-roles`; --roles
-#             still lists every enabled role, qa and docs are never gated.
+#             roles.fix_on_first_findings (#833) a ready PR does too. With
+#             roles.required_when (#835) each PR's review roles are narrowed
+#             by `pipeline-vcs.sh required-roles`; this never waives qa or docs.
 #   ignored   open PRs with a pipeline-style branch and no Talos label, from a fork
 #   blocked   [["PR"|"issue", n], ...] carrying pipeline:blocked
 #   queued    open issues labelled pipeline:ready, p0 p1 p2 unlabelled, then number
@@ -56,8 +54,10 @@
 #             `queued`, not blocked or needs-owner, and with no open pipeline PR
 #             (the PR side owns that work; a stale pipeline:dev beside an open PR
 #             must never re-dispatch a developer)
-#   owners    list-needs-owner --json items {n, status, question}, or null when the
-#             provider has no such verb; status is answered|unanswered|unverified.
+#   owners    list-needs-owner --json items {n, kind, status, question}, or null when
+#             the provider has no such verb; status is answered|unanswered|unverified,
+#             kind is pr|issue (#1689: on GitLab and Azure DevOps the two may share
+#             a number), left out when the provider did not say.
 #             On a scoped collect it holds issue N's own entry, or is empty when N
 #             carries no pipeline:needs-owner (#1208) -- the label was read with N,
 #             so there is nothing left for the provider to answer.
@@ -140,21 +140,13 @@ if [ ! -r "$SCRIPT_DIR/pipeline-next.py" ]; then
   exit 1
 fi
 
-# _sf_role_on KEY: the table default decides: enabled when not false (default
-# true) / true (default false).
-_sf_role_on() {
-  local v
-  v="$(cfg "$1" | tr '[:upper:]' '[:lower:]')"
-  if [ "$(_talos_default "$1")" = "true" ]; then [ "$v" != "false" ]; else [ "$v" = "true" ]; fi
-}
-
 BASE_BRANCH="$(cfg base_branch 2>/dev/null)"
 if [ -z "$BASE_BRANCH" ]; then
   BASE_BRANCH="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
 fi
 [ -z "$BASE_BRANCH" ] && BASE_BRANCH="main"
 
-roles="" auto="true" checks="no" draft="false" ready_gate="off" queue_ci="pr" fix_first="false" talos_labels=""
+auto="true" checks="no" draft="false" ready_gate="off" queue_ci="pr" talos_labels=""
 # Names only (entries are name|color|description), comma-joined; no name has a comma.
 for e in ${TALOS_STAGE_LABELS[@]+"${TALOS_STAGE_LABELS[@]}"} ${TALOS_APPROVAL_LABELS[@]+"${TALOS_APPROVAL_LABELS[@]}"}; do
   talos_labels="${talos_labels}${e%%|*},"
@@ -163,11 +155,6 @@ if [ -z "$talos_labels" ]; then
   _sf_err "pipeline-contract.sh is missing or lists no labels; reinstall Talos"
   exit 1
 fi
-_sf_role_on roles.qa && roles="${roles}qa,"
-_sf_role_on roles.docs && roles="${roles}docs,"
-_sf_role_on roles.reviewer && roles="${roles}reviewer,"
-_sf_role_on roles.security && roles="${roles}security,"
-_sf_role_on roles.adversarial && roles="${roles}adversarial,"
 [ "$(cfg merge.auto | tr '[:upper:]' '[:lower:]')" = "false" ] && auto="false"
 [ -n "$(cfg merge.required_checks | tr -d '[:space:]')" ] && checks="yes"
 # The same effective value Step 0 uses (#435): default true, false on github-api/file.
@@ -177,14 +164,6 @@ _sf_role_on roles.adversarial && roles="${roles}adversarial,"
 # The queue's candidate CI mode (#1081): `candidate` routes a draft PR with every approval current to
 # the merge gate (the queue merges it) instead of the ready-pr wait.
 [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)" = "candidate" ] && queue_ci="candidate"
-# roles.fix_on_first_findings (#833, default false): qa is routed after the review roles.
-_sf_role_on roles.fix_on_first_findings && fix_first="true"
-# roles.required_when (#835): only whether the key is set; next asks the one
-# resolver (`pipeline-vcs.sh required-roles`) per PR. An unreadable config
-# reads as set, so next asks and the verb answers config-invalid (every role).
-required_when="no"
-_sf_rw="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.required_when 2>/dev/null)" || _sf_rw='"unreadable"'
-case "$_sf_rw" in '' | '{}' | null) ;; *) required_when="yes" ;; esac
 
 # A signal that reaches only this bash waits for the read phase to finish (bash
 # runs its trap after the foreground command), bounded by the read deadline; one
@@ -198,11 +177,13 @@ trap 'exit 143' TERM
 # vcs.repo and PIPELINE_REPO unset, every verb process would derive it again. One
 # resolve-repo (the origin remote, the API only for a remote that does not parse)
 # is exported as PIPELINE_REPO and the verbs this pass starts inherit it. A failed
-# resolve leaves them to derive it themselves, as before.
+# resolve leaves them to derive it themselves, as before. Inside a run
+# (_CFG_MEMORY, pipeline-cfg-cache.sh) it is never exported: the run's binding
+# covers PIPELINE_REPO, so a derived value would read as a changed environment.
 sf_repo="$(cfg vcs.repo)"
 if [ -z "$sf_repo" ]; then
   sf_repo="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" resolve-repo 2>/dev/null </dev/null)" || sf_repo=""
-  [ -z "$sf_repo" ] || export PIPELINE_REPO="$sf_repo"
+  [ -z "$sf_repo" ] || [ -n "${_CFG_MEMORY:-}" ] || export PIPELINE_REPO="$sf_repo"
 fi
 
 # The pass cache (#1038, see "Per-pass read cache" in pipeline-vcs.sh): this
@@ -249,7 +230,7 @@ fi
 python3 -I "$SCRIPT_DIR/pipeline-next.py" collect \
   ${_sf_scope:+--issue "$_sf_scope"} \
   ${sprint:+--sprint "$sprint" --prefer-sprint "$prefer"} \
-  --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --roles "$roles" --me "$me" \
-  --merge-auto "$auto" --required-checks "$checks" --pr-draft "$draft" --ready-gate "$ready_gate" --queue-ci "$queue_ci" --fix-on-first-findings "$fix_first" --required-when "$required_when" \
+  --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --me "$me" \
+  --merge-auto "$auto" --required-checks "$checks" --pr-draft "$draft" --ready-gate "$ready_gate" --queue-ci "$queue_ci" \
   --talos-labels "$talos_labels" --branch-prefixes "${TALOS_BRANCH_PREFIX_CSV:-}" --base-branch "$BASE_BRANCH" \
   --meta "$SCRIPT_DIR/pipeline-meta.sh" --repo "$sf_repo" </dev/null

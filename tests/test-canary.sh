@@ -196,7 +196,8 @@ print('OK' if ok else 'STRUCTURE_MISMATCH')
 " 2>&1)"
   assert_eq "OK" "$yaml_out" "canary.yml: PyYAML structural check (schedule + workflow_dispatch triggers, both jobs present)"
 
-  # AC4: a nightly macOS job runs the whole suite as 6 shards (#1125).
+  # AC4: a nightly macOS job runs the whole suite: every shard 1/n..n/n once.
+  # The count n is pinned in tests/test-canary-macos-shards-1125.sh (#1125).
   mac_out="$(python3 -c "
 import yaml
 with open('$CANARY_YML') as f:
@@ -213,14 +214,15 @@ if strategy.get('fail-fast') is not False:
 if not mac.get('timeout-minutes'):
     problems.append('macos job must set timeout-minutes')
 shards = sorted(str(s) for s in (strategy.get('matrix', {}) or {}).get('shard', []))
-if shards != ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']:
-    problems.append('macos job must run shards 1/6..6/6, got %r' % (shards,))
+n = len(shards)
+if not shards or shards != sorted('%d/%d' % (i, n) for i in range(1, n + 1)):
+    problems.append('macos job must run every shard 1/n..n/n once, got %r' % (shards,))
 steps = ' '.join(str(s.get('run', '')) for s in mac.get('steps', []))
 if 'run-tests.sh' not in steps or '--shard' not in steps or '--no-cache' not in steps:
     problems.append('macos job must run run-tests.sh --no-cache ... --shard')
 print('OK' if not problems else '; '.join(problems))
 " 2>&1)"
-  assert_eq "OK" "$mac_out" "AC4 canary.yml: macos job runs shards 1/6..6/6 on macos-latest, fail-fast false, with a timeout"
+  assert_eq "OK" "$mac_out" "AC4 canary.yml: macos job runs every shard 1/n..n/n on macos-latest, fail-fast false, with a timeout"
 
   # AC5: base-currency only counts files against origin/main, never the suite.
   base_out="$(python3 -c "
@@ -260,8 +262,16 @@ mac_job="$(canary_job macos)"
 assert_contains "$mac_job" "runs-on: macos-latest" "AC4 canary.yml: the macos job runs on macos-latest"
 assert_contains "$mac_job" "fail-fast: false" "AC4 canary.yml: the macos job does not fail fast"
 assert_contains "$mac_job" "timeout-minutes:" "AC4 canary.yml: the macos job has a timeout-minutes"
-assert_contains "$mac_job" "shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']" "AC4 canary.yml: the macos job runs shards 1/6 to 6/6"
-assert_contains "$mac_job" "run-tests.sh --no-cache --quiet --shard" "AC4 canary.yml: the macos job runs run-tests.sh --no-cache --quiet --shard"
+# The matrix as one shard per line, against 1/n..n/n for its own length n.
+mac_shards="$(printf '%s\n' "$mac_job" | sed -n "s/^[[:space:]]*shard: \[\(.*\)\]\$/\1/p" | tr -d "' " | tr ',' '\n')"
+mac_n="$(printf '%s\n' "$mac_shards" | grep -c .)"
+want_shards="1/$mac_n"; i=2
+while [ "$i" -le "$mac_n" ]; do want_shards="$want_shards
+$i/$mac_n"; i=$((i + 1)); done
+assert_eq "$want_shards" "$mac_shards" "AC4 canary.yml: the macos job runs every shard 1/n to n/n"
+mac_run="$(printf '%s\n' "$mac_job" | grep 'run-tests\.sh')"
+assert_contains "$mac_run" "--no-cache" "AC4 canary.yml: the macos job runs run-tests.sh uncached"
+assert_contains "$mac_run" '--shard ${{ matrix.shard }}' "AC4 canary.yml: the macos job passes its matrix shard to run-tests.sh"
 base_job="$(canary_job base-currency)"
 assert_contains "$base_job" "run-tests.sh --count-only --base-ref origin/main" \
   "AC5 canary.yml: base-currency runs run-tests.sh --count-only --base-ref origin/main"

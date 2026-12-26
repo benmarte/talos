@@ -266,6 +266,31 @@ assert_eq "1" "$RC" "AC7 exit 1: an exhausted chain is still a failed run" "$(ca
 assert_eq "stop reason=provider-failed rc=69 role=developer" "$(stop_line)" "AC7 a non-quota chain exhaustion still ends provider-failed" "$(printf '%s\n' "$OUT" | head -n 20)"
 assert_not_contains "$OUT" "reason=provider-quota" "AC7 a non-quota exhaustion is not a quota wait"
 
+# A quota wait retries the stage too. An already-written stage must stop,
+# whether the write happened before failover or on the very last pool.
+for shape in single primary fallback plan; do
+  case "$shape" in
+    single)   fixture '"claude_api_credits": false' ;;
+    primary)  fixture '"fallback": ["pi"]' ;;
+    fallback) fixture '"runner": "pi", "fallback": ["claude"]'; export STUB_PI_EXIT=75 ;;
+    plan)     fixture ;;
+  esac
+  export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
+  export STUB_CLAUDE_HOOK='echo comment-issue >> "$TALOS_WRITE_LOG"'
+  if [ "$shape" = plan ]; then
+    export STUB_CLAUDE_HOOK='[ -n "${ANTHROPIC_API_KEY:-}" ] || echo comment-issue >> "$TALOS_WRITE_LOG"'
+  fi
+  rn
+  assert_eq "1" "$RC" "$shape: quota after a write fails the run" "$(cat "$ERR")"
+  assert_eq "stop reason=provider-failed rc=69 role=developer" "$(stop_line)" "$shape: no quota wait after a write"
+  assert_contains "$(cat "$ERR")" "talos:failover-refused role=developer runner=claude reason=wrote:comment-issue" "$shape: the driver reports the refusal"
+  assert_not_contains "$(prov_row)" "provider-quota" "$shape: no quota wait on the next run"
+  assert_not_contains "$(journal)" "record-attempt" "$shape: refusal is not a verdict"
+  if [ "$shape" = primary ]; then
+    assert_eq 0 "$(grep -c '^PI ARGS' "$RUNNER_LOG")" "primary: the fallback did not run"
+  fi
+done
+
 # ── #1681 AC28: a limit on one model leaves the runner's other models usable ─
 _reset="$(LC_ALL=C python3 -I -c 'import datetime; t = datetime.datetime.now() + datetime.timedelta(days=2); print(t.strftime("%b ") + str(t.day))') at 11pm"
 fixture
@@ -277,6 +302,95 @@ fixture
 export STUB_CLAUDE_STDERR="You've hit your limit · resets $_reset" STUB_CLAUDE_EXIT=1
 rn
 assert_eq "provider-quota" "$(prov_row | cut -f1)" "AC28 the account-wide wording still does" "$(cat "$ERR")"
+
+# Exercise the real queue, agent and row writer. The sibling's successful
+# developer turn advances the fake provider to the reset, without a sleep.
+# Review dispatch reads its trusted role profile from the base branch.
+git commit -qm base --allow-empty && git push -q "$SANDBOX_ORIGIN_REPO" HEAD:refs/heads/main || exit 1
+model_queue() {
+  fixture '"model":"sonnet","roles":{"adversarial":{"model":"opus"}},"capture_usage":false'
+  printf '%s' '{"prs":[{"n":12,"issue":8,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"adversarial","owner":false}],"pr_total":1,"inflight":[9],"queued":[],"held":[],"owners":[],"blocked":[],"capped":[],"ignored":0}' > "$STUB_DIR/collect.json"
+  printf '%s' '{"number":8,"title":"review","body":"- [ ] an item","state":"open","labels":[]}' > "$STUB_DIR/view-issue.8"
+  printf '%s' '{"state":"open","labels":[]}' > "$STUB_DIR/view-pr.12"
+  printf '%s' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$STUB_DIR/pr-head.12"
+  printf '%s' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$STUB_DIR/pr-head.13"
+  printf 'open\n' > "$STUB_DIR/pr-state.12"
+}
+model_queue
+export STUB_CLAUDE_HOOK='
+echo "$TALOS_ROLE:$TALOS_MODEL" >> "$STUB_DIR/order"
+case "$TALOS_ROLE" in
+  adversarial)
+    if [ "$(grep -c ^developer "$STUB_DIR/order")" -lt 2 ]; then
+      echo "You have hit your Opus limit" >&2; exit 1
+    fi
+    echo "CLEAR: reviewed" ;;
+  developer)
+    cp .talos/providers.json "$STUB_DIR/before-reset"
+    sed -E "s/\"down_until\": \"[^\"]*\"/\"down_until\": \"2000-01-01T00:00:00Z\"/" "$STUB_DIR/before-reset" > .talos/providers.json
+    echo "https://github.com/acme/widget/pull/13" ;;
+esac'
+# Stop a broken implementation at its first wait rather than sleeping 900s.
+mkdir -p "$SANDBOX/no-wait"
+cat > "$SANDBOX/no-wait/sleep" <<'SLEEP'
+#!/bin/sh
+if grep -q '^wait-retry ' "$SANDBOX/stderr"; then
+  bash "$SANDBOX/stub/talos.sh" run --stop >/dev/null
+else
+  /bin/sleep "$@"
+fi
+SLEEP
+chmod +x "$SANDBOX/no-wait/sleep"
+OUT="$(PATH="$SANDBOX/no-wait:$PATH" TALOS_RETRY_SLEEP_SCALE=1 bash "$GS/talos.sh" run --wait-retry --max-iterations 3 2>"$ERR")"
+assert_eq "adversarial:opus developer:sonnet adversarial:opus developer:sonnet adversarial:opus " "$(tr '\n' ' ' < "$STUB_DIR/order")" \
+  "AC20 a model reset parks only the affected issue and the queue takes it back" "$OUT $(cat "$ERR")"
+assert_not_contains "$(cat "$ERR")" "wait-retry sleep=" "AC20 no sleep while another model can work"
+assert_contains "$(cat "$STUB_DIR/before-reset")" "model:bare:claude:opus" "AC20 the model has its own row"
+
+model_queue
+STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="You have hit your Opus limit" bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+assert_contains "$(bash "$GS/talos.sh" next --issue 8)" "model=opus" "AC20 next names the limited model"
+assert_contains "$(bash "$GS/talos.sh" next --issue 8)" "until=" "AC20 next names the reset"
+bash "$GS/pipeline-agent.sh" developer test >/dev/null 2>&1
+assert_contains "$(cat "$PROV")" "model:bare:claude:opus" "AC21 a different model cannot clear the mark"
+bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+assert_not_contains "$(cat "$PROV")" "model:bare:claude:opus" "AC21 success clears just its own mark"
+STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="You have hit your limit" bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+assert_contains "$(bash "$GS/talos.sh" next)" "reason=provider-quota" "AC21 an account reset holds both models"
+
+# ── #1695: a role with no model named runs on a default Talos cannot know ─────
+# marks <key>=<seconds left>...: the only rows in providers.json.
+marks() {
+  mkdir -p "$PROJ/.talos"
+  python3 -I - "$PROV" "$@" <<'TALOS_marks1695Gk7Yd'
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc)
+rows = {}
+for item in sys.argv[2:]:
+    key, _, left = item.partition("=")
+    until = now + datetime.timedelta(seconds=int(left))
+    rows[key] = {"down_until": until.strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": "provider-quota"}
+with open(sys.argv[1], "w") as f:
+    json.dump(rows, f)
+TALOS_marks1695Gk7Yd
+}
+avail() { bash "$GS/pipeline-agent.sh" --availability "$1" 2>"$ERR"; }
+_other='"profiles":{"other":{"runner":"claude","mode":"native"}}'
+_roles='"capture_usage":false,"roles":{"adversarial":{"model":"opus"},"docs":{"model":"haiku"}}'
+fixture "$_roles,$_other"
+marks model:bare:claude:opus=1000 model:bare:claude:sonnet=5000
+out="$(avail developer)"
+assert_contains "$out" "action=wait reason=provider-quota" "#1695 the default model honors a model cooldown" "$(cat "$ERR")"
+assert_contains "$out" "account=model:bare:claude:sonnet" "#1695 with several limits it waits for the last one"
+assert_contains "$(avail adversarial)" "account=model:bare:claude:opus" "#1695 a named model waits for its own limit only"
+assert_eq "ready bare:claude" "$(avail docs)" "#1695 another named model is not held" "$(cat "$ERR")"
+assert_eq "" "$(python3 -I "$GS/pipeline-admission.py" default "$PROV" bare:claude)" \
+  "#1695 a model cooldown does not hold a run before a role is known"
+marks model:profile:other:claude:opus=1000 model:bare:claude:opus=-10
+assert_eq "ready bare:claude" "$(avail developer)" "#1695 another connection's limit and an expired one do not hold it" "$(cat "$ERR")"
+fixture "$_roles,$_other,\"fallback\":[\"other\"]"
+marks model:bare:claude:opus=1000
+assert_eq "ready profile:other:claude" "$(avail developer)" "#1695 a fallback connection without a limit is used" "$(cat "$ERR")"
 
 # ── #1681 AC29: the wording an older CLI and other windows use ───────────────
 for _msg in "5-hour limit reached · resets $RESET_TIME" "Weekly limit reached"; do

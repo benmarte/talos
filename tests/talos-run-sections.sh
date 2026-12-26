@@ -62,6 +62,9 @@ printf "%s %s\n" "$n" "$*" >> "$d/journal"
 # #601: hook.<key> is a shell snippet sourced here (hook.merge-pr, hook.worktree):
 # it moves the fixture state the way that call would, e.g. a merge closing the PR.
 if [ -f "$d/hook.$key" ]; then . "$d/hook.$key"; fi
+if [ "$key" = merge-pr ] && [ -f "$d/queue-fixture" ]; then
+  git ls-remote origin refs/heads/main | cut -f1 > "$d/pr-merge-commit.$2"
+fi
 # list-prs / list-issues / list-needs-owner: the reads of the collect. LIST_PRS
 # is the open-PR array (default empty); the issue list has canned answers.
 if [ "$key" = "list-prs" ]; then printf '%s' "${LIST_PRS:-[]}"; exit 0; fi
@@ -94,6 +97,10 @@ cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagentR8kWq2Xn'
 #!/usr/bin/env bash
 # #1169: before a clamped QA the driver asks for the role profile to pin.
 [ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
+if [ "$1" = --availability ] && [ "${TALOS_PARALLEL_CHILD:-}" = 1 ]; then
+  [ ! -f "$STUB_DIR/ineligible.$2" ] || exit 4
+  exit 0
+fi
 d="${STUB_DIR:?}"
 role="$1"
 cat > "$d/agent.stdin"
@@ -147,18 +154,24 @@ base_cfg() {
 _SOURCED_PART="${TALOS_RUN_PART:-}"
 reset_stubs() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
+  # Each case creates a new provider universe. Within a case the intent
+  # survives separate driver processes, including a lost acknowledgement.
+  rm -f "${SANDBOX:?}"/.git/talos/landing-*
+  rm -rf "${SANDBOX:?}"/.git/talos/ci-*
   base_cfg
   printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [9], "held": [], "owners": [], "capped": []}' \
     > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' \
     > "$STUB_DIR/view-issue.9"
-  # #1694: the queue parts re-read each member's PR and issue labels before a cut
-  # and a merge, so any other number answers unlabelled rather than unreadable.
+  # Queue fixtures without review data explicitly model exempt issues.
+  # Capture the merge result at merge time, before later writers move the base.
   case "$_SOURCED_PART" in
     9[0-9][0-9])
-      for _v in view-pr view-issue; do
-        printf '{"labels": [], "state": "open"}' > "$STUB_DIR/$_v"
-      done ;;
+      printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr"
+      printf '{"labels": [{"name":"skip-qa"}], "state": "open"}' > "$STUB_DIR/view-issue"
+      printf '{"comments":[]}' > "$STUB_DIR/read-comments"
+      printf 'closes' > "$STUB_DIR/pr-closes-issue"
+      : > "$STUB_DIR/queue-fixture" ;;
   esac
   # #1405: the test-budget gate is on by default, so every run that reaches a
   # draft PR reads its head. A fixture that wants the head-unresolved stop
@@ -169,6 +182,14 @@ journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
 LEASE="$SANDBOX/.git/talos-lease.ledger"
 LEASE_RESET() { rm -f "$LEASE" "${LEASE:?}.lock.d"; }
 rn() { OUT="$(bash "$RUN" run "$@" 2>"$ERR")"; RC=$?; }
+
+# handoff_ended: the newest ended run's section in the run driver's status record.
+handoff_ended() { awk '/^## / { on = ($0 ~ /^## Ended/); next } on && /^### / && n++ { exit } on && n' "$SANDBOX/.git/talos/talos-status.md" 2>/dev/null; }
+# handoff_wip: its issue, and what it says became of the unfinished work.
+handoff_wip() {
+  local _s; _s="$(handoff_ended)"
+  echo "$(sed -n 's/^### [^#]*#\([0-9][0-9]*\).*/\1/p' <<<"$_s") $(grep 'Unfinished work' <<<"$_s" | grep -oE 'NOT saved|saved to a local ref|unknown' | head -n 1)"
+}
 
 # issue 9 is view-issue's canned answer.
 reset_stubs
@@ -409,13 +430,14 @@ assert_not_contains "$(journal)" "agent developer" "#524 AC6: no developer is di
 fi
 # The draft_* helpers below are shared by every part: they are defined outside
 # the part guard.
-draft_cfg() {  # $1 = the verify block's members ; $2 = extra top-level members
-  # ci.parallel_with_qa off: these sections pin the sequential order (the CI wait before QA); the parallel one is tests/test-ci-parallel-qa.sh.
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "ci": {"parallel_with_qa": false}, "verify": {%s}%s}' \
-    "${1:-}" "${2:-}" > "$SANDBOX/talos.pipeline.json"
+draft_cfg() {  # $1 = verify members; $2 = extra top-level members; $3 = optional ready gate
+  # ci.parallel_with_qa off: these sections pin the sequential order (the CI read before QA); the parallel one is tests/test-ci-parallel-qa.sh.
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true%s}, "ci": {"parallel_with_qa": false}, "verify": {%s}%s}' \
+    "${3:+, \"ready_gate\": \"$3\"}" "${1:-}" "${2:-}" > "$SANDBOX/talos.pipeline.json"
 }
 draft_collect() {  # $1 = the PR's collect stage
-  printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
+  [ "$1" != docs ] || printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
+  printf '{"prs":[{"n":12,"issue":9,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
     "$1" > "$STUB_DIR/collect.json"
 }
 draft_ready() {  # the guard stub: the ready verb took (rc 1, stdout exactly ready)
@@ -440,14 +462,14 @@ assert_contains "$OUT" "reason=iterations-exhausted max=1" "AC12: the capped run
 assert_contains "$(journal)" "vcs ready-pr 12" "AC2: the pass continued (ready-pr called)"
 assert_eq "1" "$(journal | grep -c 'vcs ready-pr 12')" "AC4: ready-pr is called exactly once for that PR"
 assert_contains "$(journal)" "vcs pr-is-draft 12" "AC6: the Draft guard asked the PR, never memory"
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 900" "AC7: the one CI wait uses verify.ci_wait_s, no stage cap (#991)"
-assert_eq "1" "$(journal | grep -c 'vcs pr-checks-required 12')" "AC7: exactly one CI wait before QA"
+assert_not_contains "$(journal)" "vcs pr-checks-required 12 --wait" "AC7: the driver never blocks on CI (#1728)"
+assert_eq "1" "$(journal | grep -c 'vcs pr-checks-required 12')" "AC7: exactly one CI read before QA"
 assert_contains "$(journal)" "agent qa" "AC9: QA dispatched through the driver's one dispatch path"
 grep -q "You are QA" "$STUB_DIR/agent.stdin"
 assert_eq "0" "$?" "AC9: the agent received prompt qa's render on stdin, never argv"
 assert_contains "$(journal)" "post_stage qa" "AC12: the journal holds the full continuation"
-assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12 --wait 900>agent qa>post_stage qa" "$(draft_order)" \
-  "AC12: the continuation's order is the Draft stage order (ready-pr, the guard, the CI wait, QA, its post_stage)"
+assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12>agent qa>post_stage qa" "$(draft_order)" \
+  "AC12: the continuation's order is the Draft stage order (ready-pr, the guard, the CI read, QA, its post_stage)"
 
 # AC8 (#535): pr.ready_gate qa-local. QA already passed on the draft head (the
 # resolver answers `ready` only then), so the continuation calls ready-pr once,
@@ -455,7 +477,7 @@ assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12 --wait 900>agent qa>
 # whatever verify.qa_mode says. The CI wait is the next pass's `ci` stage.
 reset_stubs
 LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}, "pr": {"draft": true, "ready_gate": "qa-local"}'
+draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}' qa-local
 draft_collect ready
 draft_ready
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
@@ -470,13 +492,13 @@ assert_eq "ready-pr 12>pr-is-draft 12" "$(draft_order)" "AC8 gate on: the sequen
 # Gate off, explicitly: the sequence is today's (ready-pr, guard, CI wait, QA).
 reset_stubs
 LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}, "pr": {"draft": true, "ready_gate": "off"}'
+draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}' off
 draft_collect ready
 draft_ready
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12 --wait 900>agent qa>post_stage qa" "$(draft_order)" \
-  "AC8 gate off: ready-pr, the guard, the CI wait under qa_mode ci, then QA (unchanged)"
+assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12>agent qa>post_stage qa" "$(draft_order)" \
+  "AC8 gate off: ready-pr, the guard, the CI read under qa_mode ci, then QA"
 
 # AC8: qa_mode local -- the continuation calls no pr-checks-required at all;
 # the QA dispatch follows ready-pr and the guard directly.
@@ -554,8 +576,9 @@ assert_eq "0" "$RC" "AC7: a red required check does not fail the run (exit 0)"
 assert_not_contains "$OUT" "reason=ci-pending" "AC7: a red check is not a pending wait"
 assert_contains "$(journal)" "agent qa" "AC7: a red required check still dispatches QA"
 
-# AC7: rc 1 without the failed: line still dispatches QA; rc 2 (pending at the
-# budget) ends the run with wait reason=ci-pending and no QA (#991).
+# AC7: rc 1 without the failed: line is an unread check, never a QA dispatch
+# (#1728): a queue run holds that PR only and a targeted run stops; rc 2
+# (pending) ends a one-pass run with wait reason=ci-pending and no QA.
 reset_stubs
 LEASE_RESET
 draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}'
@@ -565,7 +588,13 @@ printf 'something unrelated\n' > "$STUB_DIR/pr-checks-required.12.err"
 printf 1 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$(journal)" "agent qa" "AC7: rc 1 without the failed: line still dispatches QA"
+assert_contains "$OUT" "warn reason=checks-unread pr=12 issue=9" "AC7: rc 1 without the failed: line holds that PR in a queue run"
+assert_not_contains "$(journal)" "agent qa" "AC7: rc 1 without the failed: line dispatches no QA"
+rm -rf "${SANDBOX:?}"/.git/talos/ci-*
+LEASE_RESET
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop reason=state-unavailable" "AC7: a targeted run stops state-unavailable on it"
+rm -rf "${SANDBOX:?}"/.git/talos/ci-*
 
 reset_stubs
 LEASE_RESET
@@ -575,28 +604,9 @@ draft_ready
 printf 2 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_eq "0" "$RC" "AC7: rc 2 (pending at the budget) ends the run with exit 0"
-assert_contains "$OUT" "wait reason=ci-pending pr=12 issue=9" "AC7: rc 2 (pending at the budget) is wait reason=ci-pending"
-assert_not_contains "$(journal)" "agent qa" "AC7: rc 2 (pending at the budget) dispatches no QA"
-
-# AC7: the wait bound clamps at 3600, and verify.timeout_ms is not part of it.
-reset_stubs
-LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 6000000, "ci_wait_s": 4000' ', "merge": {"required_checks": ["x"]}'
-draft_collect ready
-draft_ready
-printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
-TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 3600" "AC7: the wait bound clamps at 3600"
-
-reset_stubs
-LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 1000, "ci_wait_s": 900' ', "merge": {"required_checks": ["x"]}'
-draft_collect ready
-draft_ready
-printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
-TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 900" "AC7: verify.timeout_ms no longer caps the driver's wait (#991)"
+assert_eq "0" "$RC" "AC7: rc 2 (pending) ends the one-pass run with exit 0"
+assert_contains "$OUT" "wait reason=ci-pending pr=12 issue=9" "AC7: rc 2 (pending) is wait reason=ci-pending"
+assert_not_contains "$(journal)" "agent qa" "AC7: rc 2 (pending) dispatches no QA"
 
 # AC9: qa off -- no dispatch, return to the loop.
 reset_stubs
@@ -1195,6 +1205,9 @@ merge_fixture() {  # $1 = the PR's labels (JSON array members) ; $2 = extra top-
   LEASE_RESET
   draft_cfg '"timeout_ms": 600000, "ci_wait_s": 900' "${2:-}"
   draft_collect merge
+  printf 'bot' > "$STUB_DIR/current-user"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
+  printf 'closes' > "$STUB_DIR/pr-closes-issue.12"
   printf '{"labels": [%s], "state": "open"}' "$1" > "$STUB_DIR/view-pr.12"
   # The head the run's merge arm reads before gate merge and binds merge-pr to (#941).
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
@@ -1552,17 +1565,13 @@ assert_eq "0" "$RC" "AC3 (#601): the capped drain exits 0"
 assert_eq "agent validator>merge-pr 12>worktree to-base 9>worktree remove 9>agent validator" "$(drain_order)" \
   "AC3 (#601): --max-iterations 3 with a merge on pass 2 runs exactly one more pass"
 assert_eq "stop reason=iterations-exhausted max=3" "$(last_line)" "AC3 (#601): the passes of the whole command are capped, the merge pass included"
-# The count crosses the exec in TALOS_RUN_PASSES=<pid>:<passes>, honoured only
-# by the process it names.
+# The real continuation above carries the count and policy together. A pass
+# count alone, even one naming this process, cannot start a fresh policy.
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 OUT="$(TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c 'export TALOS_RUN_PASSES="$$:3"; exec bash "$0" run --max-iterations 3' "$RUN" 2>"$ERR")"
-assert_eq "stop reason=iterations-exhausted max=3" "$OUT" "AC3 (#601): the pass count naming the current PID is honoured: no pass is left"
-assert_not_contains "$(journal)" "agent validator" "AC3 (#601): a run whose passes are used up dispatches nothing"
-reset_stubs; LEASE_RESET
-printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
-OUT="$(TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c 'export TALOS_RUN_PASSES="$$:2"; exec bash "$0" run --max-iterations 3' "$RUN" 2>"$ERR")"
-assert_eq "1" "$(journal | grep -c '^agent validator$')" "AC3 (#601): two passes used of three leaves exactly one"
+assert_contains "$OUT" "stop reason=config-unreadable" "a continuation missing its policy stops"
+assert_not_contains "$(journal)" "agent validator" "a continuation never re-resolves from current settings"
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 TALOS_RUN_PASSES="1:3" TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 rn --max-iterations 3

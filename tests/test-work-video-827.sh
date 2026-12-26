@@ -381,7 +381,7 @@ EVD="$SANDBOX/evid-walk"; STORE="$SANDBOX/store-walk.json"
 mkdir -p "$EVD" || exit 1
 printf '[]' > "$STORE"
 export STUB_EVIDENCE_DIR="$EVD" STUB_COMMENT_STORE="$STORE" STUB_CURRENT_USER=owner
-export STUB_PR_HEAD_SHA=0123456789abcdef0123456789abcdef01234567
+export STUB_PR_HEAD_SHA="$(git rev-parse "$BR")"
 e2e_files "$LOGIN_V" "$LOGIN_P" "$CHECK_V" "$CHECK_P"
 qa_run
 assert_eq "0" "$RC" "AC10 round 1 is green"
@@ -391,12 +391,13 @@ print(len([c for c in json.load(open(sys.argv[1])) if "talos:qa-evidence" in c["
 store_text() { python3 -I -c 'import json, sys
 print("\n".join(c["body"] for c in json.load(open(sys.argv[1]))))' "$STORE"; }
 assert_eq "1" "$(store_count)" "AC10 round 1 leaves one evidence comment"
-export STUB_PR_HEAD_SHA=fedcba9876543210fedcba9876543210fedcba98
+git checkout -q "$BR" && git commit -q --amend -m "feat(#7): greet, round 2" || exit 1
+export STUB_PR_HEAD_SHA="$(git rev-parse "$BR")"
 qa_run
 assert_eq "0" "$RC" "AC10 round 2 is green"
 assert_eq "1" "$(store_count)" "AC10 round 2 edits the same comment: still one in the store"
 body="$(store_text)"
-assert_contains "$body" "QA evidence for fedcba98" "AC10 the comment now names the new head"
+assert_contains "$body" "QA evidence for ${STUB_PR_HEAD_SHA:0:8}" "AC10 the comment now names the new head"
 assert_contains "$body" "login-signs-in-chromium-video.webm" "AC10 the comment holds the issue's video"
 assert_contains "$body" "login-signs-in-chromium-test-finished-1.png" "AC10 the comment holds the issue's screenshot"
 assert_not_contains "$body" "checkout" "AC10 the comment names no file of another spec"
@@ -415,17 +416,18 @@ TREE="$SANDBOX/tree"
 mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf "%%s" "${GATE_PRD_OUT:-}"\nexit "${GATE_PRD_RC:-2}"\n' > "$TREE/scripts/pipeline-vcs.sh"
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 render_qa() {
   local pf
   bash "$1/scripts/talos.sh" prompt qa --issue 827 --pr 9 --worktree "$SANDBOX/wt" > "$P_OUT" 2> "$P_ERR"
   pf="$(sed -n 's/^prompt_file=//p' "$P_OUT")"
-  if [ -n "$pf" ]; then cat "$pf"; rm -f "${pf:?}"; else cat "$P_OUT"; fi
+  if [ -n "$pf" ]; then normalize_dispatch_id "$pf"; rm -f "${pf:?}"; else normalize_dispatch_id "$P_OUT"; fi
 }
 mkdir -p "$SANDBOX/wt/tests"; : > "$SANDBOX/wt/tests/run-tests.sh"
 export GATE_PRD_RC=1 GATE_PRD_OUT=ready
 printf '{"verify": {"qa_mode": "ci"}, "merge": {"required_checks": ["ci / test"]}}' > "$SANDBOX/talos.pipeline.json"
 unset_text="$(render_qa "$TREE")"
+assert_contains "$unset_text" "TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "AC11 specs unset: QA is pinned to the PR head"
 cp -R "$TREE" "$SANDBOX/tree-old"
 grep -v '^{{QA_WALK_LINE}}$' "$TREE/templates/prompts/qa.md" > "$SANDBOX/tree-old/templates/prompts/qa.md"
 old_text="$(render_qa "$SANDBOX/tree-old")"

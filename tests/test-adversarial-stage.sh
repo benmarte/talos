@@ -47,7 +47,7 @@ simulate_phase2_and_3() {
   if [ "$enabled" = "true" ]; then
     echo "dispatch:adversarial" >> "$DISPATCH_LOG"
     ADV_PROMPT="$(bash "$AGENT" adversarial - <<'PROMPT'
-You are the Adversarial Reviewer. QA, review, and security passed PR #9 for issue #7.
+You are the Adversarial Reviewer. Independently review PR #9 for issue #7.
 PROMPT
 )"
   fi
@@ -92,15 +92,25 @@ dispatch:adversarial" "$(cat "$DISPATCH_LOG")" \
 # happened. Flattened (newline-collapsed) first, since markdown wrapping puts
 # some phrases across a line break.
 ADV_PROMPT_FLAT="$(printf '%s' "$ADV_PROMPT" | tr '\n' ' ' | tr -s ' ')"
-assert_contains "$ADV_PROMPT_FLAT" "revert-in-mind" \
-  "adversarial dispatch prompt carries embedded checklist step: revert-in-mind"
-assert_contains "$ADV_PROMPT_FLAT" "3 inputs that should match" \
-  "adversarial dispatch prompt carries embedded checklist step: 3 inputs that should match"
-assert_contains "$ADV_PROMPT_FLAT" "secret-shaped strings" \
-  "adversarial dispatch prompt carries embedded checklist step: secret-shaped strings"
+while IFS='|' read -r what text; do
+  assert_contains "$ADV_PROMPT_FLAT" "$text" "adversarial dispatch prompt: $what"
+done <<'EOF'
+every test is judged with the change reverted in mind|For every new or changed test, state what would make it pass vacuously
+a test that survives the revert is flagged|Flag it if it would still pass with the code change reverted
+patterns get inputs that should match|3 inputs that should match (or be allowed/blocked) and 3 that should not
+those inputs are checked against the code|check all 6 against the actual code, not the PR body
+every added line is scanned for secret shapes|Scan every added line for secret shapes (API keys, tokens, private key headers, connection strings with embedded credentials)
+plaintext credential handling is checked|logs, echoes or persists a secret in plaintext
+PR body claims are checked|Check every claim the PR body makes
+nothing is cleared on another role's word|clear nothing on its word
+an embedded change is not fetched again|is the whole diff and the spec: refetch neither
+a re-review rechecks its own findings|you recheck each previous finding
+EOF
+assert_not_contains "$ADV_PROMPT_FLAT" "have already passed" \
+  "adversarial dispatch prompt: no claim that review and security passed"
 assert_contains "$ADV_PROMPT_FLAT" "load \`code-review-and-quality\` (agent-skills)" \
   "adversarial dispatch prompt carries its one required skill (#548)"
-assert_contains "$ADV_PROMPT_FLAT" "QA, review, and security passed PR #9 for issue #7." \
+assert_contains "$ADV_PROMPT_FLAT" "Independently review PR #9 for issue #7." \
   "adversarial dispatch prompt carries the task prompt appended after the profile"
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -7,6 +7,8 @@
 #   AC4 gate merge: a lost role is recovered, a never-earned one waits and is named
 #   AC5 gate merge: only lost roles missing -> recovered=, the gate goes on
 #   AC6 the collect does not route a lost role as the PR's stage
+#   NG  with no spec generation, a trusted QA FAIL spends the same-head PASS
+#       before it for every reader, until QA passes again
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -74,6 +76,156 @@ OUT="$(STUB_PR_HEAD_SHA="$HEAD_SHA" STUB_PR_COMMENTS_JSON="[$OLD_HEAD]" bash "$V
 assert_eq "3" "$RC" "AC3 --recover-only with no marker at the head exits 3"
 assert_not_contains "$(cat "$GH_LOG")" "-X POST" "AC3 no marker is posted without evidence"
 assert_not_contains "$(cat "$GH_LOG")" "adversarial:approved" "AC3 no label is applied without evidence"
+
+# ── NG: QA's verdicts on a PR with no spec generation ────────────────────────
+NG="$SANDBOX/nogen.json"
+NG_USER=bot
+QA_ON='[{"name":"qa:pass"}]'
+NGL="$QA_ON"
+printf 'AC1 failed: expected 2, got 3\n' > "$SANDBOX/ng-fail.md"
+ng() {  # verb args... -> OUT, RC, on the comments kept in $NG and the labels $NGL
+  : > "$GH_LOG"
+  OUT="$(STUB_CURRENT_USER="$NG_USER" STUB_COMMENT_STORE="$NG" STUB_PR_HEAD_SHA="$HEAD_SHA" STUB_PR_LABELS_JSON="$NGL" \
+    bash "$VCS" "$@" 2>&1)"; RC=$?
+}
+ng_seed() {  # login body [login body]...: the whole thread, oldest first
+  python3 -I -c 'import json, sys
+a = sys.argv[2:]
+json.dump([{"id": 100 + i, "user": {"login": a[i]}, "body": a[i + 1], "created_at": "2026-10-01T00:00:00Z"}
+           for i in range(0, len(a), 2)], open(sys.argv[1], "w"))' "$NG" "$@"
+}
+ng_count() { python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$NG"; }
+ng_state() {  # labels-json -> the state --evidence-list gives QA
+  local NGL="$1"
+  ng check-approval-sha 9 --evidence-list
+  sed -n 's/^evidence role=qa .*state=//p' <<< "$OUT"
+}
+ng_spent() {  # label: no reader accepts the PASS and nothing puts its label back
+  assert_eq "missing" "$(ng_state '[]')" "NG $1: a PASS with its label gone is not recoverable evidence"
+  assert_eq "missing" "$(ng_state "$QA_ON")" "NG $1: a leftover qa:pass is not evidence"
+  ng check-approval-sha 9 --stale-list
+  assert_eq "1" "$RC" "NG $1: check-approval-sha refuses the leftover label" "$OUT"
+  assert_contains "$OUT" "stale role=qa " "NG $1: QA is named stale"
+  ng check-approval-sha 9 --verdict-list
+  assert_contains "$OUT" "verdict role=qa kind=none" "NG $1: QA has no current approval"
+  ng post-approval 9 qa --recover-only
+  assert_eq "3" "$RC" "NG $1: --recover-only refuses" "$OUT"
+  assert_not_contains "$(cat "$GH_LOG")" "/labels payload=" "NG $1: --recover-only applies no label"
+  ng label-pr 9 --add qa:pass --require-marker
+  assert_eq "1" "$RC" "NG $1: label-pr --require-marker refuses" "$OUT"
+  assert_not_contains "$(cat "$GH_LOG")" "/labels payload=" "NG $1: --require-marker applies no label"
+  ng label-pr 9 --add qa:pass
+  assert_contains "$OUT" "WARNING" "NG $1: a label put back by hand is warned about"
+}
+ng_valid() {  # label: the PASS counts and its label may be recovered
+  assert_eq "lost" "$(ng_state '[]')" "NG $1: the PASS is recoverable"
+  ng check-approval-sha 9 --stale-list
+  assert_eq "0" "$RC" "NG $1: check-approval-sha accepts the PASS" "$OUT"
+  ng post-approval 9 qa --recover-only
+  assert_eq "0" "$RC" "NG $1: --recover-only accepts the PASS" "$OUT"
+  ng label-pr 9 --add qa:pass --require-marker
+  assert_eq "0" "$RC" "NG $1: label-pr --require-marker accepts the PASS" "$OUT"
+}
+
+# The real writers: PASS, FAIL, the same FAIL, PASS, the same PASS, the same FAIL.
+ng_seed
+ng post-approval 9 qa
+assert_eq "0:1" "$RC:$(ng_count)" "NG the first PASS posts" "$OUT"
+ng_valid "a lone PASS"
+ng post-verdict 9 qa --fail --body-file "$SANDBOX/ng-fail.md"
+assert_eq "0:2" "$RC:$(ng_count)" "NG a FAIL after the PASS posts" "$OUT"
+ng_spent "PASS then FAIL"
+ng post-verdict 9 qa --fail --body-file "$SANDBOX/ng-fail.md"
+assert_eq "0:2" "$RC:$(ng_count)" "NG an identical FAIL retry posts nothing" "$OUT"
+ng post-approval 9 qa
+assert_eq "0:3" "$RC:$(ng_count)" "NG a fresh PASS after the FAIL posts" "$OUT"
+ng_valid "a fresh PASS"
+ng post-approval 9 qa
+assert_eq "0:3" "$RC:$(ng_count)" "NG the fresh PASS is idempotent" "$OUT"
+ng post-verdict 9 qa --fail --body-file "$SANDBOX/ng-fail.md"
+assert_eq "0:4" "$RC:$(ng_count)" "NG the same FAIL after a new PASS is a new verdict" "$OUT"
+ng_spent "the same FAIL again"
+
+PASS="$(marker "$HEAD_SHA" qa)"
+FAILED="AC1 failed
+
+<!-- talos:qa-verdict sha=$HEAD_SHA digest=$(printf '%064d' 0) -->"
+ng_seed bot "$PASS" bot "AC1 failed
+
+<!-- talos:qa-verdict sha=$HEAD_SHA -->"
+ng_spent "a FAIL from before digests"
+ng_seed bot "$PASS" bot "$FAILED" eve "$PASS"
+ng_spent "a stranger's PASS after the FAIL"
+ng_seed bot "$PASS" bot "$PASS
+$FAILED"
+ng_spent "a FAIL quoting the PASS on its own line"
+ng_seed bot "$PASS" bot "$FAILED" bot "$PASS
+quoted above"
+ng_spent "a PASS quoted after the FAIL"
+
+# What is no trusted last-line FAIL revokes nothing.
+ng_seed eve "$PASS"
+ng post-approval 9 qa --recover-only
+assert_eq 3 "$RC" "NG a stranger's marker cannot recover a label" "$OUT"
+assert_not_contains "$(cat "$GH_LOG")" "/labels payload=" "NG no label written on a stranger's marker"
+ng post-approval 9 qa
+assert_eq "0:2" "$RC:$(ng_count)" "NG a stranger cannot suppress a genuine new approval"
+ng_seed bot "$PASS" bot "$(marker "$OLD_SHA" qa)"
+ng post-approval 9 qa --recover-only
+assert_eq 3 "$RC" "NG returning to an old SHA cannot resurrect its superseded PASS"
+assert_not_contains "$(cat "$GH_LOG")" "/labels payload=" "NG a superseded marker cannot grant a label"
+ng post-approval 9 qa
+assert_eq "0:3" "$RC:$(ng_count)" "NG a fresh PASS after A to B to A posts once"
+ng_valid "the fresh PASS after returning to A"
+ng_seed bot "$PASS" eve "$FAILED"
+ng_valid "a stranger's FAIL"
+ng_seed bot "$PASS" bot "$FAILED
+quoted above"
+ng_valid "a quoted FAIL"
+ng_seed bot "$PASS" bot "> <!-- talos:qa-verdict sha=$HEAD_SHA -->"
+ng_valid "a FAIL in a quote-reply"
+
+# An empty GitHub login is a refused identity. No author is implicitly
+# trusted: without an explicit list even a lone PASS cannot be recovered.
+NG_USER=""
+ng_seed eve "$PASS"
+assert_eq missing "$(ng_state '[]')" "NG a refused identity cannot trust a stranger's PASS"
+ng post-approval 9 qa --recover-only
+assert_eq 1 "$RC" "NG recovery refuses an unverifiable author" "$OUT"
+assert_not_contains "$(cat "$GH_LOG")" "/labels payload=" "NG no unverifiable approval applied"
+ng_seed eve "$PASS" bot "$FAILED"
+ng_spent "a refused identity, PASS then FAIL"
+NG_CONFIG="$PIPELINE_CONFIG"
+PIPELINE_CONFIG="$SANDBOX/trusted.json"
+printf '{"vcs":{"provider":"github","repo":"acme/widget"},"markers":{"trusted_authors":["bot"]}}\n' > "$PIPELINE_CONFIG"
+ng_seed bot "$PASS" eve "$FAILED"
+ng_valid "a refused identity with an explicitly trusted PASS and a stranger's FAIL"
+ng_seed bot "$PASS" bot "$FAILED"
+ng_spent "a refused identity with an explicitly trusted PASS then FAIL"
+# Unlike a refusal, a 503 might hide the login of the author who revoked
+# the PASS. The configured list alone is not authoritative in that case.
+export STUB_CURRENT_USER_STATUS=503
+for change in "$FAILED" "spec: key=spec-0123456789abcdef
+spec: generation=0123456789abcdef0123456789abcdef
+
+<!-- talos:spec -->"; do
+  ng_seed bot "$PASS" operator "$change"
+  ng check-approval-sha 9 --stale-list
+  assert_eq 1 "$RC" "NG failed login cannot hide a newer judgment"
+  assert_contains "$OUT" "login lookup failed" "NG the failure names the unavailable read"
+  ng post-approval 9 qa --recover-only
+  assert_eq 1 "$RC" "NG failed login refuses recovery with partial trust"
+  assert_not_contains "$(cat "$GH_LOG")" "/labels payload=" "NG transient identity failure grants no label"
+done
+unset STUB_CURRENT_USER_STATUS
+PIPELINE_CONFIG="$NG_CONFIG"
+NG_USER=bot
+
+# QA's FAIL says nothing about another role's approval.
+ng_seed bot "$(marker "$HEAD_SHA" reviewer)" bot "$FAILED"
+NGL='[]'
+ng check-approval-sha 9 --evidence-list
+assert_contains "$OUT" "evidence role=reviewer label=review:approved state=lost" "NG a QA FAIL leaves the reviewer's approval recoverable"
 
 # ── AC4, AC5: gate merge ─────────────────────────────────────────────────────
 GS="$SANDBOX/gs"

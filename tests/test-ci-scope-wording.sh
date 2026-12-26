@@ -19,7 +19,7 @@ mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
 # pr-is-draft answers "ready": the post-CI shape that carries the skip line.
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf "%%s" "${GATE_PRD_OUT:-}"\nexit "${GATE_PRD_RC:-2}"\n' > "$TREE/scripts/pipeline-vcs.sh"
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 TALOS="$TREE/scripts/talos.sh"
 export GATE_PRD_RC=1 GATE_PRD_OUT=ready
 
@@ -43,6 +43,14 @@ assert_contains "$line" "CI ran the tests this change selects" "AC1 the line say
 assert_contains "$line" "the merge queue runs the full suite" "AC1 the line says the merge queue runs the full suite"
 assert_contains "$line" "no \`tests/run-tests.sh\` command" "AC1 the line still forbids every run-tests.sh form"
 assert_not_contains "$text" "CI is the full run" "AC1 the prompt does not say CI is the full run"
+assert_not_contains "$text" "one full-suite run" "AC1 the parallel QA instructions respect selected coverage"
+assert_not_contains "$text" "running the full suite" "AC1 the wait does not claim full coverage"
+bash "$TALOS" prompt developer --issue 1010 > "$OUT" 2> "$ERR"
+pf="$(sed -n 's/^prompt_file=//p' "$OUT")"
+dev="$(cat "$pf")"
+[ -z "$pf" ] || rm -f "$pf"
+assert_contains "$dev" "PR CI runs selected tests" "AC1 developer sees PR coverage"
+assert_not_contains "$dev" "CI is the full run" "AC1 developer does not mistake PR checks for the full suite"
 
 # AC2: the default (full) keeps the prompt unchanged, as the golden pins it.
 printf '%s' '{"verify": {"qa_mode": "ci"}, "merge": {"required_checks": ["ci / test"]}}' > "$SANDBOX/talos.pipeline.json"

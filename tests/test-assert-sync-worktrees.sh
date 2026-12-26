@@ -32,22 +32,9 @@ make_sandbox
 git config user.email "test@talos.invalid"
 git config user.name  "talos-test"
 
-# Write .gitignore that mirrors the repo's actual .gitignore (post-fix).
-# Also exclude sandbox infrastructure paths (.home/, origin.git/) so they do
-# not pollute git status during the test — matching the pattern used in
-# tests/test-assert-sync.sh.
-# This is what we are testing — if we removed .talos/worktrees/ from here the
-# regression test (T1) would fail as expected, which is the RED proof.
-cat > .gitignore <<'EOF'
-.env
-__pycache__/
-*.pyc
-.DS_Store
-origin.git/
-.home/
-# Talos-managed ephemeral artifacts — never content, always build output
-.talos/worktrees/
-EOF
+# Exercise the real worktree ignore rule, adding only sandbox infrastructure.
+cp "$TALOS_ROOT/.gitignore" .gitignore
+printf '\norigin.git/\n.home/\n' >> .gitignore
 
 # Write a placeholder config file so the initial commit has a tracked file;
 # we rewrite it with the real base branch once we know it.
@@ -83,32 +70,23 @@ _setup_ahead="$(git rev-list --count "origin/$BASE..HEAD" 2>/dev/null || echo "?
 assert_eq "0" "$_setup_ahead" "fixture: local is level with origin/$BASE (0 commits ahead)"
 
 # ── Test 1 (REGRESSION): .talos/worktrees/ present — exits 0 ────────────────
-# Mutation that makes this test fail: remove `.`.talos/worktrees/` from .gitignore.
+# Mutation that makes this test fail: remove .talos/ from .gitignore.
 #
 # Simulate Talos having created a worktree directory.  The content does not
 # matter; the path's presence and its gitignore treatment do.
 mkdir -p ".talos/worktrees/agent-deadbeef"
 touch ".talos/worktrees/agent-deadbeef/talos.pipeline.json"
 
-# Fixture assertion: git status must show the directory as IGNORED (not untracked).
-_wt_status="$(git status --porcelain --ignored ".talos/worktrees/" 2>/dev/null)"
-case "$_wt_status" in
-  *"!! .talos/worktrees/"*)
-    pass "T1 fixture: .talos/worktrees/ is ignored by git" ;;
-  *"?? .talos/worktrees/"*)
-    fail "T1 fixture: .talos/worktrees/ is UNTRACKED (fix did not apply)" \
-         "git output: $_wt_status"
-    ;;
-  *)
-    pass "T1 fixture: .talos/worktrees/ absent from untracked output" ;;
-esac
+# git status can collapse an ignored parent to .talos/; check the path directly.
+git check-ignore -q .talos/worktrees/
+assert_exit_code 0 "$?" "T1 fixture: .talos/worktrees/ is ignored by git"
 
 out="$(bash "$VCS" assert-sync 2>&1)"; rc=$?
 assert_exit_code 0 "$rc" "T1: assert-sync exits 0 when only .talos/worktrees/ present"
 assert_eq "" "$out" "T1: assert-sync produces no output when only .talos/worktrees/ present"
 
 # Clean up worktrees directory for subsequent tests.
-rm -rf ".claude"
+rm -rf ".talos/worktrees"
 
 # ── Test 2: Genuinely dirty tree — exits 1, names BOTH files ─────────────────
 # Mutation that makes this test fail: weakening assert-sync to skip untracked
@@ -117,7 +95,8 @@ rm -rf ".claude"
 # Create two distinct dirty conditions:
 #   (a) an edited tracked file
 #   (b) an unrelated untracked file
-echo "modified" >> talos.pipeline.json        # (a) tracked, modified
+# Config validation precedes assert-sync: change the file without breaking JSON.
+printf '\n' >> talos.pipeline.json           # (a) tracked, modified
 echo "scratch"  >  untracked-scratch.txt      # (b) untracked
 
 # Fixture assertion: git status must show both files.

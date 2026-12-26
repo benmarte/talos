@@ -47,8 +47,7 @@ export CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_RETRY_SLEEP_SCALE=0
 TALOS="$TALOS_ROOT/scripts/talos.sh"
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 N=42 PR=9
-SHA=aabb1122ccdd3344eeff556677889900aabb1122
-export STUB_PR_HEAD_SHA="$SHA" STUB_CURRENT_USER=bot STUB_REPO=acme/widget
+export STUB_CURRENT_USER=bot STUB_REPO=acme/widget
 export STUB_ISSUE_TITLE="Fix login crash" STUB_PR_TITLE="fix: guard null session"
 export STUB_PR_LABELS_JSON='[{"name":"qa:pass"},{"name":"review:approved"},{"name":"security:approved"},{"name":"docs:done"}]'
 # The comments live in a store the stub appends to, so each marker post-approval
@@ -71,7 +70,12 @@ git push -q origin main
 git checkout -q -b pr-branch
 printf 'two\n' > g.txt && git add g.txt && git commit -q -m "the PR"
 git push -q origin "HEAD:refs/pull/$PR/head"
+# The provider's approval head and the fetched PR must name the same commit.
+STUB_PR_HEAD_SHA="$(git rev-parse HEAD)"
+export STUB_PR_HEAD_SHA
 git checkout -q main
+# Exercise the fetched head, not a local branch.
+git branch -q -D pr-branch
 
 # mark <label> -- (TALOS_API_CALLS_STEPS=1) the calls made since the last mark, per step.
 _last=0

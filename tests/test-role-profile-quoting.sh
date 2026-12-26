@@ -275,8 +275,11 @@ printf 'b\n' > "$SANDBOX/pr.body"
 cat > "$SANDBOX/pr.title" <<'TALOS_q7Rz2mKd9XwP'
   the provider's $(touch pwned) title
 TALOS_q7Rz2mKd9XwP
+# Even a dry-run create-pr validates the provider configuration.
+printf '%s\n' '{"vcs":{"provider":"github","repo":"acme/widget"}}' > "$SANDBOX/talos.pipeline.json"
 # bash 3.2 cannot parse that apostrophe in a heredoc inside "$( )" (#1630).
-_t="$(PIPELINE_CONFIG=/dev/null bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run create-pr fix/x - "$SANDBOX/pr.body" 2>/dev/null < "$SANDBOX/pr.title")"
+_t="$(PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run create-pr fix/x - "$SANDBOX/pr.body" < "$SANDBOX/pr.title")"
+assert_eq "0" "$?" "AC8 create-pr - accepts the title on stdin"
 assert_contains "$_t" "title=the provider's \$(touch pwned) title draft=" "AC8 create-pr - takes the title from stdin as data"
 assert_eq "no" "$([ -e pwned ] || [ -e "$SANDBOX/pwned" ] && echo yes || echo no)" "AC8 the title is never run: no pwned file"
 fi

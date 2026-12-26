@@ -11,7 +11,7 @@
 #   pipeline-observers.sh finish <role> <issue> [--pr N] [--verdict V]
 #   pipeline-observers.sh post   <role> <issue> <section-file> [--pr N]
 #   pipeline-observers.sh stop   <role> <issue>
-#   pipeline-observers.sh sweep  [<issue>]
+#   pipeline-observers.sh sweep  [<issue>] [--stale]
 #
 # start   runs each attached observer's start, then a baseline collect, and
 #         records the baseline finding ids in
@@ -31,13 +31,23 @@
 # post    posts a finished section as the stage comment on the issue and, with
 #         a PR, as one upserted PR comment per issue and stage.
 # stop    stops one role's open observers; sweep stops every open observer.
+#         With --stale, always implied inside a run (TALOS_RUN_PID set), sweep
+#         spares an observer whose stage is another live process or unknown.
 #
 # A start failure under on_error=fail exits 10 (the stage is not dispatched).
 # Exit 2 is a usage error, 7 a rate limit carried from pipeline-vcs.sh.
-set -u
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-for _dep in pipeline-cfg-cache.sh pipeline-paths.sh pipeline-bounded.sh; do
+# Inline prompt sources this in a subshell with its config snapshot and paths
+# already loaded. Don't reset its EXIT hooks or resolve a second config.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -u
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  _OBS_CALLER_PID="$PPID"
+  _obs_deps=(pipeline-cfg-cache.sh pipeline-paths.sh pipeline-bounded.sh)
+else
+  _OBS_CALLER_PID="$$"
+  _obs_deps=(pipeline-bounded.sh)
+fi
+for _dep in "${_obs_deps[@]}"; do
   if [ -f "$SCRIPT_DIR/$_dep" ]; then . "$SCRIPT_DIR/$_dep"; else
     echo "talos: $_dep missing; reinstall Talos" >&2; exit 1
   fi
@@ -52,7 +62,7 @@ _obs_usage() {
   echo "       pipeline-observers.sh finish <role> <issue> [--pr N] [--verdict V]" >&2
   echo "       pipeline-observers.sh post <role> <issue> <section-file> [--pr N]" >&2
   echo "       pipeline-observers.sh stop <role> <issue>" >&2
-  echo "       pipeline-observers.sh sweep [<issue>]" >&2
+  echo "       pipeline-observers.sh sweep [<issue>] [--stale]" >&2
 }
 
 _obs_is_role() {
@@ -175,12 +185,12 @@ for o in data:
 '
 }
 
-# _obs_split <record>: sets _O_NAME _O_STAGES _O_START _O_COLLECT _O_STOP
+# _obs_split <record>: sets _O_NAME _O_START _O_COLLECT _O_STOP
 # _O_POLICY _O_ON_ERROR _O_TIMEOUT.
 _obs_split() {
   local _rest="$1"
   _O_NAME="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
-  _O_STAGES="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
+  _rest="${_rest#*$'\037'}"  # already filtered by stage
   _O_START="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
   _O_COLLECT="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
   _O_STOP="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
@@ -466,8 +476,8 @@ TALOS_FINDINGS_PY
 _obs_env_lines() {
   local _f="$1" _name="$2" _accepted="$1.accepted"
   : > "$_accepted"
-  TALOS_OBS_NAME="$_name" python3 -I -c '
-import os, re, sys
+  python3 -I -c '
+import re, sys
 KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 ok = ignored = 0
 for line in sys.stdin.read(200000).splitlines():
@@ -609,8 +619,8 @@ _obs_stage_pid() {
     kill -0 "$_p" 2>/dev/null || continue
     printf '%s' "$_p"; return 0
   done
-  _p="$(ps -o pgid= -p "$PPID" 2>/dev/null | tr -d '[:space:]')"
-  case "$_p" in ''|*[!0-9]*) printf '%s' "$PPID" ;; *) printf '%s' "$_p" ;; esac
+  _p="$(ps -o pgid= -p "$_OBS_CALLER_PID" 2>/dev/null | tr -d '[:space:]')"
+  case "$_p" in ''|*[!0-9]*) printf '%s' "$_OBS_CALLER_PID" ;; *) printf '%s' "$_p" ;; esac
 }
 
 # _obs_stage_alive <pid>: 0 while the process -- or the process group it leads
@@ -619,19 +629,24 @@ _obs_stage_pid() {
 _obs_stage_alive() {
   kill -0 "$1" 2>/dev/null && return 0
   kill -0 -- "-$1" 2>/dev/null && return 0
-  return 1
+  # Another user's live process refuses the signal, but ps still lists it.
+  ps -p "$1" >/dev/null 2>&1
 }
 
-# _obs_sweep [<issue>] [--keep-alive <role>]: stop every open observer (of one
-# issue when given). --keep-alive is for a start: a new stage of <role> replaces
-# that role's abandoned observer, but another role's observer may be running in
-# parallel (the LLM loop dispatches reviewer and security together), so it is
-# stopped only when the stage process recorded at its start is gone.
+# _obs_sweep [<issue>] [--keep-alive <role>] [--stale]: stop every open observer
+# (of one issue when given). --keep-alive is for a start: a new stage of <role>
+# replaces that role's abandoned observer, but another role's observer may be
+# running in parallel (the LLM loop dispatches reviewer and security together),
+# so it is stopped only when the stage process recorded at its start is gone.
+# --stale is for an automatic sweep: the state root is shared by every lane, so
+# it stops only observers whose recorded stage process is gone or is the
+# caller's own (TALOS_RUN_PID, else TALOS_LEASE_PID).
 _obs_sweep() {
-  local _only="" _keep_role="" _root _sf _issue _wt _role _pid
+  local _only="" _keep_role="" _stale=0 _own="" _root _sf _issue _wt _role _pid
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-alive) _keep_role="${2:-}"; shift 2 ;;
+      --stale) _stale=1; _own="${TALOS_RUN_PID:-${TALOS_LEASE_PID:-}}"; shift ;;
       *) _only="$1"; shift ;;
     esac
   done
@@ -641,14 +656,14 @@ _obs_sweep() {
     _obs_state_open "$_sf" || continue
     _issue="$(_obs_state_get "$_sf" issue)"
     [ -z "$_only" ] || [ "$_issue" = "$_only" ] || continue
-    if [ -n "$_keep_role" ]; then
+    if [ "$_stale" -eq 1 ] || [ -n "$_keep_role" ]; then
       _role="$(_obs_state_get "$_sf" role)"
-      if [ "$_role" != "$_keep_role" ]; then
+      if [ "$_stale" -eq 1 ] || [ "$_role" != "$_keep_role" ]; then
         _pid="$(_obs_state_get "$_sf" stage_pid)"
         case "$_pid" in
           # Not readable: fail closed, never sweep it as stale.
           ''|*[!0-9]*) continue ;;
-          *) _obs_stage_alive "$_pid" && continue ;;
+          *) [ "$_pid" = "$_own" ] || ! _obs_stage_alive "$_pid" || continue ;;
         esac
       fi
     fi
@@ -812,7 +827,7 @@ _obs_finish() {
   _root="$(_obs_root 2>/dev/null)" || _root=""
   [ -n "$_root" ] || { echo "result=ok"; echo "section=-"; return 0; }
 
-  local _findings_json="[]" _last_dir="" _done_names=" " _tf
+  local _findings_json="[]" _done_names=" " _tf
   for _sf in "$_root/$_issue/$_role"/*.json; do
     [ -f "$_sf" ] || continue
     # The record is agent-writable: its filename is the safe identity (a glob
@@ -1141,6 +1156,8 @@ _obs_stop() {
   done
 }
 
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 VERB="${1:-}"
 case "$VERB" in
   start) shift; _obs_start "$@" ;;
@@ -1148,6 +1165,11 @@ case "$VERB" in
   post) shift; _obs_post "$@" ;;
   finish) shift; _obs_finish "$@" ;;
   stop) shift; _obs_stop "$@" ;;
-  sweep) shift; _obs_sweep "$@" ;;
+  sweep)
+    shift
+    # Inside a run (its exit hook, also on every re-exec) a sweep is automatic:
+    # it must never stop a live sibling lane's observer.
+    [ -z "${TALOS_RUN_PID:-}" ] || set -- "$@" --stale
+    _obs_sweep "$@" ;;
   *) _obs_usage; exit 2 ;;
 esac

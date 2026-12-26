@@ -68,6 +68,9 @@ rq3() {  # <changed file>: qa, reviewer and docs fresh, security absent
 rq3 docs/guide.md
 assert_exit_code 0 "$RC" "AC3 no glob matched: the skipped security role is not required"
 assert_eq "" "$(missing)" "AC3 no glob matched: nothing named"
+MARKER_SHA="$OLD" STUB_PR_FILES=docs/guide.md rq "$RT" "qa reviewer docs" --require-roles --head "$OLD"
+assert_exit_code 1 "$RC" "AC3 a no-match for the provider's new head cannot waive review of the pinned old head"
+assert_eq "security" "$(missing)" "AC3 the old head still requires security"
 rq3 internal/auth/x.go
 assert_exit_code 1 "$RC" "AC3 a glob matched: security is required and absent"
 assert_eq "security" "$(missing)" "AC3 a glob matched: security is named"
@@ -80,6 +83,20 @@ rq '"roles": {"docs": false}' "qa reviewer" --require-roles
 assert_eq "security" "$(missing)" "AC4 only enabled roles are named"
 rq '"roles": {"adversarial": true}' "qa reviewer security docs" --require-roles
 assert_eq "adversarial" "$(missing)" "AC4 control: roles.adversarial true makes it required"
+
+# A role can be turned off after posting a label on a previous head.
+MARKER_SHA="$OLD" rq '"roles":{"docs":false}' "docs" --active-only --stale-list --head "$SHA"
+assert_exit_code 0 "$RC" "a stale disabled docs stamp cannot force a re-stamp at merge"
+MARKER_SHA="$OLD" rq '"roles":{"docs":false}' "docs" --stale-list
+assert_contains "$OUT" "stale role=docs" "an unscoped audit still reports historical stamps"
+OFF='"roles":{"docs":false,"reviewer":false,"qa":false}'
+MARKER_SHA="$OLD" rq "$OFF" "docs reviewer qa" --require-roles --stale-list
+assert_eq "security" "$(missing)" "inactive stale stamps do not hide a missing enabled review"
+MARKER_SHA="$OLD" rq "$OFF" "docs reviewer qa security" --require-roles --stale-list
+assert_exit_code 1 "$RC" "enabled stale security still stops the merge"
+assert_eq "security" "$(printf '%s\n' "$OUT" | sed -n 's/^stale role=\([a-z]*\) .*/\1/p')" "only enabled security needs a new stamp"
+MARKER_SHA="$OLD" rq '"roles":{"docs":false,"reviewer":false,"qa":false,"security":false}' "docs reviewer qa security" --require-roles --stale-list
+assert_exit_code 0 "$RC" "turning every approval role off leaves no phantom gate"
 
 # AC5: every required role fresh.
 rq "" "qa reviewer security docs" --require-roles --stale-list

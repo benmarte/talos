@@ -5,7 +5,10 @@
 # real stage run in a throwaway detached worktree at the task's pinned commit,
 # so a prompt, profile or routing change can be measured on the same task.
 #
-# Usage: pipeline-bench.sh --suite <file>
+# Usage: pipeline-bench.sh --suite <file> [--measurements <new.jsonl>]
+#   Export requires one configuration, a repo slug from origin, and an explicit
+#   TALOS_VERIFY_ENV_ID. Only a successful stage followed by passing verify
+#   counts as PASS. Compare independent exports with effectiveness --baseline.
 #
 #   A suite is a JSON object:
 #     stage           developer | reviewer (one stage per suite)
@@ -24,7 +27,7 @@
 #   creates <git common dir>/talos/bench/<run-id>/<configuration>/<task>
 #   checked out detached at base, runs `pipeline-agent.sh <stage> -` there with
 #   the prompt on stdin, runs verify when the stage exits 0, and records the
-#   stage's last numeric `talos:usage ... tokens=<n>` as cost (n/a when none)
+#   sum of attempt `talos:usage ... tokens=<n>` as cost (n/a if incomplete)
 #   and the whole seconds spent in the stage and verify as time_s. A worktree
 #   that cannot be created is one error=base-sha row and the other rows still
 #   run. Every worktree and the run directory are removed on exit, then
@@ -51,14 +54,19 @@ if ! command -v python3 > /dev/null 2>&1; then
 fi
 
 python3 -I - "$SCRIPT_DIR" "$@" <<'PYEOF'
+import hashlib
 import json
 import os
+from pathlib import Path
+import platform
 import re
+import resource
 import shutil
 import signal
 import subprocess
 import sys
 import time
+import uuid
 
 script_dir = sys.argv[1]
 args = sys.argv[2:]
@@ -66,7 +74,8 @@ args = sys.argv[2:]
 STAGES = ("developer", "reviewer")
 SAFE = re.compile(r"[A-Za-z0-9._-]+\Z")
 HEX40 = re.compile(r"[0-9a-fA-F]{40}\Z")
-USAGE = re.compile(r"\btalos:usage\b.*?\btokens=(\d+)\b")
+USAGE = {"tokens": "tokens", "input": "input_tokens", "output": "output_tokens",
+         "cache_write": "cache_write_tokens", "cache_read": "cache_read_tokens"}
 # Per-run state the stage driver exports: a bench stage is not part of any real
 # run, so none of it may reach the stage (an inherited TALOS_ISSUE would make it
 # checkpoint and write the shared handoff/baseline, TALOS_WRITE_LOG its log).
@@ -95,26 +104,31 @@ def die(code, msg):
 
 
 def usage(msg):
-    die(2, msg + " (usage: talos.sh bench --suite <file>)")
+    die(2, msg + " (usage: talos.sh bench --suite <file> [--measurements <new.jsonl>])")
 
 
 def parse_args(argv):
-    suite, i = None, 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--suite":
-            if i + 1 >= len(argv) or argv[i + 1] == "":
-                usage("--suite needs a value")
-            suite = argv[i + 1]
-            i += 2
-        elif a.startswith("--suite=") and len(a) > len("--suite="):
-            suite = a[len("--suite="):]
-            i += 1
-        else:
-            usage("unknown argument " + show(a))
-    if not suite:
+    opts = {}
+    it = iter(argv)
+    for arg in it:
+        key, eq, value = arg.partition("=")
+        if key not in ("--suite", "--measurements") or key in opts:
+            usage("unknown or repeated argument " + show(key))
+        if not eq:
+            value = next(it, "")
+        if not value or value.startswith("--"):
+            usage(key + " needs a value")
+        opts[key] = value
+    if "--suite" not in opts:
         usage("--suite is required")
-    return suite
+    return opts["--suite"], opts.get("--measurements")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise BenchError("duplicate JSON key in suite")
+    return obj
 
 
 def load_suite(path):
@@ -124,7 +138,7 @@ def load_suite(path):
     except OSError:
         raise BenchError("cannot read suite " + show(path))
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     except (ValueError, UnicodeDecodeError):
         raise BenchError("invalid JSON in " + show(path))
     if not isinstance(data, dict):
@@ -162,7 +176,7 @@ def load_suite(path):
             raise BenchError("duplicate configuration name " + show(name))
         names.add(name)
         profile = c.get("profile")
-        if profile is not None and (not isinstance(profile, str) or profile == ""):
+        if profile is not None and (not isinstance(profile, str) or not profile or "\0" in profile):
             raise BenchError(where + ": profile must be a non-empty string")
         out_configs.append({"name": name, "profile": profile})
 
@@ -197,7 +211,7 @@ def load_suite(path):
         if not isinstance(base, str) or not HEX40.match(base):
             raise BenchError("task " + show(tid) + ": base must be a full 40-hex commit sha")
         verify = t.get("verify")
-        if verify is not None and (not isinstance(verify, str) or verify == ""):
+        if verify is not None and (not isinstance(verify, str) or not verify or "\0" in verify):
             raise BenchError("task " + show(tid) + ": verify must be a non-empty string")
         out_tasks.append({"id": tid, "prompt_path": prompt_path, "base": base, "verify": verify})
     return stage, out_configs, out_tasks
@@ -222,13 +236,80 @@ def component(name, used):
     return out
 
 
-def parse_cost(output):
-    cost = "n/a"
-    for line in output.splitlines():
-        m = USAGE.search(line)
-        if m:
-            cost = m.group(1)
-    return cost
+def parse_usage(stderr):
+    # The driver emits one stderr marker per attempt, even when usage is null.
+    # Never consume lookalikes in the agent's answer. Gaps affect each sum
+    # independently: missing cache figures don't invalidate known tokens.
+    totals = dict.fromkeys(USAGE.values(), 0)
+    attempts = 0
+    for line in stderr.decode("utf-8", "replace").splitlines():
+        if not line.startswith("talos:usage "):
+            continue
+        attempts += 1
+        fields = {}
+        for item in line.split()[1:]:
+            key, _, value = item.partition("=")
+            fields[key] = value if key not in fields else ""
+        for key, metric in USAGE.items():
+            value = fields.get(key, "")
+            if totals[metric] is None or not re.fullmatch("[0-9]{1,19}", value):
+                totals[metric] = None
+            else:
+                total = totals[metric] + int(value)
+                totals[metric] = total if total < 2**63 else None
+    if not attempts:
+        return dict.fromkeys((*USAGE.values(), "retries"))
+    return dict(totals, retries=attempts - 1)
+
+
+def digest(*parts):
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def export_open(path, common, configs):
+    if len(configs) != 1:
+        raise BenchError("--measurements requires exactly one configuration")
+    env_id = os.getenv("TALOS_VERIFY_ENV_ID", "")
+    if not env_id.strip():
+        raise BenchError("--measurements requires TALOS_VERIFY_ENV_ID")
+    # Use the shared splitter without passing a possibly credentialed URL in argv.
+    origin = subprocess.run(["bash", "-c", '''
+        . "$1/pipeline-paths.sh" || exit 1
+        url=$(git remote get-url --all origin) || exit 1
+        [[ "$url" != *[[:space:]]* ]] || exit 1
+        case "$url" in https://*|http://*|ssh://*|*@*:*) ;; *) exit 1 ;; esac
+        _talos_remote_slug "$url"
+    ''', "bench", script_dir], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    slug = origin.stdout.decode("utf-8", "replace")
+    parts = slug.split("/")
+    if origin.returncode or len(parts) < 2 or any(
+            not SAFE.fullmatch(p) or p in (".", "..") for p in parts):
+        raise BenchError("--measurements requires one unambiguous origin repo slug")
+    target = Path(path)
+    if (target.suffix != ".jsonl" or ".." in target.parts or not path.isprintable()
+            or not path.endswith(target.name)):
+        raise BenchError("unsafe --measurements path")
+    try:
+        parent = target.parent.resolve(strict=True)
+        # Reject redirected directories, except macOS system aliases (/tmp, /var).
+        absolute = target.absolute().parent
+        if (parent != absolute and not (sys.platform == "darwin"
+                and absolute.parts[1:2] in (("tmp",), ("var",))
+                and parent == Path("/private", *absolute.parts[1:]))):
+            raise BenchError("unsafe --measurements directory")
+        if Path(common).resolve() in (parent, *parent.parents):
+            raise BenchError("cannot write measurements inside git metadata")
+        fd = os.open(parent / target.name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except (OSError, RuntimeError):
+        raise BenchError("--measurements requires a new file in an existing directory")
+    return os.fdopen(fd, "w", encoding="utf-8"), dict(
+        event="workload_complete", repo=slug, run_id=uuid.uuid4().hex,
+        environment_digest=digest(platform.system(), platform.release(), platform.machine(), env_id))
+
+
+def child_cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
 
 
 def stage_config(wt, path):
@@ -292,7 +373,7 @@ def stage_home(home):
 
 
 def main():
-    suite = parse_args(args)
+    suite, measurements = parse_args(args)
 
     top = git(os.getcwd(), "rev-parse", "--show-toplevel")
     if top.returncode != 0 or not top.stdout.strip():
@@ -309,6 +390,13 @@ def main():
 
     try:
         stage, configs, tasks = load_suite(suite)
+        if measurements:
+            for task in tasks:
+                verify = task["verify"]
+                if verify is not None and not any(
+                        line.strip() and not line.lstrip().startswith("#") for line in verify.splitlines()):
+                    raise BenchError("verify must contain a command")
+            receipts, identity = export_open(measurements, common, configs)
     except BenchError as exc:
         die(2, str(exc))
 
@@ -357,7 +445,13 @@ def main():
         for cfg, cfg_dir in zip(configs, config_dirs):
             for task, task_dir in zip(tasks, task_dirs):
                 wt = os.path.join(run_dir, cfg_dir, task_dir)
-                outcome, cost, elapsed = "error=base-sha", "n/a", 0
+                outcome, duration = "error=base-sha", None
+                stderr = b""
+                test_cpu = test_elapsed = None
+                if measurements:
+                    # Hash the exact bytes sent, not a later read of the path.
+                    prompt = Path(task["prompt_path"]).read_bytes()
+                    workload = digest(task["base"].lower(), stage, hashlib.sha256(prompt).hexdigest(), task["id"])
                 try:
                     os.makedirs(os.path.dirname(wt), exist_ok=True)
                     added = git(repo, "worktree", "add", "--detach", wt, task["base"]).returncode == 0
@@ -378,35 +472,59 @@ def main():
                     try:
                         env["PIPELINE_CONFIG"] = stage_config(wt, cfg_path)
                         env["TALOS_HOME"] = stage_home(home_path)
-                        with open(task["prompt_path"], "rb") as stdin:
-                            proc = subprocess.run(
-                                ["bash", os.path.join(script_dir, "pipeline-agent.sh"), stage, "-"],
-                                cwd=wt, stdin=stdin, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=env)
+                        cmd = ["bash", os.path.join(script_dir, "pipeline-agent.sh"), stage, "-"]
+                        if measurements:
+                            proc = subprocess.run(cmd, cwd=wt, input=prompt, stdout=subprocess.DEVNULL,
+                                                  stderr=subprocess.PIPE, env=env)
+                        else:
+                            with open(task["prompt_path"], "rb") as stdin:
+                                proc = subprocess.run(cmd, cwd=wt, stdin=stdin, stdout=subprocess.DEVNULL,
+                                                      stderr=subprocess.PIPE, env=env)
                     except OSError:
                         proc = None
                     if proc is None:
                         outcome = "stage=fail"
                     else:
-                        output = (proc.stdout or b"") + b"\n" + (proc.stderr or b"")
-                        cost = parse_cost(output.decode("utf-8", "replace"))
+                        stderr = proc.stderr
                         if proc.returncode != 0:
                             outcome = "stage=fail"
                         elif task["verify"] is not None:
-                            checked = subprocess.run(
-                                ["bash", "-c", task["verify"]], cwd=wt,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=env)
-                            outcome = "tests=pass" if checked.returncode == 0 else "tests=fail"
+                            if measurements:
+                                cpu, wall = child_cpu(), time.monotonic()
+                            try:
+                                checked = subprocess.run(
+                                    ["bash", "-c", task["verify"]], cwd=wt,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, env=env)
+                            except OSError:
+                                outcome = "tests=fail"
+                            else:
+                                if measurements:
+                                    test_elapsed = time.monotonic() - wall
+                                    test_cpu = child_cpu() - cpu
+                                outcome = "tests=pass" if checked.returncode == 0 else "tests=fail"
                         else:
                             outcome = "stage=ok"
-                    elapsed = int(time.monotonic() - started)
+                    duration = time.monotonic() - started
+                metrics = parse_usage(stderr)
+                if measurements:
+                    row = dict(identity, **metrics, workload_digest=workload,
+                               policy_digest=digest(task["verify"]),
+                               verdict="PASS" if outcome == "tests=pass" else "FAIL",
+                               duration_s=duration, test_cpu_s=test_cpu, test_elapsed_s=test_elapsed)
+                    print(json.dumps(row), file=receipts, flush=True)
+                cost = "n/a" if metrics["tokens"] is None else str(metrics["tokens"])
+                elapsed = int(duration or 0)
                 print("\t".join([cfg["name"], task["id"], outcome, cost, str(elapsed)]), flush=True)
         return 0
+    except OSError as exc:
+        die(1, "benchmark I/O failed: " + show(exc.strerror or "error"))
     except KeyboardInterrupt:
         return 130
     finally:
         cleanup()
+        if measurements:
+            receipts.close()
 
 
 sys.exit(main())

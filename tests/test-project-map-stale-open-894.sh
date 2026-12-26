@@ -120,11 +120,12 @@ assert_not_contains "$ROW" "<none>" "AC3 the young one is a Needs you row"
 assert_eq "1" "$(running_segments "$ROW")" "AC3 a young open start keeps its running segment in the row" "$ROW"
 
 # ── AC4: the plain open start ────────────────────────────────────────────────
-plain 874 $(( 7 * H ))
+# Straddle QA's two-hour limit without racing the render at the boundary.
+plain 874 $(( 3 * H ))
 ROW="$(section_row "$(render)" flight 874)"
-assert_contains "$ROW" "stalled since $(secs_to_date $(( 7 * H )))" "AC4 an old open start with no blocked reads stalled since its date" "$ROW"
+assert_contains "$ROW" "stalled since $(secs_to_date $(( 3 * H )))" "AC4 an old open start with no blocked reads stalled since its date" "$ROW"
 assert_eq "0" "$(running_segments "$ROW")" "AC4 and has no running segment" "$ROW"
-plain 875 $(( 2 * H ))
+plain 875 "$H"
 ROW="$(section_row "$(render)" flight 875)"
 assert_contains "$ROW" "QA · running" "AC4 a young plain open start reads running" "$ROW"
 

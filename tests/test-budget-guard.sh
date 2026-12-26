@@ -16,6 +16,7 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
 
+unset TALOS_BUDGET_STRICT
 BUDGET="$TALOS_ROOT/scripts/pipeline-budget.sh"
 ERR="$SANDBOX/err.txt"
 
@@ -209,28 +210,94 @@ else
   pass "chmod 000 check skipped (running as root)"
 fi
 
-# ── (i) a crash or malformed data never blocks (exit 0, unknown line) ───────
-# stub_cost <json> -- the copied events script answers `cost` with <json> and
-# `list` with nothing, so the guard sees structurally odd data.
-stub_cost() {
-  printf '%s\n' '#!/usr/bin/env bash' \
-    'if [ "$1" = cost ]; then cat <<'"'"'COSTJSON'"'"'' "$1" 'COSTJSON' 'fi' 'exit 0' \
-    > "$STUBDIR/pipeline-events.sh"
-}
+# ── (i) per-attempt validation and strict coverage ─────────────────────────
 set_cfg '{"limits": {"tokens_per_issue": 4000000, "warn_at": 0.8}}'
-stub_cost '{"rows": [{"role": "dev", "events": "many", "tokens": 5, "unrecorded": 0}]}'
-OUT="$(bash "$STUBDIR/pipeline-budget.sh" check --issue 7 2>"$ERR")"; RC=$?
-assert_eq "0" "$RC" "internal crash (bad events field): exit 0, not exceeded"
-assert_eq "talos:budget unknown issue=7 reason=error" "$OUT" "internal crash: unknown line with reason=error"
-OUT="$(bash "$STUBDIR/pipeline-budget.sh" check --issue 7 --json 2>"$ERR")"; RC=$?
-assert_eq "0" "$RC" "internal crash with --json: exit 0"
-assert_eq "unknown error" "$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["status"], d["reason"])')" "internal crash with --json: unknown object"
+reset_log; seed 7 dev 1000; seed 7 dev -999999999; seed 7 dev 0.25; seed 7 reviewer NaN
+run_check check --issue 7
+assert_eq "talos:budget ok issue=7 used=1000 limit=4000000 effective=4000000 pct=0 unrecorded=3" "$OUT" "invalid counts cannot erase valid usage for the same role"
+assert_eq "0" "$RC" "incomplete usage by default: exit 0"
 
-# Negative or non-finite token counts are never added; they read as unrecorded.
-stub_cost '{"rows": [{"role": "dev", "events": 1, "tokens": 1000, "unrecorded": 0}, {"role": "qa", "events": 2, "tokens": -999999999, "unrecorded": 0}, {"role": "reviewer", "events": 1, "tokens": NaN, "unrecorded": 0}]}'
-OUT="$(bash "$STUBDIR/pipeline-budget.sh" check --issue 7 2>"$ERR")"; RC=$?
-assert_eq "talos:budget ok issue=7 used=1000 limit=4000000 effective=4000000 pct=0 unrecorded=3" "$OUT" "negative and non-finite tokens: not added, counted as unrecorded"
-assert_eq "0" "$RC" "negative tokens: exit 0"
+export TALOS_BUDGET_STRICT=1
+run_check check --issue 7 --before-dispatch --json
+assert_eq "1" "$RC" "strict: partial usage blocks another dispatch"
+assert_contains "$OUT" '"reason": "usage-unrecorded"' "strict: a coverage gap is not a known overage"
+assert_contains "$OUT" '"used": 1000' "strict: still reports the recorded subtotal"
+reset_log
+run_check check --issue 7 --before-dispatch
+assert_eq "0" "$RC" "strict: first dispatch in a new checkout is allowed"
+TALOS="$TALOS_ROOT/scripts/talos.sh"
+out="$(bash "$TALOS" prompt validator --issue 72 2>"$ERR")"; rc=$?
+assert_eq "0" "$rc" "strict: first prompt starts without prior usage"
+pf="$(printf '%s\n' "$out" | sed -n 's/^prompt_file=//p')"
+[ -z "$pf" ] || rm -f "$pf"
+seed 73 developer null stage_complete
+seed 74 developer 4000000 stage_complete
+before="$(cksum < .git/talos/events.jsonl)"
+for pair in 73:budget-unknown 74:budget-exceeded; do
+  out="$(bash "$TALOS" prompt validator --issue "${pair%:*}" 2>"$ERR")"; rc=$?
+  assert_eq "1|stop reason=${pair#*:}" "$rc|$out" "strict: pre-dispatch refusal for $pair"
+done
+out="$(bash "$TALOS" gate fix-round 73 qa --pr 9 2>"$ERR")"; rc=$?
+assert_eq "1|stop reason=budget-unknown" "$rc|$out" "strict: missing usage stops a fix round without an overage grant"
+assert_eq "$before" "$(cksum < .git/talos/events.jsonl)" "strict: refusal neither starts a stage nor grants another budget"
+reset_log
+seed 8 dev null
+run_check check --issue 7 --before-dispatch
+assert_eq "0" "$RC" "strict: another issue's missing usage is irrelevant"
+run_check check --issue 7
+assert_eq "1" "$RC" "strict: a fix round needs evidence of previous usage"
+seed 7 qa null stage_complete
+run_check check --issue 7 --before-dispatch
+assert_eq "1" "$RC" "strict: no known usage blocks"
+assert_not_contains "$OUT" "used=0" "strict: no known usage is not zero"
+reset_log; seed 7 qa 0 stage_complete
+run_check check --issue 7 --before-dispatch
+assert_eq "0" "$RC" "strict: recorded zero is allowed"
+assert_contains "$OUT" "used=0 " "strict: recorded zero is shown"
+
+cat >> .git/talos/events.jsonl <<'JSON'
+{"issue":7,"event":"stage_start","role":"orchestrator","stage":"developer","dispatch_id":"1"}
+{"issue":7,"event":"stage_attempt","role":"developer","runner":"custom","model":"local","tokens":1000000}
+JSON
+run_check check --issue 7 --before-dispatch
+assert_eq "1" "$RC" "strict: failed attempt is not a completion of the started dispatch"
+cat >> .git/talos/events.jsonl <<'JSON'
+{"issue":7,"event":"stage_complete","role":"developer","dispatch_id":"1","runner":"claude","model":"sonnet","tokens":2000000,"cache_read_tokens":5000000}
+{"issue":7,"event":"developer","role":"developer","dispatch_id":"1","pr":9,"tokens":null}
+JSON
+run_check check --issue 7 --before-dispatch
+assert_eq "0" "$RC" "strict: usage-less done verdict folds into its completion"
+assert_contains "$OUT" "used=3000000 " "strict: custom retry and named completion counted once without cache reads"
+seed 7 qa null stage_attempt
+seed 7 qa 12 stage_complete
+run_check check --issue 7 --before-dispatch
+assert_eq "1" "$RC" "strict: successful retry cannot hide an unknown earlier attempt"
+assert_contains "$OUT" "unrecorded=1" "strict: only the missing attempt is unrecorded"
+seed 7 qa 1000000 stage_complete
+run_check check --issue 7 --before-dispatch
+assert_contains "$OUT" "talos:budget exceeded" "strict: known overage takes precedence over missing usage"
+reset_log; mkdir -p .git/talos
+for i in 1 2; do
+  printf '%s\n' '{"issue":7,"event":"stage_start","role":"orchestrator","stage":"qa"}' >> .git/talos/events.jsonl
+done
+seed 7 qa 0 stage_complete
+run_check check --issue 7 --before-dispatch
+assert_eq "1" "$RC" "strict: one completion cannot cover two legacy starts"
+assert_contains "$OUT" "unrecorded=1" "strict: one legacy start still has no usage"
+reset_log; seed 7 qa 0
+printf 'truncated\n' >> .git/talos/events.jsonl
+run_check check --issue 7 --before-dispatch
+assert_eq "1" "$RC" "strict: unreadable record prevents proof of complete coverage"
+reset_log; seed 7 qa 0
+set_cfg '{"limits":{"tokens_per_issue":100},"events":{"enabled":false}}'
+run_check check --issue 7 --before-dispatch
+assert_eq "1" "$RC" "strict: disabled logging cannot rely on a stale log"
+assert_contains "$OUT" "reason=events-unavailable" "strict: disabled log reason"
+set_cfg '{}'
+run_check check --issue 7 --before-dispatch
+assert_eq "0" "$RC" "strict: no configured budget stays off"
+assert_eq "" "$OUT" "strict: no configured budget stays silent"
+unset TALOS_BUDGET_STRICT
 
 # ── (g) read-only, no vcs calls, python -I ──────────────────────────────────
 set_cfg '{"limits": {"tokens_per_issue": 4000000, "warn_at": 0.8}}'

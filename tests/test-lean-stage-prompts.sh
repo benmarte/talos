@@ -12,6 +12,8 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
 use_stubs
+# Judging roles pin the PR head before rendering either prompt shape.
+export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 RS="$SANDBOX/restamp.txt"
 printf 'approved_sha=aaaa\nhead_sha=bbbb\n' > "$RS"

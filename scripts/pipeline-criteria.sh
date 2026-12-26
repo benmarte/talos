@@ -131,7 +131,7 @@
 #       adds `frozen@head` or `FAIL weakened`. A frozen run that exits non-zero
 #       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`
 #       only when it names no failed case, a criterion labelled in the red
-#       versions has no result (or none has one), or a passing one has fewer
+#       versions has no result (or none has one), or a criterion has fewer
 #       `ok`/`FAIL` lines than the same files gave at red (#1411; a covered
 #       name's lines under a Vitest file passing whole in the frozen run are not
 #       owed, #1487); else `note:
@@ -173,6 +173,9 @@
 #       --ack-changed <reason> (QA, after reading the file's diff between the
 #       red commit and the head) turns FAIL weakened into `weakened-ack`: the
 #       frozen failure is still printed, the verdict can be PASS.
+#       This runs the proof again; saved output is diagnostic only. It cannot
+#       excuse missing or fewer frozen results, even for an acknowledged id,
+#       or a head, flaky, missing-file or regression failure.
 #       verify.ready (#751, repo-only list, default empty): shell commands run in
 #       order from the repo root through pipeline-verify.sh before every run of
 #       the Tests files (the head run, the re-run, the red run after its checkout,
@@ -225,7 +228,9 @@
 #       entry uses the runner above. A malformed entry is skipped with one
 #       stderr note naming its index. A path outside [A-Za-z0-9_./()[]-] that an
 #       entry matches is `verdict BLOCKED spec`, exit 4; nothing runs.
-#   pipeline-criteria.sh spec-check <spec-file>|-
+#   pipeline-criteria.sh spec-check <spec-file>|-|--document
+#       --document (#1726) reads a `view-issue --spec` JSON object from stdin
+#       instead: the latest PM spec, else the issue body.
 #       Would qa-run accept this spec's `Tests:` line (#594)? Pure text, the
 #       parser qa-run uses; `talos.sh done pm` runs it on the spec the PM just
 #       posted. `-`, /dev/stdin or a named pipe reads the spec from stdin (#892);
@@ -260,7 +265,9 @@
 #       Exit 1 on a refusal. A (same) or (covered) criterion counts as a test
 #       criterion. A spec with none (prose only, or no checklist) needs no `Tests:` line and
 #       is ok.
-#   pipeline-criteria.sh spec-usable <issue>
+#   pipeline-criteria.sh spec-usable [--no-mapping] <issue> [<view-issue-json-file>]
+#       --no-mapping (#1726, QA does not apply) skips the two `Tests:` line
+#       faults and keeps every other; the file replaces the issue read.
 #       Can QA use this issue's spec (#610)? The check qa-run makes, on its own:
 #       the read of `view-issue <issue> --spec`, the criteria table, the
 #       `Tests:` line. No git command, no test. One line:
@@ -296,6 +303,24 @@
 #         AC<n> not-in-tests-files            one per missing id, then
 #         placement: GAP <n>                  exit 1
 #         placement: BLOCKED spec: <why>      exit 4 (the spec-usable reasons)
+#   pipeline-criteria.sh label-check <issue>
+#       Will QA find every (test) and (same) id in the test *output*? `placement`
+#       reads source labels; a runner can pass and still print none of them. The
+#       developer runs this on committed work, before the final verification: the
+#       `Tests:` files run once at HEAD as qa-run's head run does (same runner,
+#       selection, verify.ready and verify.targeted_commands patterns, same map).
+#       Prose and covered criteria are not judged. No red run, no PR, no full suite.
+#         missing-label AC<n>             no result line for the id, then per file the
+#                                         line shape QA reads
+#         failed AC<n>                    a failing result for the id
+#         label-check: ok                 exit 0
+#         label-check: skipped <why>      exit 0: no (test) or (same) criteria
+#         label-check: GAP <n>            exit 1: <n> ids missing
+#         label-check: FAIL <why>         exit 1: a failed id or run, or a Tests file
+#                                         missing or uncommitted (then nothing ran)
+#         label-check: BLOCKED spec: <why>           exit 4
+#         label-check: BLOCKED environment: <why>    exit 5 (verify.ready)
+#       No usable runner is exit 3.
 #   pipeline-criteria.sh red-check <issue> [<ref>]
 #       Is each criterion's kind right at the red commit (#747)? The red proof
 #       qa-run takes (the first commit after the merge-base with the base branch
@@ -465,7 +490,7 @@
 #       pick the feature file for each listed file instead of naming that path;
 #       the `**Tests:**` line and the marker keep the target.
 #
-# Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run).
+# Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run, label-check), 76 no verify slot (qa-run, red-check, label-check:admission.verify_slots, #1737; nothing ran and nothing was judged).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -1111,13 +1136,18 @@ cmd_spec_check() {
   # only), /dev/fd/N or a named pipe is spooled into a scratch file, so a PM that
   # cannot write a draft can pipe it in.
   case "$spec" in
-    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*) spool=1 ;;
+    --document|-|/dev/stdin|/dev/fd/*|/proc/self/fd/*) spool=1 ;;
     *) if [ ! -f "$spec" ] && [ -r "$spec" ] && { [ -p "$spec" ] || [ -c "$spec" ]; }; then spool=1; fi ;;
   esac
   if [ -n "$spool" ]; then
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-check.XXXXXX")" && [ -d "$tmp" ] \
       || { echo "pipeline-criteria: spec-check: no scratch directory" >&2; return 1; }
-    if [ "$spec" = "-" ]; then cat > "$tmp/spec.md"; else cat "$spec" > "$tmp/spec.md" 2>/dev/null; fi
+    case "$spec" in
+      # An empty body is a spec with no checklist, not a usage error.
+      --document) { python3 -I -c "$_QA_SPEC_PY" && echo; } > "$tmp/spec.md" || { rm -rf "${tmp:?}"; return 2; } ;;
+      -) cat > "$tmp/spec.md" ;;
+      *) cat "$spec" > "$tmp/spec.md" 2>/dev/null ;;
+    esac
     if [ ! -s "$tmp/spec.md" ]; then rm -rf "${tmp:?}"; usage; fi
     spec="$tmp/spec.md"
   fi
@@ -1240,14 +1270,17 @@ for ident, text in items:
 _spec_usable() {
   local issue="$1" spec="$2" n m members out rc
   table=""; paths=(); filters=(); refused=""; found=0; spec_why=""; suite_ids=""
-  if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null | python3 -I -c "$_QA_SPEC_PY" > "$spec" || [ ! -s "$spec" ]; then
+  if ! { if [ -n "${3:-}" ]; then cat "$3"; else bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null; fi; } \
+      | python3 -I -c "$_QA_SPEC_PY" > "$spec" || [ ! -s "$spec" ]; then
     spec_why="unreadable for issue #$issue"; return 1
   fi
   table="$(cmd_ids "$spec" 2>/dev/null)" || { spec_why="no criteria checklist"; return 1; }
   _tests_line "$spec"
-  [ -z "$refused" ] || { spec_why="Tests: line refused ($refused)"; return 1; }
   n="$(printf '%s\n' "$table" | awk '$2 != "prose"' | wc -l | tr -d ' ')"
-  [ "$found" -eq 1 ] || [ "$n" -eq 0 ] || { spec_why="$n test criteria and no Tests: line"; return 1; }
+  if [ "${4:-}" != --no-mapping ]; then
+    [ -z "$refused" ] || { spec_why="Tests: line refused ($refused)"; return 1; }
+    [ "$found" -eq 1 ] || [ "$n" -eq 0 ] || { spec_why="$n test criteria and no Tests: line"; return 1; }
+  fi
   # #813: after the four faults above, so their text and precedence hold.
   suite_ids="$(printf '%s\n' "$table" | python3 -I -c "$_SUITE_PY" "$spec")" \
     || { suite_ids=""; spec_why="suite check failed"; return 1; }
@@ -1271,12 +1304,14 @@ _spec_usable() {
 
 # spec-usable ISSUE (#610): one line; exit 4 for an unusable spec.
 cmd_spec_usable() {
-  local issue="${1:-}" tmp table paths filters refused found spec_why suite_ids id
-  [ $# -eq 1 ] || usage
+  local issue tmp table paths filters refused found spec_why suite_ids id mapping=""
+  [ "${1:-}" != --no-mapping ] || { mapping="$1"; shift; }
+  issue="${1:-}"
+  [ $# -eq 1 ] || [ $# -eq 2 ] || usage
   case "$issue" in ''|*[!0-9]*) usage ;; esac
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-usable.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: spec-usable: no scratch directory" >&2; return 1; }
-  _spec_usable "$issue" "$tmp/spec.md"
+  _spec_usable "$issue" "$tmp/spec.md" "${2:-}" "$mapping"
   [ -n "$spec_why" ] || _spec_warnings "$issue" "$tmp/spec.md"
   rm -rf "${tmp:?}"
   if [ -n "$spec_why" ]; then
@@ -1410,6 +1445,23 @@ _qa_restore_frozen() {
 # Exit hook: the restores, each tried.
 _qa_exit() { _qa_restore_frozen; _qa_restore; _qa_restore_home; }
 
+# Admission (#1737): with admission.verify_slots set, `qa-run`, `red-check` and
+# `label-check` each hold one of the host's verify slots for the whole verb, claimed before
+# anything they judge is read: a wait therefore leaves nothing stale, and their
+# own verify runs never claim again. _slots_wanted answers whether to claim;
+# _admitted VERB ARG... re-runs the verb under a slot (exit 76: none, nothing ran).
+_SLOTS=""
+_slots_wanted() {
+  _SLOTS="$(cfg admission.verify_slots 2>/dev/null)"
+  case "$_SLOTS" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 1 ;; esac
+}
+_admitted() {
+  # $2 is the issue (every verb): it names this run's place in the queue.
+  TALOS_ADMISSION_ISSUE="${2:-}" \
+    python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_SLOTS" -- bash "$SCRIPT_DIR/pipeline-criteria.sh" "$@"
+}
+
 # _qa_unverifiable_line N_PROSE (#1095): beside prose criteria, what
 # qa.unverifiable makes of one QA cannot check. `fail` or the default `note`.
 _qa_unverifiable_line() {
@@ -1443,6 +1495,7 @@ _qa_fail() {
 _QA_ART=0 _QA_ART_RAN=0 _QA_ART_DONE=0
 _QA_ART_DIR="" _QA_ART_MAXF=12 _QA_ART_MAXMB=25
 _QA_ART_TMP="" _QA_ART_TOP="" _QA_ART_PR="" _QA_ART_VCS=""
+_QA_ART_HEAD=""   # the commit qa-run tested: attach-files posts for no other (#1720)
 _QA_ART_INC=()
 # verify.walk (#827, repo-only, opt-in): with verify.walk.specs set, only the
 # recordings of the e2e specs the PR adds or touches are attached, in place of
@@ -1697,7 +1750,7 @@ EOF
     printf 'qa-run: work video not attached (%s)\n' "$reason"
     vreason="$reason"
   else
-    bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
+    TALOS_EVIDENCE_HEAD="$_QA_ART_HEAD" bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
     if [ "$rc" -ne 0 ]; then
       printf 'qa-run: work video not attached (upload failed (exit %s))\n' "$rc"
       return 0
@@ -1760,7 +1813,7 @@ for n in keep:
 $plan
 EOF
   [ "${#files[@]}" -gt 0 ] || return 0
-  bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
+  TALOS_EVIDENCE_HEAD="$_QA_ART_HEAD" bash "$_QA_ART_VCS" attach-files "$_QA_ART_PR" "${files[@]}" >/dev/null || rc=$?
   [ "$rc" -eq 0 ] || printf 'qa-run: e2e artifacts upload failed (exit %s)\n' "$rc"
   return 0
 }
@@ -1808,12 +1861,17 @@ _qa_ready() {
 # _QA_ENV_FAIL is never set (no BLOCKED environment, no verdict change).
 _QA_TEARDOWN=()
 _qa_teardown() {
-  local c r
+  local c r ordinal=0
   for c in ${_QA_TEARDOWN[@]+"${_QA_TEARDOWN[@]}"}; do
+    ordinal=$((ordinal + 1))
     bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash -c "$c" > "$tmp/teardown.out" 2>&1 < /dev/null; r=$?
-    [ "$r" -eq 0 ] \
-      || printf 'qa-run: verify.teardown: %s exited %s\n' "$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120)" "$r"
+    [ "$r" -eq 0 ] && continue
+    if [ -n "${TALOS_RUN_POLICY:-}" ]; then
+      printf 'qa-run: verify.teardown: command %s exited %s\n' "$ordinal" "$r"
+    else
+      printf 'qa-run: verify.teardown: %s exited %s\n' "$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120)" "$r"
+    fi
   done
   return 0
 }
@@ -2223,17 +2281,20 @@ EOF
 #     none has a result at all. They hold it when it had a result in their run at
 #     the red commit ($tmp/red.frozen); with no result there either, when their
 #     source names it;
-#   - a passing criterion has fewer result lines than in that red run: the run
+#   - a criterion has fewer result lines than in that red run: the run
 #     stopped between two of them.
 # For a (covered) name, a line under a Vitest file passing whole in OUTFILE is
 # not owed (#1487): neither run counts it, and a name with no result here that
 # has counted red lines, each under such a file, counts as judged and passing.
-# A criterion that failed there counts as judged: cmd_report gives it a FAIL
-# weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
-# frozen_files.
+# A weakened-ack judges the reported failure, not later missing assertions.
+# Reads the caller's spec, table, tmp, red and frozen_files. $2 holds the
+# bounded list of named failures for the verdict.
 _frozen_unfinished() {
   local map red_map src id kind st red_st key keys seg whole found=0
-  [ -n "$(_frozen_failed_cases "$1")" ] || return 0
+  # A pytest setup/teardown or collection error is not an older failing
+  # assertion. A separate FAILED node cannot explain away an ERROR.
+  LC_ALL=C grep -Eq '^[[:space:]]*ERROR([[:space:]]|$)' "$1" && return 0
+  [ -n "$2" ] || return 0
   whole="$(_vitest_whole_files "$1")"
   map="$(cmd_map "$1" --spec "$spec")" || return 0
   red_map="$(cmd_map "$tmp/red.frozen" --spec "$spec")" || return 0
@@ -2256,8 +2317,7 @@ _frozen_unfinished() {
         red_st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$red_map")"
       fi
       case "$st" in
-        fail) found=1; continue ;;
-        pass)
+        fail|pass)
           found=1
           if [ "$kind" = covered ]; then
             [ "$(_label_state "$key" "$1" count "$whole")" -ge "$(_label_state "$key" "$tmp/red.frozen" count "$whole")" ] || return 0
@@ -2313,20 +2373,22 @@ _frozen_source() {
 }
 
 # _frozen_failed_cases OUTFILE (#1411): the names of the failed cases in OUTFILE
-# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's or Jest's cross), as data;
-# nothing when it names none.
+# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's or Jest's cross, pytest's
+# `FAILED <path>::<name>`), as data; nothing when it names none. A `FAILED` line
+# needs that node id: unittest's `FAILED (failures=1)` names no case (#1709).
 _frozen_failed_cases() {
   LC_ALL=C awk '
     {
       s = $0; sub(/^[ \t]+/, "", s)
       if (sub(/^--- FAIL: /, "", s)) sub(/ \([0-9.]+s\)$/, "", s)
+      else if (s ~ /^FAILED +[^ ]+::[^ ]/) { sub(/^FAILED +/, "", s); sub(/ - .*$/, "", s) }
       else if (!sub(/^FAIL  +/, "", s) && !sub(/^(×|✕|✗|✘) +/, "", s)) next
       if (!seen[s]++) print s
     }' "$1" | cut -c1-200 | head -n 24 | sed 's/^/  /'
 }
 
 cmd_qa_run() {
-  local issue="${1:-}" pr="${2:-}" base="" ack="" top
+  local issue="${1:-}" pr="${2:-}" base="" ack="" top _argv=("$@")
   [ $# -ge 2 ] || usage
   shift 2
   while [ $# -gt 0 ]; do
@@ -2355,6 +2417,21 @@ cmd_qa_run() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-qa-run.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: qa-run: no scratch directory" >&2; return 1; }
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  # #1737: teardown never waits for a slot, so it runs before the claim. The
+  # admitted run is told so, once: no test command it starts inherits that.
+  local _torn="${TALOS_QA_TORN_DOWN:-}"
+  unset TALOS_QA_TORN_DOWN
+  if _slots_wanted; then
+    local _c
+    _QA_TEARDOWN=()
+    while IFS= read -r _c; do [ -z "$_c" ] || _QA_TEARDOWN+=("$_c"); done <<EOF
+$(cfg verify.teardown 2>/dev/null)
+EOF
+    _verify_base_set "$base"
+    ( export TALOS_ADMISSION_HELD=verify; _qa_teardown )
+    TALOS_QA_TORN_DOWN=1 _admitted qa-run "${_argv[@]}"
+    return $?
+  fi
   # The raw outputs of an earlier run of this PR are replaced (#751).
   _QA_RAW_SRC="$tmp"; _QA_RAW_DST="$top/.talos/qa-run-$pr"
   rm -rf "${_QA_RAW_DST:?}"
@@ -2405,6 +2482,7 @@ cmd_qa_run() {
   local head head8
   head="$(git rev-parse HEAD 2>/dev/null)" || { _qa_fail "no HEAD after checkout"; return $?; }
   head8="${head:0:8}"
+  _QA_ART_HEAD="$head"
 
   # 4. The spec, its criteria table and its Tests: line, as data. A spec QA
   #    cannot use is a fault of the spec, not a finding on the PR (#610).
@@ -2473,7 +2551,7 @@ EOF
 
   # verify.teardown (#1229): once per call, before the first verify.ready and
   # the head run; never again before the re-run, regression, red or frozen run.
-  _qa_teardown
+  [ -n "$_torn" ] || _qa_teardown
 
   # The red commit, resolved before the head run: per-case selection (#1303) needs
   # its merge-base to tell the cases this branch added from the ones that predate
@@ -2627,11 +2705,16 @@ EOF
   # A frozen run that failed fails QA only when it may hide a criterion (#1411);
   # otherwise only older cases failed, which are named, not judged.
   if [ "${#frozen_files[@]}" -gt 0 ] && [ "$frozen_rc" -ne 0 ] && ! grep -qE '^AC[0-9]+ FAIL weakened' <<<"$lines"; then
-    if _frozen_unfinished "$tmp/frozen.out"; then
+    local failed_cases
+    failed_cases="$(_frozen_failed_cases "$tmp/frozen.out")"
+    if _frozen_unfinished "$tmp/frozen.out" "$failed_cases"; then
       why="${why:+$why; }frozen run exited $frozen_rc"
+      if [ -n "$failed_cases" ]; then
+        printf 'incomplete frozen run: failed cases (test output, data):\n%s\n' "$failed_cases"
+      fi
     elif ! grep -q 'weakened' <<<"$lines"; then
       printf 'note: frozen run: exited %s with every criterion passing; older cases that failed (test output, data):\n' "$frozen_rc"
-      _frozen_failed_cases "$tmp/frozen.out"
+      printf '%s\n' "$failed_cases"
     fi
   fi
   [ "${#missing[@]}" -eq 0 ] || why="${why:+$why; }${#missing[@]} test file(s) missing"
@@ -2670,6 +2753,110 @@ EOF
   _qa_unverifiable_line "$n_prose"
   printf 'qa-run: verdict PASS (%s test criteria green,%s %s prose to hand-check)%s\n' "$n_test" "$([ "$n_same" -eq 0 ] || printf ' %s same,' "$n_same")" "$n_prose" "$e2e_s"
   return 0
+}
+
+# _lc_tail FILE: the last lines of a run's output, as data.
+_lc_tail() {
+  echo "test output (data):"
+  tail -n 30 "$1" 2>/dev/null | tr -d '\000-\010\013-\037\177' | cut -c1-200 | sed 's/^/  /'
+}
+
+# label-check ISSUE: qa-run's head run and map, for the developer, before a PR or
+# a review is paid for. It judges only what the runner printed.
+cmd_label_check() {
+  local issue="${1:-}" top tmp
+  [ $# -eq 1 ] || usage
+  case "$issue" in ''|*[!0-9]*) usage ;; esac
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pipeline-criteria: label-check: not inside a git checkout" >&2; return 1; }
+  cd "$top" || return 1
+  _VERB=label-check
+  if [ -f "$SCRIPT_DIR/pipeline-cfg-cache.sh" ]; then
+    # shellcheck source=pipeline-cfg-cache.sh
+    . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  else
+    cfg() { :; }
+  fi
+  if _slots_wanted; then _admitted label-check "$issue"; return $?; fi
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-label-check.XXXXXX")" && [ -d "$tmp" ] \
+    || { echo "pipeline-criteria: label-check: no scratch directory" >&2; return 1; }
+  if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  _verify_base_set
+
+  local spec="$tmp/spec.md" table paths filters refused found spec_why suite_ids
+  if ! _spec_usable "$issue" "$spec"; then
+    printf 'label-check: BLOCKED spec: %s\n' "$spec_why"
+    return 4
+  fi
+  grep -Eq ' (test|same)$' <<<"$table" || { echo "label-check: skipped no (test) or (same) criteria"; return 0; }
+
+  # QA judges the commit: a Tests file that is not in it would prove nothing.
+  local p present=() n_bad=0
+  for p in ${paths[@]+"${paths[@]}"}; do
+    if [ -d "$p" ]; then
+      printf 'label-check: BLOCKED spec: Tests: path is a directory: %s\n' "$p"
+      return 4
+    elif [ ! -f "$p" ] || ! git cat-file -e "HEAD:$p" 2>/dev/null; then
+      echo "label-check: missing at HEAD: $p"; n_bad=$((n_bad + 1))
+    elif ! git --literal-pathspecs diff --quiet HEAD -- "$p" 2>/dev/null; then
+      echo "label-check: uncommitted changes: $p"; n_bad=$((n_bad + 1))
+    else
+      present+=("$p")
+    fi
+  done
+  if [ "$n_bad" -gt 0 ]; then
+    echo "label-check: FAIL $n_bad test file(s) missing or uncommitted; nothing ran"
+    return 1
+  fi
+
+  local runner vline runner_why runner_rc=0 c
+  _tc_load
+  _QA_READY=(); _QA_ENV_FAIL=""
+  while IFS= read -r c; do [ -z "$c" ] || _QA_READY+=("$c"); done <<EOF
+$(cfg verify.ready 2>/dev/null)
+EOF
+  _runner_pick . ${present[@]+"${present[@]}"} || runner_rc=$?
+  case "$runner_rc" in
+    4) printf 'label-check: BLOCKED spec: %s\n' "$runner_why"; return 4 ;;
+    3) echo "label-check: no tests/run-tests.sh and no test command in verify:"; return 3 ;;
+  esac
+
+  local bref mb run_rc=0 map id st n_miss=0 n_fail=0
+  _merge_base_of HEAD
+  _qa_pc_arm HEAD
+  _qa_exec "$tmp/head.out" ${present[@]+"${present[@]}"} || run_rc=$?
+  _qa_pc_disarm
+  if [ -n "$_QA_ENV_FAIL" ]; then
+    printf 'label-check: BLOCKED environment: %s\n' "$_QA_ENV_FAIL"
+    _lc_tail "$tmp/ready.out"
+    return 5
+  fi
+  map="$(cmd_map "$tmp/head.out" --spec "$spec")" && [ -n "$map" ] \
+    || { echo "label-check: FAIL could not map the test output"; return 1; }
+  while read -r id st; do
+    case "$st" in
+      pass) ;;
+      missing) echo "missing-label $id"; n_miss=$((n_miss + 1)) ;;
+      *) echo "failed $id"; n_fail=$((n_fail + 1)) ;;
+    esac
+  done <<<"$map"
+  if [ "$n_miss" -gt 0 ]; then
+    for p in ${present[@]+"${present[@]}"}; do
+      if _tc_pick "$p" && [ -n "${TC_PASS[$TC_SEL]}" ]; then
+        printf 'label-check: %s: a passing line must match %s ({n} is the criterion number)\n' "$p" "${TC_PASS[$TC_SEL]}"
+      else
+        printf 'label-check: %s: a passing line must start with: ok  AC<n>\n' "$p"
+      fi
+    done
+  fi
+  [ "$run_rc" -eq 0 ] || _lc_tail "$tmp/head.out"
+  if [ "$n_miss" -gt 0 ]; then
+    echo "label-check: GAP $n_miss"
+    return 1
+  elif [ "$n_fail" -gt 0 ] || [ "$run_rc" -ne 0 ]; then
+    echo "label-check: FAIL $n_fail criteria failed, run exited $run_rc"
+    return 1
+  fi
+  echo "label-check: ok"
 }
 
 # The throwaway worktree of red-check's red commit (removed on every path out).
@@ -2788,6 +2975,7 @@ cmd_red_check() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-red-check.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: red-check: no scratch directory" >&2; return 1; }
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  if _slots_wanted; then _admitted red-check "$@"; return $?; fi
   _verify_base_set
 
   # 1. The spec, as data; what there is to check.
@@ -3001,12 +3189,17 @@ cmd_test_budget() {
       return 5
     fi
   fi
-  ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)"
-  free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines 2>/dev/null)"
-  files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)"
-  funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)"
-  specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)"
-  journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
+  if ! {
+    ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)" &&
+    free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines 2>/dev/null)" &&
+    files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)" &&
+    funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)" &&
+    specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)" &&
+    journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
+  }; then
+    rm -f "$tmp"
+    return 5
+  fi
   TALOS_BUDGET_RATIO="$ratio" TALOS_BUDGET_FREE="$free" TALOS_BUDGET_FILES="$files" TALOS_BUDGET_FUNCS="$funcs" \
     TALOS_BUDGET_SPECS="$specs" TALOS_BUDGET_JOURNEYS="$journeys" \
     python3 -I "$SCRIPT_DIR/pipeline_test_budget.py" < "$tmp" || rc=$?
@@ -3148,6 +3341,7 @@ case "$sub" in
   spec-check) cmd_spec_check "$@" ;;
   spec-usable) cmd_spec_usable "$@" ;;
   placement) cmd_placement "$@" ;;
+  label-check) cmd_label_check "$@" ;;
   red-check) cmd_red_check "$@" ;;
   revise-spec) cmd_revise_spec "$@" ;;
   test-footprint) cmd_test_footprint "$@" ;;

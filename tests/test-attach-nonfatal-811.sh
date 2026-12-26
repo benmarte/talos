@@ -352,7 +352,13 @@ EVD="$SANDBOX/evid-qa"; STORE="$SANDBOX/store-qa.json"
 mkdir -p "$EVD" || exit 1
 printf '[]' > "$STORE"
 export QA_REAL_VCS="$VCS" STUB_EVIDENCE_DIR="$EVD" STUB_COMMENT_STORE="$STORE" STUB_CURRENT_USER=owner
-export STUB_PR_HEAD_SHA="$SHA" STUB_EVIDENCE_PUT_FAIL=. STUB_EVIDENCE_PUT_STATUS=400 STUB_EVIDENCE_PUT_MESSAGE="Bad Request"
+export STUB_PR_HEAD_SHA STUB_EVIDENCE_PUT_FAIL=. STUB_EVIDENCE_PUT_STATUS=400 STUB_EVIDENCE_PUT_MESSAGE="Bad Request"
+# #1720: the PR has moved past the commit qa-run tested.
+STUB_PR_HEAD_SHA="$SHA"
+qa_run
+assert_eq "0:1" "$RC:$(notes)" "#1720 qa-run of a commit that is not the head: the verdict stands, one upload-failed line"
+assert_eq "0" "$(store_count "$STORE")" "#1720 qa-run of a commit that is not the head: no evidence comment"
+STUB_PR_HEAD_SHA="$(git rev-parse "$BR")"
 qa_run
 unset QA_REAL_VCS STUB_EVIDENCE_PUT_FAIL STUB_EVIDENCE_PUT_STATUS STUB_EVIDENCE_PUT_MESSAGE
 assert_eq "0" "$RC" "AC12 every upload failing: the exit code is the verdict's own"

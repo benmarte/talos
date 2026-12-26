@@ -1,25 +1,13 @@
 #!/usr/bin/env bash
-# Tests for the folder browser of the fleet view's "Add a project…" card (#1298).
-#
-# The browser is served by the dashboard itself: a GET /folders route that lists
-# one directory's non-hidden subfolders (flagged git / talos) and its parent,
-# refusing any path that does not resolve inside the user's home directory, and
-# the fleet view's own list of suggestions -- git checkouts found under home, at
-# most three levels down, that the registry does not name yet. The card keeps its
-# typed-path input and posts to the unchanged /add.
-#
-# Sandboxed: TALOS_HOME and the fixture checkouts live inside $SANDBOX, and the
-# home the browser may look inside is the hermetic $HOME make_sandbox exports, so
-# the real ~/.talos and the real home directory are never read or written. Every
-# request goes to 127.0.0.1 only, and `talos.sh map` runs without --refresh: no
-# provider call. One short-lived server for the whole file.
+# Local-only native chooser, suggestions and explicit checkout registration.
+# No desktop is opened by these tests. Use a disposable home and loopback only.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
 
 TALOS="$TALOS_ROOT/scripts/talos.sh"
 BOX="$(cd "$SANDBOX" && pwd -P)" || exit 1
-# The home the browser is allowed to look inside: make_sandbox's hermetic HOME,
+# The home where suggestions are found: make_sandbox's hermetic HOME,
 # as a physical path so realpath() agrees with it on macOS ($TMPDIR is a symlink).
 FH="$(cd "$HOME" && pwd -P)" || exit 1
 GHOME="$BOX/talos-home"
@@ -137,14 +125,6 @@ PY
 q() { python3 -I "$BOX/q.py" "$@"; }
 # registry <expression over r, the index>
 registry() { python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$INDEX" "$1" 2>&1; }
-# j <expression over d, the last /folders answer>; says so when that answer is no JSON.
-j() { python3 -I -c 'import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-except ValueError:
-    sys.exit("not JSON: " + repr(open(sys.argv[1]).read()[:80]))
-print(eval(sys.argv[2]))' "$FJ" "$1" 2>&1; }
-lines() { printf '%s\n' "$@"; }
 
 PIDS=""
 trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
@@ -177,57 +157,62 @@ post() {
 # add <path>: the body of an Add a project request.
 add() { printf '{"path": "%s"}' "$1"; }
 
-FJ="$BOX/folders.json"
 L="$BOX/fleet.html"
 start main "$BOX/srv"
 
-# ── AC1: the route is behind the dashboard's own token ───────────────────────
-assert_eq "403" "$(req -o /dev/null -w '%{http_code}' "$BASE/folders")" "AC1 GET /folders without the token cookie is refused"
-assert_eq "403" "$(req -o /dev/null -w '%{http_code}' "$BASE/folders?path=$FH/code")" "AC1 so is one that names a path"
+assert_eq "403" "$(req -o /dev/null -w '%{http_code}' -H "Origin: $BASE" -d '{}' "$BASE/choose-folder")" "no chooser without the cookie"
+assert_eq "403" "$(req -o /dev/null -w '%{http_code}' -b "talos_settings=$TOKEN" -H 'Origin: https://other.invalid' -d '{}' "$BASE/choose-folder")" "no chooser for another origin"
+assert_eq "404" "$(code /choose-folder)" "a link cannot open a dialog"
+assert_eq "404" "$(code /folders)" "the dashboard no longer lists folder contents"
+assert_eq "400" "$(post /choose-folder '{"path":"/tmp"}')" "a caller cannot supply a chooser path or command"
 
-# ── AC2: one directory, folders only ─────────────────────────────────────────
-page "/folders?path=$FH/code" "$FJ"
-assert_eq "200" "$(code "/folders?path=$FH/code")" "AC2 GET /folders?path=<home>/code answers 200"
-assert_contains "$(req -o /dev/null -w '%{content_type}' -b "talos_settings=$TOKEN" "$BASE/folders?path=$FH/code")" \
-  "application/json" "AC2 the answer is JSON"
-assert_eq "app,plain,withtalos" "$(j '",".join(sorted(f["name"] for f in d["folders"]))')" \
-  "AC2 it lists that folder's non-hidden subfolders"
-assert_eq "False" "$(j 'any(f["name"] == "afile.txt" for f in d["folders"])')" "AC2 and never a file"
-assert_eq "False" "$(j 'any(f["name"].startswith(".") for f in d["folders"])')" "AC2 nor a hidden folder"
-assert_eq "True" "$(j '[f["git"] for f in d["folders"] if f["name"] == "app"][0]')" "AC2 a folder holding .git is flagged git"
-assert_eq "True" "$(j '[f["talos"] for f in d["folders"] if f["name"] == "withtalos"][0]')" "AC2 a folder holding talos.pipeline.json is flagged talos"
-assert_eq "False" "$(j 'any(f["git"] or f["talos"] for f in d["folders"] if f["name"] == "plain")')" \
-  "AC2 control: a plain folder is flagged neither"
-assert_eq "$FH/code/app" "$(j '[f["path"] for f in d["folders"] if f["name"] == "app"][0]')" \
-  "AC2 each folder carries the path an Add would post"
-assert_eq "$FH" "$(j 'd["parent"]')" "AC2 and the answer names the parent folder"
-
-# ── AC3: nothing outside the home directory ──────────────────────────────────
-assert_eq "403" "$(code "/folders?path=/etc")" "AC3 a path outside the home is refused"
-assert_eq "403" "$(code "/folders?path=$FH/escape")" "AC3 a symlink inside home that resolves outside is refused"
-assert_eq "403" "$(code "/folders?path=$FH/code/%2e%2e/%2e%2e/etc")" "AC3 a .. walk out of the home is refused"
-assert_eq "200" "$(code "/folders?path=$FH/code/app")" "AC3 control: a folder inside the home is listed"
-page "/folders?path=$FH" "$FJ"
-assert_eq "None" "$(j 'd["parent"]')" "AC3 the home itself has no parent above it"
-
-# ── AC4: a bad path is an answer, not a crash ────────────────────────────────
-STATUS="$(code "/folders?path=$FH/no-such-folder")"
-assert_eq "4" "${STATUS:0:1}" "AC4 a nonexistent path answers 4xx"
-page "/folders?path=$FH/no-such-folder" "$FJ"
-assert_eq "True" "$(j 'bool(d.get("error"))')" "AC4 with a JSON reason"
-assert_not_contains "$(cat "$FJ")" "Traceback" "AC4 and no stack trace"
-STATUS="$(code "/folders?path=$FH/code/afile.txt")"
-assert_eq "4" "${STATUS:0:1}" "AC4 a path that is no folder answers 4xx too"
-assert_eq "200" "$(code /)" "AC4 the server still answers afterwards"
-# The reviewer's %00: a NUL in the path makes os.lstat raise ValueError, which is
-# not an OSError, so nothing on the GET path caught it and the connection dropped
-# with a traceback. It must answer JSON like every other bad path, not crash.
-STATUS="$(code "/folders?path=%00")"
-assert_eq "4" "${STATUS:0:1}" "AC4 a path holding a NUL answers 4xx, not a dropped connection"
-page "/folders?path=%00" "$FJ"
-assert_eq "True" "$(j 'bool(d.get("error"))')" "AC4 the NUL answer is a JSON error"
-assert_not_contains "$(cat "$FJ")" "Traceback" "AC4 and the NUL path leaves no stack trace"
-assert_eq "200" "$(code /)" "AC4 the server still answers after a NUL path"
+# Exercise native helper results without opening a real dialog in CI.
+python3 -I - "$TALOS_ROOT/scripts" <<'PY'
+import os, subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from talos_settings_projects import choose_folder
+with patch.object(sys, 'platform', 'darwin'), patch('subprocess.run') as run:
+    for output, expected in [('/A/François repo/\n', '/A/François repo'), ('/B/François repo/\n', '/B/François repo'), ('\n', None)]:
+        run.return_value = subprocess.CompletedProcess([], 0, output.encode(), b'')
+        assert choose_folder() == expected
+    for output in (b'project\n', b'/first\n/second\n', b'/wrong\n\n'):
+        run.return_value = subprocess.CompletedProcess([], 0, output, b'')
+        try:
+            choose_folder()
+        except ValueError:
+            continue
+        raise AssertionError(output)
+with patch.object(sys, 'platform', 'linux'), patch.dict(os.environ, {}, clear=True):
+    try:
+        choose_folder()
+    except OSError:
+        pass
+    else:
+        raise AssertionError('unavailable desktop looked like a selection')
+# #1746: zenity exits 1 both when dismissed and when it could not open.
+module = b'Gtk-Message: 10:00:00.000: Failed to load module "canberra-gtk-module"\n'
+parent = b'(zenity:12): Gtk-WARNING **: 10:00:00.000: Theme parsing error: gtk.css:1:2\n'
+with patch.object(sys, 'platform', 'linux'), patch.dict(os.environ, {'DISPLAY': ':0'}), \
+        patch('os.access', return_value=True), patch('subprocess.run') as run:
+    for stderr in (b'', module, parent, module + b'\n' + parent):
+        run.return_value = subprocess.CompletedProcess([], 1, b'', stderr)
+        assert choose_folder() is None, stderr
+    run.return_value = subprocess.CompletedProcess([], 0, b'/A/repo\n', module)
+    assert choose_folder() == '/A/repo', 'a warning hid the selection'
+    for code, output, stderr in (
+            (1, b'', b'(zenity:12): Gtk-WARNING **: 10:00:00.000: cannot open display: :9\n'),
+            (1, b'', module + b'(zenity:12): Gtk-WARNING **: 10:00:00.000: Can\'t open portal file chooser: x\n'),
+            (1, b'', module + b'Unable to init server: Could not connect\n'),
+            (1, b'', b'\xff\n'), (1, b'/A/repo\n', b''), (255, b'', module), (-6, b'', b'')):
+        run.return_value = subprocess.CompletedProcess([], code, output, stderr)
+        try:
+            choose_folder()
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError((code, stderr))
+PY
+assert_eq 0 "$?" "chooser preserves the exact path, cancel, malformed output and desktop-unavailable semantics"
 
 # ── AC5: suggestions of checkouts under home ─────────────────────────────────
 page / "$L"
@@ -237,8 +222,7 @@ assert_not_contains "$(q "$L" suggest)" "deep" "AC5 a checkout more than three l
 assert_not_contains "$(q "$L" suggest)" "$FH/registered" "AC5 an already-registered checkout is not suggested"
 assert_not_contains "$(q "$L" suggest)" "$FH/code/.hidden" "AC5 nothing under a hidden folder is suggested"
 
-# ── AC6: the card's Browse control, next to the typed path ───────────────────
-assert_contains "$(q "$L" addcontrols)" "button Browse…" "AC6 the add card holds a Browse… control"
+assert_contains "$(q "$L" addcontrols)" "button Choose folder…" "AC6 a native chooser beside the path"
 assert_contains "$(q "$L" addcontrols)" "input path" "AC6 and keeps the typed-path input"
 
 # ── AC7: /add is unchanged ───────────────────────────────────────────────────

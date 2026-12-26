@@ -134,6 +134,32 @@ assert_eq "0|0|0" "$(cands)|$(jc '^vcs ref-checks-required')|$(jc '^vcs merge-pr
 assert_eq "0" "$(grep -c . "$UPD")" "AC1 nothing pushed or deleted on origin (the lock untouched)"
 assert_contains "$(lock_msg)" "holder=other@host" "AC1 the lock is still the other machine's"
 
+# After ls-remote identifies a live lease, a failed fetch or object read is
+# not permission to take it. Exercise the real push against the bare remote.
+export REAL_GIT="$(command -v git)"
+mkdir -p "$SANDBOX/fault"
+cat > "$SANDBOX/fault/git" <<'GIT_FAULT'
+#!/bin/sh
+case "$FAIL_READ:$*" in
+  fetch:fetch*refs/talos/queue-lock/*|"object:cat-file commit $LOCKED") exit 1 ;;
+  once:fetch*refs/talos/queue-lock/*) [ -e "$FAIL_ONCE" ] || { : > "$FAIL_ONCE"; exit 1; } ;;
+esac
+exec "$REAL_GIT" "$@"
+GIT_FAULT
+chmod +x "$SANDBOX/fault/git"
+export LOCKED="$(lock_sha)"
+for fault in fetch object; do
+  PATH="$SANDBOX/fault:$PATH" FAIL_READ="$fault" qr
+  assert_line "unreadable lease ($fault): wait without reclaim" "reason=queue-state-unverified"
+  assert_eq "$LOCKED|0|0" "$(lock_sha)|$(cands)|$(grep -c . "$UPD")" "unreadable lease ($fault): no remote writes"
+done
+for expiry in bogus $'1\nexpires=9999999999'; do
+  plant_lock other@host "$expiry"
+  before="$(lock_sha)"
+  qr
+  assert_eq "verdict=wait|$before" "$(line1)|$(lock_sha)" "malformed or ambiguous expiry cannot authorize reclaim"
+done
+
 # ── AC2: an expired lock is reclaimed, the pass merges and releases it ───────
 q_reset; q_three; rl_cfg
 plant_lock other@host "$((NOW - 5))"
@@ -165,15 +191,86 @@ assert_eq "0" "$(jc '^vcs merge-pr ')" "AC4 nothing merged after the lease was l
 assert_contains "$(lock_msg)" "holder=thief" "AC4 the other machine's lock is left alone (not deleted)"
 assert_eq "0" "$(queue_left)" "AC4 the candidate is deleted"
 
-# ── AC5: one pass per acquisition under the remote lock (no drain) ───────────
-q_reset; q_three; rl_cfg; q_cfg talos ', "queue_lock": "remote", "queue_batch": 1'
+# ── the drain (#1732): a PR queued while a pass waits is merged by the same run ────
+# The lock ref is released between the passes and taken again: origin's update
+# hook records one create and one delete per acquisition.
+one_cfg() { rl_cfg '"queue_batch": 1'"${1:+, $1}"; }
+lock_writes() { awk -v r="$QREF" '$1 == r { z = "0000000000000000000000000000000000000000"; printf "%s", ($2 == z ? "C" : ($3 == z ? "D" : "")) }' "$UPD"; }
+late_pr() {  # [extra merge members]: PR 12 shows up in the queue once PR 11's candidate is checked
+  q_reset; q_pr 11 41 a11.txt x11
+  local _first="$LIST_PRS"
+  q_pr 12 42 a12.txt x12; one_cfg "${1:-}"
+  printf '%s\n' ': > "$d/late"' > "$STUB_DIR/hook.ref-checks-required"
+  printf '[ -f "$d/late" ] || LIST_PRS=%q\n' "$_first" > "$STUB_DIR/hook.list-prs"
+}
+late_pr; : > "$UPD"
 qr
-assert_eq "verdict=merged" "$(line1)" "AC5 remote lock, batch 1: the first pass merges"
-assert_eq "11" "$(merged_prs)" "AC5 one pass only: PR 11 merges, 12 and 13 wait for the next acquisition"
-assert_eq "" "$(lock_sha)" "AC5 the lock is released for the other machine"
+assert_eq "11 12" "$(merged_prs)" "AC1 drain: the PR queued during the pass is merged by the same run"
+assert_eq "CDCD|" "$(lock_writes)|$(lock_sha)" "AC1 drain: the lock ref is released and taken again between the passes"
 q_reset; q_three; q_cfg talos ', "queue_batch": 1'
 qr
-assert_eq "11 12 13" "$(merged_prs)" "AC5 control: the local lock drains all three"
+assert_eq "11 12 13" "$(merged_prs)" "AC1 drain: control: the local lock drains all three"
+
+# Another machine takes the lock right after the first pass released it.
+steal() {  # <other lock's lifetime, s> [<stop file written at the same moment>]
+  rm -f "$SANDBOX/stolen"
+  cat > "$ORIGIN/hooks/post-receive" <<TALOS_posthook1732Vq7Nd2Kx
+#!/bin/sh
+while read -r old new ref; do
+  [ "\$ref|\$new" = "$QREF|0000000000000000000000000000000000000000" ] || continue
+  [ ! -e "$SANDBOX/stolen" ] || continue
+  : > "$SANDBOX/stolen"
+  [ -z "${2:-}" ] || echo 9000000000000000000 > "${2:-}"
+  t="\$(git mktree </dev/null)"
+  c="\$(printf 'talos queue lock\n\nholder=other@host\npid=1\nexpires=%s\n' "\$((\$(date +%s) + $1))" \\
+    | GIT_AUTHOR_NAME=o GIT_AUTHOR_EMAIL=o@invalid GIT_COMMITTER_NAME=o GIT_COMMITTER_EMAIL=o@invalid git commit-tree "\$t")"
+  git update-ref "$QREF" "\$c"
+done
+TALOS_posthook1732Vq7Nd2Kx
+  chmod +x "$ORIGIN/hooks/post-receive"
+}
+late_pr '"queue_timeout_s": 60'; steal 500
+qr
+assert_eq "verdict=merged verdict=wait " "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')" "AC2 drain: the first pass's answer, then wait"
+assert_line "AC2 drain: reason=queue-busy at the limit" "reason=queue-busy"
+assert_eq "1|11|1" "$(cands)|$(merged_prs)|$(grep -c '^holder=other@host$' <<< "$OUT")" "AC2 drain: nothing cut or merged under the other lock"
+assert_contains "$(lock_msg)" "holder=other@host" "AC2 drain: the other machine's lock is left alone"
+late_pr; steal 2
+TALOS_RETRY_SLEEP_SCALE=1 qr
+assert_eq "11 12" "$(merged_prs)" "AC2 drain: once the other lock ends, inside the limit, the queued PR merges"
+
+# A lock read that fails during the wait is busy: never free, never the end.
+export FAIL_ONCE="$SANDBOX/fail-once"
+late_pr; steal 0
+PATH="$SANDBOX/fault:$PATH" FAIL_READ=once qr
+assert_eq "11 12" "$(merged_prs)" "AC2 drain: one failed lock read is retried, and the queued PR merges"
+late_pr '"queue_timeout_s": 60'; steal 500
+PATH="$SANDBOX/fault:$PATH" FAIL_READ=fetch qr
+assert_line "AC2 drain: a lock that stays unreadable ends queue-busy at the limit" "reason=queue-busy"
+assert_eq "1|11" "$(cands)|$(merged_prs)" "AC2 drain: an unreadable lock is never taken as free"
+rm -f "${ORIGIN:?}/hooks/post-receive"
+
+# A later pass that takes the last PR out of the queue still answers empty.
+for lock in local remote; do
+  late_pr; q_cfg talos ", \"queue_lock\": \"$lock\", \"queue_batch\": 1"
+  printf '%s\n' 'sed "s/\"labels\": \[\]/\"labels\": [{\"name\": \"pipeline:blocked\"}]/" "$d/view-pr.12" > "$d/v12" && cp "$d/v12" "$d/view-pr.12"' >> "$STUB_DIR/hook.ref-checks-required"
+  qr
+  assert_eq "verdict=merged verdict=empty " "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')" "AC2 drain: $lock lock: the pass that took the last PR out answers empty"
+  assert_line "AC2 drain: $lock lock: and says why it left" "left=12 reason=blocked"
+done
+
+# The other holder merged what was left: no second answer, so `run` still reads merged.
+late_pr; steal 0
+printf 'if [ -e %q ]; then [ ! -e "$d/reread" ] || LIST_PRS="[]"; : > "$d/reread"; fi\n' "$SANDBOX/stolen" >> "$STUB_DIR/hook.list-prs"
+qr
+assert_eq "verdict=merged 11" "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')$(merged_prs)" "AC2 drain: a queue the other holder emptied leaves the last pass's verdict"
+late_pr; mkdir -p "$(git rev-parse --git-common-dir)/talos"
+STOPF="$(git rev-parse --path-format=absolute --git-common-dir)/talos/run.stop"
+steal 500 "$STOPF"
+qr
+assert_line "AC3 drain: a stop request between the passes: reason=stop-requested" "reason=stop-requested"
+assert_eq "1|11" "$(cands)|$(merged_prs)" "AC3 drain: no second candidate"
+rm -f "${STOPF:?}"
 
 # ── AC6: a real second machine (another clone) holds the lock meanwhile ──────
 q_reset; q_three; rl_cfg

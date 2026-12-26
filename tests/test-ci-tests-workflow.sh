@@ -141,7 +141,7 @@ assert_not_contains "$(printf '%s' "$repo_code" | tr 'A-Z' 'a-z')" "macos" \
   "AC1 tests.yml: no job runs on macOS (the canary runs it nightly)"
 assert_contains "$repo_code" "os: ['ubuntu-latest']" \
   "AC1 tests.yml: the shard matrix is ubuntu-latest only on every event"
-assert_not_contains "$repo_code" "fromJSON" \
+assert_not_contains "$repo_code" "os: \${{" \
   "AC1 tests.yml: no event-dependent os matrix is left"
 assert_contains "$repo_code" "name: test (ubuntu-latest)" \
   "AC2 tests.yml: the required job is named test (ubuntu-latest) on every event"

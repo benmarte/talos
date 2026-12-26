@@ -81,6 +81,18 @@ assert_eq "2" "$rc" "AC7 a pending named job is pending"
 out="$(_named "[$(_job 1 build success)]")"; rc=$?
 assert_eq "2" "$rc" "AC7 a named job absent from the pipeline is pending"
 assert_contains "$out" "pr-checks-required: pending or missing: test" "AC7 names the absent job"
+assert_not_contains "$out" "required: missing:" "a job absent from a running pipeline is not called missing (#1689)"
+out="$(STUB_GITLAB_MR_API="$(_mr success "$HEAD_SHA")" STUB_GITLAB_PIPELINE_JOBS="[$(_job 1 build success)]" bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
+assert_eq "2" "$rc" "a job absent from a finished pipeline still exits 2 (#1689)"
+assert_contains "$out" "pr-checks-required: missing: head=$HEAD_SHA test" "a job absent from a finished pipeline is missing, on the MR's full sha (#1689)"
+# No proof: a status GitLab may add later, a pipeline of no known commit, an MR
+# without its sha.
+for mr in "$(_mr bogus "$HEAD_SHA")" "$(_mr canceling "$HEAD_SHA")" "$(_mr skipped "$HEAD_SHA")" "$(_mr success -)" \
+  "$(_mr success "$HEAD_SHA" | sed "s/\"iid\":9,\"sha\":\"$HEAD_SHA\"/\"iid\":9/")"; do
+  out="$(STUB_GITLAB_MR_API="$mr" STUB_GITLAB_PIPELINE_JOBS="[$(_job 1 build success)]" bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
+  assert_eq "2" "$rc" "an absent job without proof exits 2 (#1689)" "$mr"
+  assert_not_contains "$out" "required: missing:" "an absent job without proof is pending, not missing (#1689)" "$mr"
+done
 out="$(_named "[$(_job 1 build success),$(_job 2 test success),$(_job 3 deploy failed)]")"; rc=$?
 assert_eq "0" "$rc" "AC7 a failed job that is not named is ignored"
 
@@ -95,6 +107,10 @@ assert_eq "2" "$rc" "AC8 names match exactly"
 
 out="$(STUB_GITLAB_MR_API="$(_mr "" -)" bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
 assert_eq "2" "$rc" "AC9 named checks and no head pipeline is pending"
+assert_contains "$out" "pr-checks-required: missing: head=$HEAD_SHA build, test" "a null head_pipeline has no run of either check (#1689)"
+out="$(STUB_GITLAB_MR_API="{\"iid\":9,\"sha\":\"$HEAD_SHA\"}" bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
+assert_eq "2" "$rc" "an MR answer with no head_pipeline key is pending (#1689)"
+assert_not_contains "$out" "required: missing:" "and it does not say that there is no pipeline (#1689)"
 : > "$GH_LOG"
 out="$(STUB_GITLAB_MR_API="$(_mr running "$HEAD_SHA")" STUB_GITLAB_PIPELINE_JOBS="[$(_job 1 build success)][$(_job 2 test success)]" \
   bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?

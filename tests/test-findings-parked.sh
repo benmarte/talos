@@ -36,9 +36,10 @@ for s in vcs notify hooks status events status-file budget; do cp "$SANDBOX/stub
 
 # reset [<issues object>]: a fresh stub state and config.
 reset() {
+  local empty='{}' # bash 3.2 keeps the backslash in "${1:-{\}}"
   rm -rf "${STUB_DIR:?}"/*; rm -f "$SANDBOX/.git/talos-lease.ledger"
   printf '{"vcs": {"provider": "github"}, "comments": {"enabled": false}, "issues": %s, "roles": {"validator": true}}' \
-    "${1:-{\}}" > "$PIPELINE_CONFIG"
+    "${1:-$empty}" > "$PIPELINE_CONFIG"
 }
 # route <labels,>: the queue pick, `next`, with one queued issue #7 carrying
 # those labels (skip labels hold the ready queue; `next --issue <N>` names one).

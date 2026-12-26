@@ -5,7 +5,8 @@ verbs:
                                      per-role runner/model/effort as sanitised KEY=value lines,
                                      then, under ORCHESTRATOR=llm only, ref=<topic>
                                      for each playbook ref that applies to the run
-  gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
+  gate fix-round <N> <stage> [--pr M [--conflict]]
+                                     the checks before a developer fix round:
                                      verdict=redispatch, verdict=block,
                                      verdict=ask-owner or verdict=review-first
   gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
@@ -34,7 +35,7 @@ verbs:
                                      epics, dependencies
   summary [<issue-id>...]            Step 5: worktree sweep and warning, cost
                                      table
-  prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp] [--draft]
+  prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp|design-review|spec-repair] [--draft]
                                      [--preamble-file F] [--worktree DIR]
                                      [--embed-change]
                                      render a stage prompt from
@@ -42,10 +43,13 @@ verbs:
                                      prompt_file=<path>; --shape restamp (qa,
                                      reviewer, security, adversarial, docs)
                                      takes --restamp-file F; --embed-change
-                                     (reviewer, security, docs with --pr) puts
+                                     (review roles, docs with --pr) puts
                                      the spec and the PR diff in it, up to
                                      TALOS_PROMPT_CHANGE_MAX_BYTES (60000)
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
+                                     [--shape design-review] (PM decision on a proposed design)
+                                     [--shape spec-repair] (PM correction of a
+                                     refused Tests: mapping)
                                      end-of-stage bookkeeping: board, role relay,
                                      post_stage, spend block, lifecycle event
   map [--refresh|--forget <slug>]    the project map: map=<html> (local
@@ -185,6 +189,11 @@ verbs:
                                      --max-iterations, default 20; a long drain
                                      passes a larger number). With --issue it ends
                                      after that issue's merge
+  run --detach --issue <N>           admit one independent bounded run; print run_id
+  run --list                         local live and recent runs, including IDs
+  run --status <id> | --logs <id>    local run details or private lifecycle log
+  run --handoff                      refresh and print talos-status.md: where each run stopped, how to resume
+  run --stop <id> [--now]            finish this stage, or interrupt this run now
   run --stop                         ask every live `run` of this clone to stop
                                      after its stage, or within one poll of a CI or
                                      merge-queue wait (#1134): stop=requested; each
@@ -194,7 +203,8 @@ verbs:
                                      then KILL after TALOS_STOP_GRACE_S (10), to the
                                      run's process group only; leases released,
                                      run_end reason=aborted logged, files left as
-                                     they are: stop=aborted or stop
+                                     they are but a stage's unfinished work, which is
+                                     saved (#1687): stop=aborted or stop
                                      reason=not-this-repo (nothing signalled). With
                                      no run of this checkout's own: one `live
                                      pid=<p> path=<dir>` line per live run, or
@@ -237,6 +247,13 @@ verbs:
                                      files=<m>`; no branch or nothing to remove
                                      exits 0 with a message; a refused read or
                                      write exits 1 with the provider's status
+  quality run [--days N] [--dry-run]
+  quality schedule [--weekday fri | --anchor YYYY-MM-DD --every-days N]
+                   [--at HH:MM] [--install]
+  quality due | status | disable    review local outcomes weekly or per sprint;
+                                     run and schedule accept --scorer S --role R
+                                     [--limit N] for optional paid judgments.
+                                     No models or provider calls by default
   score <issue> [--role R] [--scorer S]
                                      run the sampled LLM-as-judge scorers of
                                      scorers/<slug>/ (rubric.md + scorer.json):
@@ -250,7 +267,8 @@ verbs:
                                      --scorer every scorer grading that role
                                      runs. Appends one advisory `scorer` event;
                                      never blocks a merge
-  bench --suite <file>              replay a suite's tasks at pinned commits
+  bench --suite <file> [--measurements <new.jsonl>]
+                                     replay a suite's tasks at pinned commits
                                      under each configuration in throwaway
                                      worktrees and print one tab-separated
                                      comparison table (configuration, task,

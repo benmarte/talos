@@ -24,6 +24,8 @@ STUBS_DIR="$TALOS_ROOT/tests/stubs"
 # config (#340). pipeline-config.sh only tests `[ -f "$dir/talos.pipeline.*" ]`,
 # so a non-directory parent reads as "no user-level file" on macOS and Linux.
 export TALOS_HOME="/dev/null/talos-test-no-user-config"
+# Tests never join a developer's live lane directory (#1713).
+unset TALOS_FLEET_DIR TALOS_DETACHED TALOS_LANE_STOP
 
 # Hermetic legacy secrets file (#476). pipeline-secrets.sh falls back to
 # $HOME/.hermes/.env, and a test must never read the real one. An empty
@@ -227,7 +229,8 @@ make_sandbox() {
   # operator instead of for the test. A test that wants one sets it after
   # make_sandbox, as tests/test-context-window.sh does.
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
-        TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
+        TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_PR TALOS_WORKTREE_PATH \
+        TALOS_DISPATCH_ID TALOS_DISPATCH_SHA TALOS_RUN_STARTED \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
         TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE \
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
@@ -240,7 +243,8 @@ make_sandbox() {
   if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
     unset PIPELINE_CONFIG
   fi
-  unset TALOS_RUN_BASE_CONFIG
+  unset TALOS_RUN_BASE_CONFIG TALOS_RUN_BASE_BLOB TALOS_RUN_PROJECT TALOS_RUN_STAGE \
+        TALOS_RUN_POLICY TALOS_RUN_SEAL TALOS_RUN_DRAFT TALOS_RUN_MODELS
   # PIPELINE_BASE_BRANCH, PIPELINE_LABEL_FILTER, TALOS_BASE_BRANCH (#1218): a lane
   # run sets the first two for its whole run and pipeline-verify.sh exports the
   # third to the tests it runs. Left set, they would answer base_branch and
@@ -341,6 +345,18 @@ use_stubs() {
   : > "$NAK_LOG"; : > "$NAK_QUEUE"; : > "$NAK_ENV_LOG"; : > "$VERIFY_LOG"
 }
 
+# Judging prompts resolve the head before reading their inputs. Tests varying
+# the draft gate supply GATE_PRD_OUT and GATE_PRD_RC independently of that pin.
+stub_prompt_vcs() {
+  cat > "$1" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  pr-head) printf '%s\n' "${STUB_PR_HEAD_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
+  pr-is-draft) printf '%s' "${GATE_PRD_OUT:-}"; exit "${GATE_PRD_RC:-2}" ;;
+esac
+STUB
+}
+
 # reset_leases [<repo-dir>] — drop every lease for a sandbox repo (#1068). A `next`
 # that dispatches takes a lease (`<git common dir>/talos-lease.ledger`, plus its
 # `.lock.d` and `.tmp.*` files); its pid is dead once it exits, but the line stays
@@ -434,6 +450,9 @@ install_talos_vendored() {
 talos_env_key() { awk -F'\t' -v v="$1" '$1 == v && NF == 3 { print $2 }' "$TALOS_ROOT/scripts/talos.sh"; }
 # talos_env_default VAR -- VAR's value in the no-config golden of `talos.sh env`.
 talos_env_default() { sed -n "s/^$1=//p" "$TALOS_ROOT/tests/fixtures/talos-env-default.golden"; }
+# Compare inline judgment prompts without erasing the role or pinned PR head.
+normalize_dispatch_id() { sed -E 's/ TALOS_DISPATCH_ID=[0-9-]+ / TALOS_DISPATCH_ID=<ID> /' "$@"; }
+
 # talos_prompt_text ARGS... -- the stage prompt `scripts/talos.sh prompt ARGS...`
 # renders (#468), on stdout, its file removed. Config comes from the cwd (the
 # sandbox); a stop line makes it fail with that line on stdout.

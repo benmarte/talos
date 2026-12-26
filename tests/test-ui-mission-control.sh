@@ -13,7 +13,7 @@
 #   AC7 the Gate verdicts cells follow the verdict mapping, and a conditional
 #       stage with no run is skipped
 #   AC8 observer findings badge the stage node and the issue's lane card
-#   AC9 Quality's average and per-stage rows; the empty state with no scorer
+#   AC9 Quality's report window, advisory scores and empty state
 #   AC10 is prose (the harness has no layout engine): the responsive rules are read
 #       from the stylesheet instead
 #   AC11 the Settings profile cards equal the loader's merged profile names
@@ -547,6 +547,12 @@ reg = {
 json.dump(reg, open(path, "w"), indent=1)
 PY
 
+mkdir -p "$STATE/quality" || exit 1
+cat > "$STATE/quality/latest.json" <<'JSON'
+{"version":1,"repo":"acme/widget","period_end":"2026-12-05T16:00:00+00:00","merged":7,"scores":1,
+ "judging":{"recorded":1,"skipped":2,"failed":3},"detail":"private-report-text"}
+JSON
+
 FLEET="$BOX/fleet.html"
 PROJ="$BOX/project.html"
 GLOB="$BOX/global.html"
@@ -659,6 +665,23 @@ assert_eq "0.700" "$(q "$DASH" quality avg)" "AC9 the gauge averages the scorer 
 assert_eq "qa=0.800 reviewer=0.600" "$(q "$DASH" quality rows)" "AC9 one row per stage with its average"
 assert_eq "scores" "$(q "$DASH_OLD" quality empty)" "AC9 with no scorer events the empty state shows"
 assert_contains "$(q "$DASH_OLD" quality text)" "No scores yet" "AC9 the empty state's text"
+assert_contains "$(q "$DASH_OLD" quality text)" "talos.sh quality run" "AC9 suggest a report before the first score"
+QUALITY="$(q "$DASH" quality text)"
+assert_contains "$QUALITY" "Window ending 2026-12-05" "AC9 the report date is the window end, not today"
+assert_contains "$QUALITY" "7 merged · 1 score" "AC9 report counts are independent of log totals"
+assert_contains "$QUALITY" "1 recorded · 2 skipped · 3 failed" "AC9 disclose incomplete judging"
+assert_contains "$QUALITY" "2 advisory scores · 3 stage runs" "AC9 the gauge describes the event log"
+assert_not_contains "$(cat "$DASH")" "private-report-text" "AC9 free text in reports stays private"
+assert_not_contains "$(q "$FLEET" quality text)" "Latest report" "AC9 a project report is not a fleet report"
+mkdir -p "$OLD/.git/talos/quality" || exit 1
+printf '%s\n' '{"version":1,"repo":"acme/old","period_end":"2026-12-06T00:00:00+00:00","merged":4,"scores":0}' \
+  > "$OLD/.git/talos/quality/latest.json"
+render_map "$OLD" acme/old ""
+QUALITY="$(q "$DASH_OLD" quality text)"
+assert_contains "$QUALITY" "4 merged · 0 scores" "AC9 a report needs no model scores"
+assert_not_contains "$QUALITY" "Judging" "AC9 no judging results are invented"
+assert_not_contains "$QUALITY" "quality run" "AC9 no first-run hint once a report exists"
+assert_eq "" "$(q "$DASH_OLD" quality avg)" "AC9 no gauge without scores"
 
 # ── AC10 is prose: the responsive rules are read from the stylesheet ───────
 assert_contains "$(cat "$BOX/style.css")" "@media (max-width:700px)" "AC10 the narrow layout stacks the pipeline and KPI tiles"
@@ -1029,6 +1052,9 @@ cases = {
     "block-twice": lambda: sorted(j.open_blocks(changes + [start("developer")] + changes)),
     "cells": lambda: len(cells(m.VERDICT_CELLS + 6)),
     "scores": lambda: [one["score"] for one in scored(float("nan"))],
+    "quality-reports": lambda: quality_reports(),
+    "quality-repeat": lambda: deck([(3, {"event": "stage_complete", "role": "qa", "issue": 1})] +
+                                   [(2, {"event": "scorer", "stage": "qa", "issue": 1, "score": 0.8})] * 2).quality_html(),
     "rounds-qa": lambda: j.fix_attempts([opened, qa_fail, blocked("QA failed in PR #2"), opened, ev("qa", "PASS")])[0],
     "rounds-batch": lambda: j.fix_attempts([opened, ev("reviewer", "CHANGES"), ev("adversarial", "FINDINGS"), opened])[0],
     "rounds-ci": lambda: j.fix_attempts([opened, qa_fail, ev("qa", "PASS")])[0],
@@ -1084,6 +1110,9 @@ cases = {
     "fleet-passes": lambda: [state for state, _ in m.Deck.verdicts(types.SimpleNamespace(all_events=[
         (types.SimpleNamespace(slug=slug, observer_failed=set(), when={}, stages=["qa"]), one) for slug, one in (
             ("a/b", ev("qa", "PASS")), ("c/d", {"event": "stage_complete", "role": "qa", "issue": 1, "verdict": "PASS"}))]), "qa")],
+    "ci-waits": lambda: ci_waits(),
+    "run-failure": lambda: run_failure(),
+    "lane-states": lambda: lane_states(),
     "mask-slash": lambda: m.mask_url("https://user:pa/ss?w@host:8080/v1"),
     "mask-digits": lambda: m.mask_url("https://user:123/abc@host/v1"),
     "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x \"http://h:80?x=a\",\"b@c\""),
@@ -1093,6 +1122,53 @@ borrowed = {"agents.model": "fast", "agents.effort": "low", "agents.runner": "cl
             "agents.roles.developer.profile": "deep", "agents.roles.qa.profile": "deep", "agents.roles.qa.model": "own",
             "agents.roles.docs.profile": "deep", "agents.profiles.deep.model": "deep-m", "agents.profiles.deep.runner": "custom",
             "agents.profiles.deep.roles.docs.model": "deep-docs"}
+
+
+def ci_waits():
+    """Fresh, stale, moved on, ended ci-pending after the read, and in a lane."""
+    on_ci = dict(prs=[{"issue": 1, "n": 101, "stage": "ci"}])
+    pending = dict(qa_fail, reason="ci-pending")
+    drawn = deck([], listed(2, **on_ci))
+    assert 'data-waiting-ci="1"' in drawn.pipeline_html() and "data-ready" not in drawn.pipeline_html()
+    assert "waiting CI" in drawn.kpis_html() and "no lane held" in drawn.lanes_html()
+    return [sorted(one.projects[0].judge.ci_waits) for one in (
+        drawn, deck([], listed(7, **on_ci)), deck([(1, opened)], listed(2, **on_ci)),
+        deck([(1, pending)], listed(2, prs=[{"issue": 1, "n": 101, "stage": "qa"}])),
+        deck([], listed(2, **on_ci), lanes=[{"issue": 1, "role": "qa"}]))]
+
+
+def run_failure():
+    """A guarded stop names its next step, not its detail; a later read clears it."""
+    end = "stop reason=state-unavailable detail=/private/secret"
+    def ended(line, read):
+        return deck([(2, {"event": "run_end", "role": "orchestrator"})],
+                    dict(listed(read), run={"active": False, "started": at(3), "end": line}))
+    failed = ended(end, 2.5)
+    assert "Guard stopped" in failed.lanes_html() and "talos.sh doctor" in failed.lanes_html()
+    assert "secret" not in failed.dashboard_parts() and 'data-state="failed"' in failed.projects_html()
+    return [one.projects[0].judge.run_failure() for one in (
+        failed, ended(end, 1), ended("stop reason=stop-requested", 2.5), ended("stop reason=unknown-reason", 2.5))]
+
+
+def lane_states():
+    """A live pid is not work: the driver's own stage, or an open start, is."""
+    lane = {"issue": 1, "role": "qa"}
+    def driver(**kw):
+        return dict(dict(id="a" * 32, slug="a/b", worktree="/w/lane-0", pid=os.getpid(), issue=1, owner="me", log="/x",
+                         stage="qa", status="Running", result=""), **kw)
+    def drawn(events, *controls):
+        one = deck(events, lanes=[lane])
+        one.controls = controls
+        return re.findall(r'<p class="mc-note" data-state="([^"]+)"', one.lanes_html())
+    none = deck([])
+    none.controls = [driver(stage="qa"), driver(id="b" * 32, stage="admitted", status="Failed", result="failed:state-unavailable")]
+    page = none.lanes_html()
+    assert "Guard stopped" in page and "talos.sh doctor" not in page, "a newer run took the issue"
+    assert page.count('data-stop="now"') == 1, "only the live run can be stopped"
+    states = [m.run_state(driver(**kw))[0] for kw in (
+        dict(stage="admitted"), dict(stage="wait-blocked"), dict(stage="wait-none"), dict(stage="admitted", status="Failed",
+        result="failed:driver-exited"), dict(status="Stale"), dict(status="Completed", result="ok:merged"))]
+    return drawn([(1, start("qa"))]) + drawn([]) + drawn([], driver()) + drawn([], driver(stage="wait-ci-pending", issue=0)) + states
 
 
 def linked_skill():
@@ -1106,6 +1182,33 @@ def linked_skill():
         os.symlink(os.path.join(root, "skills", "one", "SKILL.md"), link)
     m.run_lines = lambda argv, cwd, env=None: ["skill=one scope=repo path=x"]
     return m.skill_rows(root, home, ["qa"])[0]["shadowed"]
+
+
+def quality_reports():
+    one = deck([])
+    folder = os.path.join(one.projects[0].state, "quality")
+    os.mkdir(folder)
+    path = os.path.join(folder, "latest.json")
+    good = dict(version=1, repo="a/b", period_end="2026-12-05T23:38:12.025631-05:00", merged=9, scores=0)
+    with open(path, "w") as f:
+        json.dump(good, f)
+    assert 'datetime="2026-12-05T23:38:12.025631-05:00">2026-12-05</time>' in one.quality_html()
+    leaked = []
+    for change in (dict(version=True), dict(repo="other/b"), dict(period_end="2026-12-05<script>"),
+                   dict(period_end="2026-12-05T23:38:12"), dict(merged=-1), dict(scores=True),
+                   dict(scores=2**63), dict(judging=[]),
+                   dict(judging={"failed": "secret"}), dict(extra="x" * 100000)):
+        with open(path, "w") as f:
+            json.dump(dict(good, **change), f)
+        if "Latest report" in one.quality_html():
+            leaked.append(next(iter(change)))
+    with open(path, "w") as f:
+        json.dump(good, f)
+    os.rename(path, path + ".other")
+    os.symlink(path + ".other", path)
+    if "Latest report" in one.quality_html():
+        leaked.append("link")
+    return leaked
 
 
 def scorer_slugs():
@@ -1190,7 +1293,15 @@ assert_eq "True" "$(derived odd-snapshot)" "AC3 a blocked PR whose issue is no n
 assert_eq "Fix attempts 2 / 3 #1: at QA / in all" "$(derived attempts)" "AC5 the facts strip shows attempts as count / total"
 assert_eq "Fix rounds · 7d — per merged PR" "$(derived no-merge)" "AC5 with nothing merged the rounds per PR are unknown, not 0.0"
 assert_contains "$(derived no-lane-run)" "a run is going without a lane" "AC3 a run with no lane record is not idle"
+assert_eq "[[1], [], [], [1], []]" "$(derived ci-waits)" "status: only a fresh, newest CI wait with no lane is waiting for CI"
+assert_eq "['state-unavailable', '', '', '']" "$(derived run-failure)" "status: a guarded stop shows until the state is read again"
+assert_eq "['working', 'held', 'working', 'waiting-ci', 'starting', 'blocked', 'idle', 'failed', 'interrupted', 'ended']" \
+  "$(derived lane-states)" "status: a lane is working only when its stage is confirmed"
 assert_eq "[0.5]" "$(derived huge-score)" "AC9 a score outside 0 to 1 is left out"
+assert_eq "[]" "$(derived quality-reports)" "AC9 ignore foreign, invalid, oversized and linked reports"
+REPEATED="$(derived quality-repeat)"
+assert_contains "$REPEATED" "2 advisory scores · 1 stage run" "AC9 two scorers can grade one run"
+assert_not_contains "$REPEATED" "%" "AC9 score counts do not imply a sampling rate"
 assert_eq "ask-owner" "$(derived run-end)" "AC3 the ticker says how a run ended"
 assert_eq "14" "$(derived cells)" "AC7 a stage with more verdicts shows its last 14"
 assert_eq "['pass', 'pass']" "$(derived fleet-passes)" \

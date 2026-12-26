@@ -5,8 +5,13 @@
 } >> "${RUNNER_LOG:-/dev/null}"
 # Failover tests (#418), all default-off: STUB_PI_HOOK is eval'd (a stage
 # that writes before dying), _STDERR / _STDOUT replace the output, _EXIT is the
-# exit code, STUB_PROMPT_DIR keeps the last argv element (the prompt) per runner.
-[ -z "${STUB_PROMPT_DIR:-}" ] || printf '%s' "${@: -1}" > "$STUB_PROMPT_DIR/pi.prompt"
+# exit code, STUB_PROMPT_DIR keeps a byte-exact copy of stdin per runner.
+if [ -n "${STUB_PROMPT_DIR:-}" ]; then
+  tee "$STUB_PROMPT_DIR/pi.prompt" >> "${RUNNER_LOG:-/dev/null}"
+else
+  cat >> "${RUNNER_LOG:-/dev/null}"
+fi
+printf '\n' >> "${RUNNER_LOG:-/dev/null}"
 [ -z "${STUB_PI_HOOK:-}" ] || eval "$STUB_PI_HOOK"
 [ -z "${STUB_PI_STDERR:-}" ] || printf '%s\n' "$STUB_PI_STDERR" >&2
 echo "${STUB_PI_STDOUT:-pi-stub-ok}"

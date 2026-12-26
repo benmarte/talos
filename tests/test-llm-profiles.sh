@@ -34,6 +34,7 @@ CUSTOM="$SANDBOX/ollama-agent.sh"
 cat > "$CUSTOM" <<'EOF'
 #!/usr/bin/env bash
 printf 'model=%s role=%s\n' "${TALOS_MODEL:-<unset>}" "${TALOS_ROLE:-}" >> "$MODEL_OUT"
+printf '%s\n' "${TALOS_CONTEXT_WINDOW-unset}" >> "$STUB_PROMPT_DIR/windows"
 cat >/dev/null
 [ -z "${STUB_CUSTOM_SLEEP:-}" ] || sleep "$STUB_CUSTOM_SLEEP"
 echo custom-ok
@@ -363,6 +364,32 @@ set_cfg "{\"agents\": {\"fallback\": [\"ollama\"], \"profiles\": {
 OUT="$(STUB_CLAUDE_EXIT=75 STUB_CUSTOM_SLEEP=20 TALOS_STAGE_TIMEOUT_DIVISOR=30 bash "$AGENT" developer "the task" 2>"$ERR")"; RC=$?
 assert_eq "124" "$RC" "fallback profile: the profile's stage_timeout_s kills a hung attempt (exit 124)"
 assert_contains "$(cat "$ERR")" "pipeline-agent: reason=stage-timeout role=developer after_s=2" "fallback profile: the timeout line carries the profile's bound"
+# A role-local timeout must remain terminal even with an unterminated
+# diagnostic after a provider-looking line.
+reset
+set_cfg '{"agents":{"runner":"codex","fallback":["bounded","pi"],"profiles":{
+  "bounded":{"runner":"claude","stage_timeout_s":600,"roles":{"developer":{"stage_timeout_s":60}}}}}}'
+OUT="$(STUB_CODEX_EXIT=75 TALOS_STAGE_TIMEOUT_DIVISOR=30 \
+  STUB_CLAUDE_HOOK='printf "API Error: 429 busy\npartial" >&2; sleep 5' \
+  bash "$AGENT" developer t 2>"$ERR")"; RC=$?
+assert_eq "124" "$RC" "fallback: role timeout overrides profile and never retries a partial provider message"
+assert_contains "$(cat "$ERR")" "reason=stage-timeout role=developer after_s=2" "fallback: role timeout bound applied"
+assert_eq "0" "$(runner_calls PI)" "fallback: timeout leaves the next runner untouched"
+
+# Each named connection supplies its own window. The final unset value must
+# not inherit either the primary's cap or the previous profile's role override.
+reset
+set_cfg "{\"agents\":{\"profile\":\"first\",\"fallback\":[\"second\",\"third\"],\"profiles\":{
+  \"first\":{\"runner\":\"custom\",\"runner_cmd\":\"$CUSTOM\",\"context_window\":32768},
+  \"second\":{\"runner\":\"custom\",\"runner_cmd\":\"$CUSTOM\",\"context_window\":65536,
+    \"roles\":{\"developer\":{\"context_window\":8192}}},
+  \"third\":{\"runner\":\"custom\",\"runner_cmd\":\"$CUSTOM\"}}}}"
+STUB_CUSTOM_EXIT=75 bash "$AGENT" developer t >/dev/null 2>"$ERR"
+assert_eq "69" "$?" "fallback: three independent custom profiles exhaust the chain"
+assert_eq "32768
+8192
+unset" "$(cat "$STUB_PROMPT_DIR/windows")" "fallback: context is role-first and never leaks across attempts"
+
 # A role override inside the profile beats the profile's model.
 reset
 export TALOS_ISSUE=5
@@ -483,6 +510,42 @@ mark_down claude 600 provider:quota >/dev/null
 mark_down pi 600 provider:overloaded >/dev/null
 assert_eq "ollama" "$(dump_get sources.profile)" "down: a down fallback is passed over for the next usable profile"
 assert_eq "2" "$(dump_get sources.profile_skipped | awk 'END { print NR }')" "down: both passed-over profiles are listed"
+# Two profiles using one CLI have independent health, both in the chain and
+# at the next config load. A manual runner-wide mark still covers both.
+reset
+set_cfg "{\"agents\": {\"profile\": \"first\", \"fallback\": [\"second\", \"pi\"], \"profiles\": {
+  \"first\": {\"runner\": \"custom\", \"runner_cmd\": \"exit 75\"},
+  \"second\": {\"runner\": \"custom\", \"runner_cmd\": \"$CUSTOM\", \"model\": \"healthy\"},
+  \"pi\": {\"runner\": \"pi\"}}}}"
+OUT="$(bash "$AGENT" developer t 2>"$ERR")"
+assert_eq custom-ok "$OUT" "down: a second profile on the same runner can recover the stage"
+assert_eq second "$(dump_get sources.profile)" "down: only the failed profile is skipped at the next config load"
+assert_eq "" "$(bash "$AGENT" --down-rows)" "down: a profile failure does not advertise a runner outage"
+bash "$AGENT" --mark-down custom provider:429
+assert_eq pi "$(dump_get sources.profile)" "down: a manual runner mark skips both profiles"
+
+# Bare-runner failures also leave profiles on that runner usable. A fallback
+# named like the primary runner is still a profile, not a duplicate primary.
+reset
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"exit 75\", \"fallback\": [\"custom\", \"pi\"],
+  \"profiles\": {\"custom\": {\"runner_cmd\": \"$CUSTOM\", \"model\": \"healthy\"}}}}"
+for pass_n in 1 2; do
+  OUT="$(bash "$AGENT" developer t 2>"$ERR")"
+  assert_eq custom-ok "$OUT" "down: independent fallback survives the bare runner outage (pass $pass_n)"
+done
+assert_contains "$(cat "$ERR")" "reason=down-cached" "down: only the bare primary was skipped on the second pass"
+
+# A failed *fallback* must not poison a sibling on the next dispatch either.
+reset
+set_cfg "{\"agents\": {\"fallback\": [\"broken\", \"healthy\"], \"profiles\": {
+  \"broken\": {\"runner\": \"custom\", \"runner_cmd\": \"exit 75\"},
+  \"healthy\": {\"runner\": \"custom\", \"runner_cmd\": \"$CUSTOM\"}}}}"
+OUT="$(STUB_CLAUDE_EXIT=75 bash "$AGENT" developer t 2>"$ERR")"
+assert_eq custom-ok "$OUT" "down: the healthy fallback recovers after its sibling fails"
+OUT="$(bash "$AGENT" developer t 2>"$ERR")"
+assert_eq custom-ok "$OUT" "down: the healthy fallback still runs from a warm cache"
+assert_contains "$(cat "$ERR")" "from=claude to=healthy reason=down-cached" "down: both failed connections are skipped"
+
 # No profile configured and no harness: providers.json is never read.
 reset
 set_cfg "$CFG_PLAIN"

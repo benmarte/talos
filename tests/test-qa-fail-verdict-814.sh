@@ -89,6 +89,8 @@ unset STUB_COMMENT_STORE STUB_PR_LABELS_JSON
 qa814_fixture() {
   reset_stubs
   LEASE_RESET
+  # Independent QA failures, not a restart of the preceding developer fix.
+  rm -f "${SANDBOX:?}/.git/talos-fix-resume.12"
   draft_cfg '"timeout_ms": 600000, "ci_wait_s": 900'
   draft_collect ready
   draft_ready
@@ -111,6 +113,7 @@ assert_not_contains "$OUT" "qa-comment-missing" "AC5 a talos:qa-verdict comment 
 qa814_fixture
 printf '%s' '{"comments": []}' > "$STUB_DIR/read-comments.out"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 rn --max-iterations 1
+assert_contains "$(journal)" "agent qa" "AC5 the missing-comment case also dispatched QA" "$OUT $(cat "$ERR")"
 assert_eq "1" "$(fallback_count)" "AC5 with no new verdict comment the driver still posts one fallback"
 
 # ── AC6: the prompts name the install ────────────────────────────────────────

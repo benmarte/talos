@@ -157,8 +157,10 @@ q_reset
 q_pr 11 41 CHANGELOG.md '- pr11 entry'
 q_pr 12 42 CHANGELOG.md '- pr12 entry'
 OLD12="$(origin_head 42)"
+printf '%s\n' 'git -C "$Q_ORIGIN" rev-parse "$2^{tree}" > "$d/tested-tree"' > "$STUB_DIR/hook.ref-checks-required"
 qr
 assert_eq "verdict=merged" "$(line1)" "AC1 two CHANGELOG-adding PRs: verdict=merged"
+assert_eq "$(cat "$STUB_DIR/tested-tree")" "$(git -C "$ORIGIN" rev-parse 'main^{tree}')" "AC1 landed tree equals the exact candidate tested by CI"
 assert_eq "11,12" "$(first_cand)" "AC1 both PRs are in the one candidate"
 assert_eq "1" "$(jc '^vcs ref-checks-required')" "AC1 one candidate, one check call"
 assert_eq "0" "$(jc '^vcs pr-checks-required')" "AC1 no PR has its own CI wait"
@@ -353,7 +355,7 @@ qr
 NEW12="$(origin_head 42)"
 assert_eq "verdict=merged" "$(line1)" "AC4 (#1314) the pushed commit is accepted: verdict=merged"
 assert_eq "1" "$(reads_after_sync 12)" "AC4 (#1314) the head is read once after the sync (the approvals take that commit)"
-assert_eq "1" "$(jc "^vcs check-approval-sha 12 --head $NEW12\$")" "AC4 (#1314) check-approval-sha is invoked for the pushed commit"
+assert_eq "1" "$(jc "^vcs check-approval-sha 12 --head $NEW12 --active-only\$")" "AC4 (#1314) check-approval-sha is invoked for the pushed commit"
 assert_contains "$(marker_bodies 12)" "queue: base=main head=$NEW12 eligible=$(elig 2)" "AC4 (#1314) the marker is rebound to the pushed commit, eligible kept"
 assert_eq "$NEW12" "$(merge_sha 12)" "AC5 (#1314, same) a synced head equal to the pushed commit is marked and merged"
 

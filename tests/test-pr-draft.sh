@@ -107,7 +107,7 @@ assert_contains "$(last_gh)" 'payload={"title": "T", "head": "feat/x", "base": "
 
 set_provider gitlab; : > "$DRAFT_LOG"
 bash "$VCS" create-pr feat/x "T" "$BODY" >/dev/null 2>&1
-assert_eq "GLAB [mr][create][--head][feat/x][--target-branch][main][--title][T][--description][the body][-R][acme/widget]" \
+assert_eq "GLAB [mr][create][--source-branch][feat/x][--target-branch][main][--yes][--title][T][--description][the body][-R][acme/widget]" \
   "$(last_log)" "gitlab: create-pr without --draft keeps the golden argv"
 
 set_provider azure; : > "$DRAFT_LOG"
@@ -125,7 +125,7 @@ assert_contains "$out" "pull/9" "github: create-pr --draft still prints the PR U
 
 set_provider gitlab; : > "$DRAFT_LOG"
 bash "$VCS" create-pr feat/x "T" "$BODY" --draft >/dev/null 2>&1
-assert_eq "GLAB [mr][create][--head][feat/x][--target-branch][main][--title][T][--description][the body][-R][acme/widget][--draft]" \
+assert_eq "GLAB [mr][create][--source-branch][feat/x][--target-branch][main][--yes][--title][T][--description][the body][-R][acme/widget][--draft]" \
   "$(last_log)" "gitlab: create-pr --draft appends exactly --draft"
 
 set_provider azure; : > "$DRAFT_LOG"

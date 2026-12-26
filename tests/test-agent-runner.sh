@@ -54,7 +54,7 @@ EOF
 : > "$RUNNER_LOG"
 out="$(bash "$AGENT" reviewer "Review PR #9.")"
 assert_eq "gemini-stub-ok" "$out" "agents.runner=gemini uses gemini CLI"
-assert_contains "$(cat "$RUNNER_LOG")" "GEMINI ARGS: [-p]" "gemini invoked with -p prompt"
+assert_eq "GEMINI ARGS:" "$(head -1 "$RUNNER_LOG")" "gemini uses non-TTY stdin without a prompt argument"
 
 # ── Antigravity runner via config ────────────────────────────────────────────
 cat > talos.pipeline.json <<'EOF'
@@ -78,6 +78,13 @@ log="$(cat "$RUNNER_LOG")"
 assert_contains "$log" "PI ARGS: [-p] [--no-skills]" "pi invoked with -p prompt + runner_args"
 assert_contains "$log" "Validate issue #7." "pi runner receives task prompt"
 rm talos.pipeline.json
+
+: > "$RUNNER_LOG"
+printf '{"agents":{"runner":"antigravity"}}\n' > talos.pipeline.json
+head -c 131072 /dev/zero | tr '\0' x | bash "$AGENT" developer - >/dev/null 2>"$ERRFILE"
+assert_eq "1" "$?" "oversized agy argv prompt is refused"
+assert_contains "$(cat "$ERRFILE")" "exceeds 131071 bytes" "agy explains the argv limit"
+assert_eq "" "$(head -1 "$RUNNER_LOG")" "no truncated prompt is sent to agy"
 
 # ── Custom runner: prompt on stdin ───────────────────────────────────────────
 cat > talos.pipeline.json <<'EOF'

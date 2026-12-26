@@ -208,6 +208,10 @@ case "$args" in
       echo "ERROR: 404 Not Found" >&2
       exit 1
     fi
+    # STUB_DESIGN_STATE: labels with their history (tests/fixtures/design_state.py).
+    if [ -n "${STUB_DESIGN_STATE:-}" ]; then
+      exec python3 -I "$(dirname "$0")/../fixtures/design_state.py" gl-view "$_iv_n"
+    fi
     # view-issue (#735): STUB_GITLAB_ISSUE_VIEW is the raw JSON to print.
     if [ -n "${STUB_GITLAB_ISSUE_VIEW:-}" ]; then
       printf '%s\n' "$STUB_GITLAB_ISSUE_VIEW"
@@ -242,7 +246,15 @@ print(json.dumps(d))
     shift 2
     _stub_flags "$_GL_UPDATE_VF" "$_GL_UPDATE_BF" "$@"
     _assignee_write "$@"
+    if [ -n "${STUB_DESIGN_STATE:-}" ]; then
+      exec python3 -I "$(dirname "$0")/../fixtures/design_state.py" gl-update "$@"
+    fi
     exit 0 ;;
+  "api --paginate projects/"*"/resource_label_events"*)
+    # An issue's label history; without STUB_DESIGN_STATE it has none.
+    [ -n "${STUB_DESIGN_STATE:-}" ] || { printf '[]\n'; exit 0; }
+    _le_n="${args#*/issues/}"
+    exec python3 -I "$(dirname "$0")/../fixtures/design_state.py" gl-events "${_le_n%%/*}" ;;
   "api --paginate projects/"*"/repository/commits?"*)
     # list-default-commits (#800): STUB_GITLAB_COMMITS is the raw output, pages
     # back-to-back as `glab api --paginate` prints them (unset = no commits).
@@ -251,6 +263,17 @@ print(json.dumps(d))
       exit 1
     fi
     printf '%s\n' "${STUB_GITLAB_COMMITS:-[]}"
+    exit 0 ;;
+  "api --paginate projects/"*"/issues?state=opened&per_page=100")
+    if [ "${STUB_GITLAB_API_FAIL:-}" = 1 ]; then
+      echo "ERROR: 500 Internal Server Error" >&2
+      exit 1
+    fi
+    if [ -n "${STUB_GITLAB_ISSUE_LIST:-}" ]; then
+      printf '%s\n' "$STUB_GITLAB_ISSUE_LIST"
+    else
+      printf '[{"iid":5,"title":"Fix login crash","state":"opened"}]\n'
+    fi
     exit 0 ;;
   "api --paginate projects/"*"/issues?"*)
     # list-regresses (#800): the issues here, the merge requests below.
@@ -294,9 +317,8 @@ print(json.dumps(d))
     _notes_posted mr_notes "$args"
     exit 0 ;;
   "api --paginate projects/"*"/merge_requests?"*)
-    # check-closing-keyword's sibling list (#319): STUB_GITLAB_MR_PAGES is
-    # the raw output, pages back-to-back as `glab api --paginate` prints
-    # them; otherwise STUB_GITLAB_MR_LIST (or the `mr list` default) is the
+    # STUB_GITLAB_MR_PAGES is the raw output, pages back-to-back as `glab
+    # api --paginate` prints them; otherwise STUB_GITLAB_MR_LIST is the
     # single page. STUB_GITLAB_MR_LIST_FAIL=1 or STUB_GITLAB_API_FAIL=1 fails it.
     if [ "${STUB_GITLAB_MR_LIST_FAIL:-}" = "1" ] || [ "${STUB_GITLAB_API_FAIL:-}" = "1" ]; then
       echo "ERROR: 500 Internal Server Error" >&2
@@ -468,6 +490,19 @@ open(os.environ["F"], "w").write("".join(json.dumps(r) + "\n" for r in rows))
     fi
     printf '{}\n'
     exit 0 ;;
+  "api --include --method PUT projects/"*"/merge_requests/"*"/merge "*)
+    # Guarded merge-pr. As the real glab: status line, headers, blank line and body
+    # on stdout for every HTTP answer, exit 1 for a non-2xx.
+    # STUB_GITLAB_MERGE_RESPONSE=<status>:<body> (unset: merged), or `none` for no
+    # HTTP answer, which exits STUB_GITLAB_MERGE_RC. STUB_GITLAB_MERGE_ERR is stderr.
+    [ -z "${STUB_GITLAB_MERGE_ERR:-}" ] || printf '%s\n' "$STUB_GITLAB_MERGE_ERR" >&2
+    _mg_n="${args#*/merge_requests/}"; _mg_n="${_mg_n%%/*}"
+    _mg="${STUB_GITLAB_MERGE_RESPONSE:-}"
+    [ -n "$_mg" ] || _mg="200:{\"iid\":$_mg_n,\"state\":\"merged\"}"
+    [ "$_mg" != none ] || exit "${STUB_GITLAB_MERGE_RC:-1}"
+    printf 'HTTP/2.0 %s Stub\r\nContent-Type: application/json\r\n\r\n%s\n' "${_mg%%:*}" "${_mg#*:}"
+    case "$_mg" in 2??:*) exit 0 ;; esac
+    exit 1 ;;
   "api --method PUT projects/"*"/merge_requests/"*)
     # edit-pr-body (#762): log the --input file (the JSON body) to GH_LOG as
     # `GLAB BODY: ...`. STUB_GITLAB_API_FAIL=1 fails the write.
@@ -558,25 +593,6 @@ open(os.environ["F"], "w").write("".join(json.dumps(r) + "\n" for r in rows))
     # GET /user; a subset of the documented response (#305).
     printf '{"id":1,"username":"%s","name":"Operator","state":"active","locked":false,"web_url":"https://gitlab.com/%s"}\n' \
       "${STUB_CURRENT_USER:-}" "${STUB_CURRENT_USER:-}" ;;
-  "issue list "*)
-    # Override STUB_GITLAB_ISSUE_LIST to simulate a capped/large result set (#171).
-    if [ -n "${STUB_GITLAB_ISSUE_LIST:-}" ]; then
-      printf '%s\n' "$STUB_GITLAB_ISSUE_LIST"
-    else
-      printf '[{"iid":5,"title":"Fix login crash","state":"opened"}]\n'
-    fi ;;
-  "mr list "*)
-    # Override STUB_GITLAB_MR_LIST to simulate a capped/large result set (#171).
-    # STUB_GITLAB_MR_LIST_FAIL=1 fails the call (#303).
-    if [ "${STUB_GITLAB_MR_LIST_FAIL:-}" = "1" ]; then
-      echo "ERROR: 500 Internal Server Error" >&2
-      exit 1
-    fi
-    if [ -n "${STUB_GITLAB_MR_LIST:-}" ]; then
-      printf '%s\n' "$STUB_GITLAB_MR_LIST"
-    else
-      printf '[{"iid":7,"title":"fix: guard","state":"opened","sourceBranch":"fix/issue-42-guard"}]\n'
-    fi ;;
   "mr view "*)
     # check-closing-keyword (#303): STUB_GITLAB_MR_VIEW overrides the MR JSON,
     # STUB_GITLAB_MR_VIEW_FAIL=1 fails the fetch.

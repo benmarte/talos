@@ -76,10 +76,10 @@ build_fixture() {
   git -C "$FD" remote add origin "$OD"
   git -C "$FD" fetch -q origin
 
-  # Detect default branch.
+  # remote add + fetch, unlike clone, need not set origin/HEAD.
   local BASE
-  BASE="$(git -C "$OD" symbolic-ref HEAD 2>/dev/null | sed 's|.*/||')"
-  [ -z "$BASE" ] && BASE="main"
+  BASE="$(git -C "$OD" symbolic-ref --short HEAD)" || exit 1
+  git -C "$FD" remote set-head origin "$BASE" || exit 1
   git -C "$FD" branch -u "origin/$BASE" "$BASE" 2>/dev/null || true
 
   # Push local so remote-tracking ref is level.
@@ -185,8 +185,8 @@ git -C "$FD5" commit -q -m "initial: two stubs"
 git -C "$FD5" clone -q --bare "$FD5" "${FD5}.git"
 git -C "$FD5" remote add origin "${FD5}.git"
 git -C "$FD5" fetch -q origin
-FD5_BASE="$(git -C "${FD5}.git" symbolic-ref HEAD 2>/dev/null | sed 's|.*/||')"
-[ -z "$FD5_BASE" ] && FD5_BASE="main"
+FD5_BASE="$(git -C "${FD5}.git" symbolic-ref --short HEAD)" || exit 1
+git -C "$FD5" remote set-head origin "$FD5_BASE" || exit 1
 git -C "$FD5" branch -u "origin/$FD5_BASE" "$FD5_BASE" 2>/dev/null || true
 git -C "$FD5" push -q origin "$FD5_BASE"
 # Advance origin with an empty commit (no new test files).

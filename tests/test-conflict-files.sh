@@ -90,12 +90,39 @@ git push -q origin pr-branch-44
 git push -q origin pr-branch-44:refs/pull/44/head
 
 git checkout -q main
+# What `pr-head` answers for each PR (#1742): the head the verb judges.
+HEAD_42="$(git rev-parse pr-branch-42)"
+HEAD_43="$(git rev-parse pr-branch-43)"
+HEAD_44="$(git rev-parse pr-branch-44)"
 git branch -D pr-branch-42 pr-branch-43 pr-branch-44 >/dev/null 2>&1 || true
+
+# PRs #45 and #46 (#1742): refs/pull/<n>/head is late. Their newer heads are made
+# in a second clone, so this one holds neither until the verb fetches it.
+OTHER="$UPSTREAM_PARENT/other"
+git clone -q "$UPSTREAM" "$OTHER"
+git -C "$OTHER" config user.email "test@talos.invalid"
+git -C "$OTHER" config user.name "talos-test"
+# #45: the ref conflicts in CHANGELOG.md, the current head has merged the base.
+git -C "$OTHER" checkout -q -b pr-branch-45 "$HEAD_42"
+git -C "$OTHER" merge -q -X ours --no-edit origin/main
+HEAD_45="$(git -C "$OTHER" rev-parse HEAD)"
+git -C "$OTHER" push -q origin pr-branch-45
+git -C "$OTHER" push -q origin "$HEAD_42:refs/pull/45/head"
+# #46: the ref merges cleanly, the current head conflicts in scripts/x.sh.
+git -C "$OTHER" checkout -q -b pr-branch-46 "$HEAD_43"
+mkdir -p "$OTHER/scripts"
+echo "later pr version" > "$OTHER/scripts/x.sh"
+git -C "$OTHER" add scripts/x.sh
+git -C "$OTHER" commit -q -m "pr: a later, conflicting scripts/x.sh"
+HEAD_46="$(git -C "$OTHER" rev-parse HEAD)"
+git -C "$OTHER" push -q origin pr-branch-46
+git -C "$OTHER" push -q origin "$HEAD_43:refs/pull/46/head"
 
 cat > talos.pipeline.json <<EOF
 {"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main"}
 EOF
 
+: > "$GH_LOG.rest"   # the gh stub's REST log: the head read (#1742) writes it, not the verb
 _clean_status="$(git status --porcelain)"
 _branch_count_before="$(git branch --list | wc -l | tr -d ' ')"
 # Baseline assert-sync verdict BEFORE any conflict-files call -- the sandbox
@@ -105,19 +132,35 @@ _branch_count_before="$(git branch --list | wc -l | tr -d ' ')"
 _sync_before_out="$(bash "$VCS" assert-sync 2>&1)"; _sync_before_rc=$?
 
 # ── (a) CHANGELOG-only conflict -> exit 0, prints exactly CHANGELOG.md ──────
-out="$(bash "$VCS" conflict-files 42)"; rc=$?
+out="$(STUB_PR_HEAD_SHA="$HEAD_42" bash "$VCS" conflict-files 42)"; rc=$?
 assert_eq "0" "$rc" "conflict-files: exits 0 for a CHANGELOG-only conflict"
 assert_eq "CHANGELOG.md" "$out" "conflict-files: prints exactly CHANGELOG.md"
 
 # ── (b) clean PR -> exit 0, no output ────────────────────────────────────────
-out="$(bash "$VCS" conflict-files 43)"; rc=$?
+out="$(STUB_PR_HEAD_SHA="$HEAD_43" bash "$VCS" conflict-files 43)"; rc=$?
 assert_eq "0" "$rc" "conflict-files: exits 0 for a clean PR"
 assert_eq "" "$out" "conflict-files: prints nothing for a clean PR"
 
 # ── (c) conflict in a non-CHANGELOG path -> still exit 0, lists that path ──
-out="$(bash "$VCS" conflict-files 44)"; rc=$?
+out="$(STUB_PR_HEAD_SHA="$HEAD_44" bash "$VCS" conflict-files 44)"; rc=$?
 assert_eq "0" "$rc" "conflict-files: exits 0 for a non-CHANGELOG conflict"
 assert_eq "scripts/x.sh" "$out" "conflict-files: lists whatever path actually conflicts"
+
+# ── #1742: the head is the one pr-head names, never what a late ref holds ───
+git cat-file -e "$HEAD_45^{commit}" 2>/dev/null; rc=$?
+assert_eq "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)" "#1742 fixture: this clone does not hold the newer head yet"
+out="$(STUB_PR_HEAD_SHA="$HEAD_45" bash "$VCS" conflict-files 45 2>&1)"; rc=$?
+assert_eq "0|" "$rc|$out" "#1742 AC1 a late ref that conflicts, a head that merges cleanly: no path"
+out="$(STUB_PR_HEAD_SHA="$HEAD_46" bash "$VCS" conflict-files 46 2>&1)"; rc=$?
+assert_eq "0|scripts/x.sh" "$rc|$out" "#1742 AC2 a late ref that merges cleanly, a head that conflicts: its path"
+# PR 45's ref conflicts, so an answer from it would print a path.
+_unknown="0123456789abcdef0123456789abcdef01234567"
+out="$(STUB_PR_HEAD_SHA="$_unknown" bash "$VCS" conflict-files 45 2>"$SANDBOX/cf.err")"; rc=$?
+assert_eq "2|" "$rc|$out" "#1742 AC3 a head that cannot be fetched: exit 2, no path"
+assert_contains "$(cat "$SANDBOX/cf.err")" "could not determine" "#1742 AC3 it says so"
+rm -f "$SANDBOX/cf.err"
+out="$(STUB_PR_HEAD_SHA=abc123sha bash "$VCS" conflict-files 45 2>/dev/null)"; rc=$?
+assert_eq "2|" "$rc|$out" "#1742 AC3 a pr-head answer that is no commit sha: exit 2, no path"
 
 # ── Never touches the caller's own checkout ─────────────────────────────────
 assert_eq "$_clean_status" "$(git status --porcelain)" "conflict-files: caller's git status is unchanged"
@@ -128,7 +171,7 @@ assert_eq "$_sync_before_out" "$sync_out" "conflict-files: assert-sync's output 
 
 # ── (d) unresolvable PR number -> exit 2 ────────────────────────────────────
 out="$(bash "$VCS" conflict-files 9999 2>/dev/null)"; rc=$?
-assert_eq "2" "$rc" "conflict-files: exits 2 when the PR ref cannot be resolved"
+assert_eq "2" "$rc" "conflict-files: exits 2 when the PR head cannot be resolved"
 assert_eq "" "$out" "conflict-files: prints nothing when it cannot determine"
 
 # ── (e) missing PR number -> exit 1 ─────────────────────────────────────────
@@ -164,7 +207,7 @@ printf '%s:1\n' "$$" > "$_lock_dir/pid"
 _release_pid=$!
 
 _lock_start="$(date +%s)"
-out="$(bash "$VCS" conflict-files 42 2>&1)"; rc=$?
+out="$(STUB_PR_HEAD_SHA="$HEAD_42" bash "$VCS" conflict-files 42 2>&1)"; rc=$?
 _lock_end="$(date +%s)"
 _lock_elapsed=$((_lock_end - _lock_start))
 

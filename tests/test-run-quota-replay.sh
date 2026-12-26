@@ -14,8 +14,10 @@ exec < /dev/null
 # A stage that hits the limit on every call would be replayed for ever: the 13th
 # agent call of a case ends the run (exit 64), so a broken run fails its asserts.
 mv "$GS/pipeline-agent.sh" "$GS/agent-stub.sh"
+cp "$TALOS_ROOT/scripts/pipeline-agent.sh" "$GS/agent-resolver.sh"
 cat > "$GS/pipeline-agent.sh" <<'TALOS_boundQr81wKc5Js'
 #!/usr/bin/env bash
+[ "$1" != --availability ] || exec bash "$(dirname "$0")/agent-resolver.sh" "$@"
 if [ "$1" != --base-profile ] && [ "$(grep -c '^agent ' "${STUB_DIR:?}/journal")" -ge 12 ]; then
   echo "agent stub: more than 12 agent calls" >&2; exit 64
 fi
@@ -182,7 +184,7 @@ assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-reviewer-
 fx "$DEV" "$END"
 quota developer.1 8; hook developer.2 "$OK"; say developer.2 "$PR_URL"
 printf 7 > "$STUB_DIR/probe.at"
-printf '%s\n' 'env -u TALOS_RUN_PID bash "'"$GS"'/talos-real.sh" next --issue 9 > "$d/second" 2>/dev/null' > "$STUB_DIR/probe"
+printf '%s\n' 'env -u TALOS_RUN_PID -u TALOS_RUN_STARTED -u TALOS_RUN_PROJECT -u TALOS_RUN_BASE_BLOB -u TALOS_RUN_POLICY -u TALOS_RUN_SEAL -u TALOS_RUN_DRAFT -u TALOS_RUN_QUEUE_CI -u TALOS_RUN_QUEUE_CI_NOTE bash "'"$GS"'/talos-real.sh" next --issue 9 > "$d/second" 2>/dev/null' > "$STUB_DIR/probe"
 TALOS_LEASE_TTL_S=4 TALOS_LEASE_RENEW_S=1 SCALE=1 run --issue 9 --max-iterations 1
 assert_contains "$(cat "$STUB_DIR/second" 2>/dev/null)" "action=wait reason=lease" "AC11 a second lease acquire fails during the wait" "$(cat "$ERR")"
 
@@ -364,6 +366,7 @@ hook developer.1 "$WORK"; hook developer.1 'printf "secret\n" >> key.pem'; quota
 run --issue 9
 assert_contains "$OUT" "stop reason=work-unsaved issue=9 path=" "AC21 the run stops work-unsaved" "$(cat "$ERR")"
 assert_eq "1 secret three $BR " "$RC $(tail -n 1 key.pem) $(tail -n 1 work.txt) $(git symbolic-ref -q --short HEAD) $(refs)" "AC21 exit 1, the edits are still in the checkout, no ref"
+assert_eq "9 NOT saved|" "$(handoff_wip)|$(refs)" "AC21 the status record says the work is not saved" "$(handoff_ended)"
 
 # AC33 an edit of a tracked file the repo allows is saved like any other.
 fx "$DEV" "$DEV" "$END"
@@ -414,9 +417,12 @@ assert_eq "developer developer" "$(agents)" "AC23 the run goes on once the row i
 _t="$(grep -c . "$STUB_DIR/ticks")"
 if [ "$_t" -le 3 ]; then pass "AC23 within a few ticks of the removal"; else fail "AC23 within a few ticks of the removal" "ticks: $_t"; fi
 
-# AC24 the first read of the base config after the wait fails once.
+# AC24 a quota replay uses the same base decision even if origin goes away.
 fx "$DEV" "$END"
 quota developer.1; hook developer.2 "$OK"; say developer.2 "$PR_URL"
+mkdir -p "$HOME/.talos"
+printf '{"agents":{"model":"first"}}' > "$HOME/.talos/talos.pipeline.json"
+hook developer.2 'bash "$(dirname "$0")/pipeline-config.sh" agents.model > "$d/replayed-model"'
 cat > "$SANDBOX/bin/git" <<'TALOS_gitQr81pLm5Tx'
 #!/bin/sh
 if [ "${1:-}" = ls-remote ] && [ -f "$STUB_DIR/ls-remote.fail" ]; then rm -f "$STUB_DIR/ls-remote.fail"; exit 128; fi
@@ -424,9 +430,12 @@ PATH="${PATH#*:}" exec git "$@"
 TALOS_gitQr81pLm5Tx
 chmod +x "$SANDBOX/bin/git"
 hook developer.1 ': > "$d/ls-remote.fail"'
+hook developer.1 'printf "%s" "{\"agents\":{\"model\":\"second\"}}" > "$HOME/.talos/talos.pipeline.json"'
 ( unset PIPELINE_CONFIG; run --issue 9 --max-iterations 1; printf '%s\n' "$OUT" > "$STUB_DIR/out" )
 rm -f "$SANDBOX/bin/git"
-assert_file_absent "$STUB_DIR/ls-remote.fail" "AC24 setup: the read failed once"
+assert_file_exists "$STUB_DIR/ls-remote.fail" "AC24 no second base lookup after the wait"
+assert_eq first "$(cat "$STUB_DIR/replayed-model" 2>/dev/null)" "the quota replay keeps the interrupted stage's model"
+rm -f "$HOME/.talos/talos.pipeline.json"
 assert_eq "developer developer 1" "$(agents) $(count '^next')" "AC24 the stage is still replayed" "$(cat "$ERR" "$STUB_DIR/out")"
 assert_eq "" "$(find "$SANDBOX/.git/talos" -name 'resume-*')" "AC24 no resume record is left"
 
@@ -460,6 +469,48 @@ _out="$(agent "You've hit your limit")"
 assert_contains "$_out" "note reason=quota-limit runner=claude reset=unread" "AC14 an unread reset is named"
 assert_contains "$_out" "provider-quota-exhausted retry_after_s=900" "AC14 an unread reset is 900 s"
 
+# #1736: have the real agent create the mark and the dispatch diagnostic.
+# The driver must replay the interrupted dispatch, not wait on a sibling at
+# restart or start a new pass through next.
+for _key in claude profile:work:claude; do
+  fx "$DEV" "$END"
+  if [ "$_key" != claude ]; then
+    base_cfg ', "agents":{"profile":"work","profiles":{"work":{"runner":"claude","model":"sonnet","mode":"native"}}}'
+  fi
+  agent "You've hit your limit" > "$STUB_DIR/quota.err"
+  mv .talos/providers.json "$STUB_DIR/mark"
+  hook developer.1 'cp "$d/mark" .talos/providers.json; cp "$d/quota.err" "$d/agerr"; printf 75 > "$d/agrc"'
+  hook developer.2 "$OK"; say developer.2 "$PR_URL"
+  # First change only a sibling, then remove the matching mark. Leave
+  # unrelated entries until restart; bound a broken global wait at tick 6.
+  export QUOTA_TEST_KEY="$_key"
+  cat > "$STUB_DIR/probe" <<'PROBE'
+python3 -I -c 'import json, os
+p = ".talos/providers.json"
+rows = json.load(open(p))
+row = rows[os.environ["QUOTA_TEST_KEY"]]
+rows.update({"profile:other:claude": row, "profile:work:pi": row})
+json.dump(rows, open(p,"w"))'
+echo 3 > "$d/probe.at"
+cat > "$d/probe" <<'REMOVE'
+python3 -I -c 'import json, os
+p = ".talos/providers.json"
+rows = json.load(open(p))
+del rows[os.environ["QUOTA_TEST_KEY"]]
+json.dump(rows, open(p,"w"))'
+touch "$d/reset"
+echo 6 > "$d/probe.at"
+echo 'rm -f .talos/providers.json; touch "$d/late"' > "$d/probe"
+REMOVE
+PROBE
+  SCALE=0.001 run --issue 9 --max-iterations 1
+  assert_contains "$(grep '^wait-retry ' "$ERR")" "file=$(pwd)/.talos/providers.json" "$_key watches the agent's file"
+  assert_file_exists "$STUB_DIR/reset" "$_key changing another connection does not wake the wait"
+  assert_file_absent "$STUB_DIR/late" "$_key removal wakes the wait despite other marks"
+  assert_eq "developer developer 1" "$(agents) $(count '^next')" "$_key replays the interrupted developer before routing" "$(cat "$ERR")"
+  unset QUOTA_TEST_KEY
+done
+
 # AC17 run --stop ends the wait within a tick; a later run in another worktree,
 # without --wait-retry, starts the developer on the saved work.
 fx "$DEV" "$DEV" "$END"
@@ -475,34 +526,45 @@ assert_eq "$BACK" "$(cat "$STUB_DIR/seen" 2>/dev/null)" "AC17 on the saved work,
 git worktree remove --force "$HOME/lane-1681"
 
 # AC32 a stage that does not start gives the work back: the ref is there again.
-fx "$DEV" "$DEV" "$END"
+# Issue 7's run ends first, and an owner's question holds 9 between its two stages.
+fx 'action=wait reason=owner issue=7 on=issue' "$DEV" 'action=wait reason=owner issue=9 on=issue' "$DEV" "$END"
+rn --issue 7 --max-iterations 1
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
 assert_eq "0 $REF" "$RC $(refs)" "AC32 without --wait-retry the work is saved and the run ends on the wait" "$OUT $(cat "$ERR")"
 assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=2" "AC32 on the same line as before"
+assert_eq "9 saved to a local ref" "$(handoff_wip)" "AC32 the status record's newest run is issue 9's, saved" "$(handoff_ended)"
+_hold="$(handoff_ended | grep 'On hold')"
+rn --issue 9 --max-iterations 1
+assert_eq "developer|9 saved to a local ref|$REF three" "$(agents)|$(handoff_wip)|$(refs) $(git show "$REF:work.txt" 2>/dev/null | tail -n 1)" \
+  "AC32 a restart the owner holds runs no stage, its record still says saved, and the ref has the work" "$(handoff_ended)"
+_held="$(handoff_ended | grep 'On hold')"
+if [ -n "$_held" ] && [ "$_held" != "$_hold" ]; then pass "AC32 and it says the issue is on hold"; else fail "AC32 and it says the issue is on hold" "before: $_hold | held: $_held"; fi
 mv "$SANDBOX/templates/prompts/developer.md" "$SANDBOX/developer.md.off"
 rn --issue 9 --max-iterations 1
 mv "$SANDBOX/developer.md.off" "$SANDBOX/templates/prompts/developer.md"
 assert_eq "developer $REF |" "$(agents) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC32 a prompt that cannot be rendered: no stage, the work saved again" "$(cat "$ERR")"
 
-# AC32 and so does one whose agent fails, whatever it exits with; only a stage
-# that changed the config leaves its checkout to the operator.
+# AC32 and so does one whose agent fails, whatever it exits with, a stage that
+# changed the config included (#1687).
 for _case in 69:provider-failed 75:provider-failed 1:dispatch-failed 70:dispatch-failed 78:config-mutated; do
   fx "$DEV" "$DEV" "$END"
   hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
   hook developer.2 'printf "pipeline-agent: ended\n" > "$d/agerr"; printf '"${_case%%:*}"' > "$d/agrc"'; hook developer.2 "$SEEN"
   rn --issue 9 --max-iterations 1
   assert_contains "$OUT" "reason=${_case#*:}" "AC32 the agent ends ${_case%%:*}: the run stops as before" "$(cat "$ERR")"
-  _want="$BACK $REF |"; [ "${_case%%:*}" != 78 ] || _want="$BACK  M|A|$BR"
-  assert_eq "$_want" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
-    "AC32 the agent ends ${_case%%:*}: $([ "${_case%%:*}" = 78 ] && echo 'the checkout is left as it is' || echo 'the work is saved again, the checkout is clean')" "$(cat "$ERR")"
+  assert_eq "$BACK $REF |" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
+    "AC32 the agent ends ${_case%%:*}: the work is saved again, the checkout is clean" "$(cat "$ERR")"
+  assert_eq "9 saved to a local ref|$REF" "$(handoff_wip)|$(refs)" "AC32 the agent ends ${_case%%:*}: the status record agrees" "$(handoff_ended)"
 done
 # AC32 and when it cannot be saved again, the run says where it is.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
+assert_eq "9 saved to a local ref|$REF" "$(handoff_wip)|$(refs)" "AC32 setup: the first run's record says saved" "$(handoff_ended)"
 hook developer.2 'printf "secret\n" >> key.pem; printf "pipeline-agent: ended\n" > "$d/agerr"; printf 1 > "$d/agrc"'
 rn --issue 9 --max-iterations 1
 assert_eq "path=$(pwd)|1|three secret|" "$(sed -n 's/^talos.sh run: work-unsaved issue=9 //p' "$ERR")|$(grep -c 'key.pem' "$ERR")|$(tail -n 1 work.txt) $(tail -n 1 key.pem)|$(refs)" \
   "AC32 work that cannot be saved again stays, named once with its path" "$OUT $(cat "$ERR")"
+assert_eq "9 NOT saved|" "$(handoff_wip)|$(refs)" "AC32 the newest record says not saved, whatever the older run's says" "$(handoff_ended)"
 # AC32 and one that `run --stop --now` ends: a TERM to the run's own process group.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
@@ -510,6 +572,15 @@ hook developer.2 "$OK"; hook developer.2 "$SEEN"
 hook developer.2 '[ "$(ps -o pgid= -p "$$" | tr -d " ")" != "$TALOS_RUN_PID" ] || { echo TERM >> "$d/journal"; kill -TERM -- "-$TALOS_RUN_PID"; sleep 20; }'
 rn --issue 9 --max-iterations 1
 assert_eq "1 $BACK $REF |" "$(count '^TERM$') $(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC32 the run is ended while the stage works: the work is saved again" "$(cat "$ERR")"
+# The same recovery path, interrupted through the run's own control channel.
+fx "$DEV" "$DEV" "$END"
+hook developer.1 "$WORK"
+hook developer.1 'folder="${TALOS_LANE_STOP%/stop}"; bash "$d/../gs/talos.sh" run --stop "${folder##*/}" --now; sleep 10'
+hook developer.2 "$OK"; hook developer.2 "$SEEN"; say developer.2 "$PR_URL"
+rn --issue 9 --max-iterations 1
+assert_eq "$REF" "$(refs)" "Stop now retained the developer's work"
+rn --issue 9 --max-iterations 1
+assert_eq "$BACK" "$(cat "$STUB_DIR/seen" 2>/dev/null)" "the next run restores the interrupted developer edits"
 # AC32 and one the provider's rate limit stops between the restore and the agent.
 fx "$REV" "$REV" "$END"
 say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'

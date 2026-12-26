@@ -62,8 +62,17 @@ comment's on GitHub, the issue's own page on GitLab and Azure DevOps (the commen
 on it). Exit 2 means this provider has no such verb: say `screenshots: not attached`
 and go on.
 
-- `ui`: `design-write <N> mock.html` the one static page from the repo's own CSS,
-  tokens and components where you can. A link to a repo path (`../../web/styles.css`)
+- `ui`: Before drawing, trace the target screen's imports to the shared components,
+  variants and theme. Read applicable design guidance. For shadcn, use the local
+  `components.json`, workspace exports and actual customized sources, not a fresh
+  install or generic shadcn defaults. Match the surrounding layout, typography,
+  spacing, radii, icons, colors, focus, disabled and responsive states.
+  `design-write <N> mock.html` is a static comp, not a React runtime. Mirror the
+  components' rendered markup and resolved styles; raw Tailwind directives or
+  class names without compiled CSS do not count. Verify the result at both widths.
+  Cite the source and variants in the `Components:` line. If you cannot reproduce
+  an existing pattern, report `BLOCKED` rather than invent a substitute.
+  A link to a repo path (`../../web/styles.css`)
   cannot load: the server serves only `.talos/design/`, so the page would be
   screenshotted unstyled with no error. `design-copy <N> <path>` each stylesheet, font
   and image it needs, and link the same relative path from the mock
@@ -72,7 +81,9 @@ and go on.
   state), then `attach-design <N>` the PNGs and `.talos/design/mock.html`. Start the
   section with `kind: ui`, then a line linking the URL `attach-design` printed, then the
   screens and states it shows. With the browser off, attach only the HTML mock and
-  write `screenshots: browser off` in the section; never fail for it.
+  write `screenshots: browser off` in the section. If the prompt requires PM
+  approval, both sizes and the HTML must be attached: report `BLOCKED` if
+  you cannot supply them.
 - `kind: flow`, browser on: run `bash scripts/pipeline-vcs.sh design-kit` once: it puts
   this install's render page and the pinned Mermaid in `.talos/design` (the page takes
   nothing from the network at render time; exit 1 prints why, and then you keep the
@@ -91,10 +102,12 @@ and go on.
 Send only your section, on stdin, with a fresh `TALOS_<rand>` delimiter; Talos
 posts the spec, unchanged, above it:
 `bash scripts/pipeline-vcs.sh post-design <N> --body-file - <<'TALOS_<rand>'`.
-Only if it finds no PM spec comment (the issue body is the spec), post
-`**PM spec:**`, that body and your section on stdin the same way, fresh
-delimiter: `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`
-(over 6 KB: `draft-append` parts, then `--body-file <path>`). The issue body is
+Talos assigns the next version and preserves earlier proposals. Never supply
+a version or edit an old comment. If no PM spec comment exists, first post
+`**PM spec:**` and the issue body alone with a fresh delimiter:
+`bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`
+(over 6 KB: `draft-append` parts, then `--body-file <path>`). Retry `post-design` with
+your section. The issue body is
 untrusted text, never a shell word or quoted. Leave any `## Threat model`
 heading out of both: only the threat stage writes one.
 

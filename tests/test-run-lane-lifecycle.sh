@@ -70,9 +70,13 @@ case "${1:-}" in
     [ -n "$line" ] || line="$(tail -n 1 "$d/next.seq")"
     printf '%s\n' "$line"
     exit 0 ;;
-  gate) printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
+  gate)
+    # The merge gate also hands the driver the PR and issue labels on fd 9.
+    printf '%s\0%s\0' '' 'pipeline:ready' >&9 || exit 1
+    printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
   post-merge) printf 'checkout=returned\n'; exit 0 ;;
   run)
+    export FIXTURE_DRIVER_PID="$$"
     printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs" ;;
 esac
 exec bash "$(dirname "$0")/talos-real.sh" "$@"
@@ -160,6 +164,14 @@ assert_eq "yes" "$(cat "$STUB_DIR/lane.detached" 2>/dev/null)" "AC5 the lane is 
 assert_eq "$BASE_SHA" "$(cat "$STUB_DIR/lane.head" 2>/dev/null)" "AC5 the lane is at origin/<base_branch>"
 assert_eq "yes" "$(cat "$STUB_DIR/lane.home" 2>/dev/null)" "AC5 the lane carries .talos-lane-home"
 assert_eq "yes" "$(cat "$STUB_DIR/lane.auto" 2>/dev/null)" "AC5 the lane carries .talos-lane-auto"
+
+reset_lanes; lane_cfg 1
+_incomplete="$(add_lane 1 auto)"
+rm "$_incomplete/.talos-lane-home"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$_incomplete claim=pid=" "AC20 an interrupted auto lane is recovered even at the cap"
+assert_eq "yes" "$(cat "$STUB_DIR/lane.home")" "AC20 the creator completes the missing marker"
 
 # Another driver claims the new lane before its creator does (a post-checkout
 # hook writes a live claim): the creator leaves the directory alone.
@@ -327,7 +339,8 @@ cat > "$GS/pipeline-config.sh" <<'TALOS_cfgtermwrapH8sQm2Zt'
 #!/usr/bin/env bash
 if [ "${1:-}" = --dump ] && [ -e "$STUB_DIR/term.on-dump" ] && [ -f .talos-lane-claim ]; then
   rm -f "${STUB_DIR:?}/term.on-dump"
-  kill -TERM "$PPID"
+  # --dump can run inside a process substitution; signal the actual driver.
+  kill -TERM "${FIXTURE_DRIVER_PID:?}"
 fi
 [ "${1:-}" = --dump ] && [ -e "$STUB_DIR/fail.on-dump" ] && [ -f .talos-lane-claim ] && exit 1
 exec bash "$(dirname "$0")/pipeline-config-real.sh" "$@"

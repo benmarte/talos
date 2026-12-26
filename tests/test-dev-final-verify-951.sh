@@ -126,7 +126,6 @@ assert_contains "$(cat "$PF")" "make verify-all" "AC2 the verify list is in the 
 assert_eq "1" "$(grep -Fxc -- "$MARK" "$TALOS_ROOT/templates/prompts/developer.md")" "AC3 developer.md carries the FINAL_VERIFY_LINE marker on its own line"
 assert_eq "1" "$(sed -n '/^_TALOS_PROMPT_NAMES=/,/"$/p' "$TALOS_ROOT/scripts/talos.sh" | grep -c 'FINAL_VERIFY_LINE')" "AC3 _TALOS_PROMPT_NAMES allows FINAL_VERIFY_LINE"
 assert_contains "$(cat "$TALOS_ROOT/agents/developer.md")" "Final verification:" "AC3 agents/developer.md names the Final verification line"
-assert_contains "$(cat "$TALOS_ROOT/agents/developer.md")" "CI is the full run" "AC3 agents/developer.md says CI is the full run"
 assert_contains "$(cat "$TALOS_ROOT/docs/reference.md")" "Final verification: Tests: files only" "AC3 docs/reference.md names the mode line"
 assert_contains "$(grep '^| `verify.dev_tests` | none' "$TALOS_ROOT/docs/reference.md")" "merge.required_checks" "AC3 the verify.dev_tests row names merge.required_checks"
 assert_contains "$(grep '^| `verify.qa_mode` | derived' "$TALOS_ROOT/docs/reference.md")" "developer" "AC3 the verify.qa_mode row names the developer"

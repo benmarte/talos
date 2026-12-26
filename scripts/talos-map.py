@@ -22,6 +22,12 @@ pipeline-meta.sh keeps. No network, no provider call, no LLM. Writes
 served fleet view reads), and prints `map=<path>`. The registry's
 read-modify-write runs under an exclusive flock on <home>/maps/index.json.lock.
 
+A pinned run finds its project settings through the registry (_checkout_slug in
+pipeline-config.sh), so it is written 0600 whatever the umask, and three things
+are refused (exit 1, a line on stderr, the registry left as it is): one that
+run would not trust or that is a symlink, one that does not parse or repeats a
+key, and a second slug for a checkout that already has one.
+
 Every value from a record is HTML-escaped; the page has no script and no
 external asset, and reloads itself with a meta refresh (#877). Stdlib only.
 """
@@ -35,8 +41,11 @@ import html
 import json
 import os
 import re
+import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -82,16 +91,6 @@ REG_NEEDS = 3               # the registry keeps this many Needs you rows
 
 def esc(v):
     return html.escape("" if v is None else str(v), quote=True)
-
-
-def read_state(path):
-    try:
-        with open(path) as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else None
-    except (OSError, ValueError):
-        return None
-
 
 
 class Links:
@@ -295,8 +294,10 @@ class MapPage(Judge):
         self.profile = str(getattr(a, "profile", "") or "").strip()
         self.profiles = [one for one in str(getattr(a, "profiles", "") or "").split(",") if one]
         # A page the dashboard builds on request (#1415); the saved file is not one.
-        self.live, self.env, self.ask = False, None, None
-        self.read_records(read_events(a.events), read_snapshot(a.state), os.path.join(os.path.dirname(a.state), "lanes"),
+        self.live, self.show = False, None
+        self.snapshots = {}
+        self.log_events = () if a.missing_titles else read_events(a.events, self.snapshots)
+        self.read_records(self.log_events, read_snapshot(a.state), os.path.join(os.path.dirname(a.state), "lanes"),
                           parse_stage_timeouts(a.stage_timeouts), now)
         snap = self.snap
         # Priority tiers, from the snapshot's own map. The collect's covers the
@@ -331,7 +332,7 @@ class MapPage(Judge):
 
     # ── the header and the tiles ─────────────────────────────────────────────
 
-    def header_html(self):
+    def header_html(self, deck):
         now, run, lanes = self.now, self.run, self.lanes
         self.going = self.run_is_going()
         if self.going:
@@ -341,20 +342,22 @@ class MapPage(Judge):
                 " · started %s ago" % talos_ui.since(dur((now - began).total_seconds()), began, "words", self.live)
                 if began else "")
         else:
-            if run.get("end"):
+            failure = self.run_failure()
+            if failure:  # the reason alone: its detail stays in the terminal
+                why = "last run ended: <code>stop reason=%s</code>" % esc(failure)
+            elif run.get("end"):
                 why = "last run ended: <code>%s</code>" % esc(str(run.get("end"))[:300])
             elif run.get("active"):
                 why = "last run ended (no end line: it stopped without one)"
             else:
                 why = "no run recorded"
-            pill = '<span class="pill idle"><span class="dot"></span>Idle · %s</span>' % why
+            pill = '<span class="pill idle"><span class="dot"></span>%s · %s</span>' % (
+                "Failed" if failure else "Idle", why)
         # Order (#1339): brand, project switcher, title, run pill, tabs and the
         # profile control on the left; the updated meta and the theme switch
         # (last) on the right, where .meta's auto margin pushes them.
-        deck = getattr(self, "deck", None)
         mark = talos_mission_control.mark
-        lanes_chip = talos_mission_control.lanes_piece(
-            len(deck.lanes()) if deck else len(lanes), deck.max_lanes() if deck else 4)
+        lanes_chip = talos_mission_control.lanes_piece(len(deck.lanes()), deck.max_lanes())
         # The literal <header> stays: the page's tests read the header block by
         # it. The contents wrapper is display:contents, so the flex layout of
         # header{...} is unchanged.
@@ -554,6 +557,8 @@ class MapPage(Judge):
             tag = '<span class="tag run">%s%s</span>' % (
                 esc("QA" if stage == "qa" else stage), " · running " + talos_ui.since(
                     esc(dur((self.now - began).total_seconds())), began, "words", self.live) if began else "")
+        if n in self.ci_waits:
+            tag = '<span class="tag">waiting for CI</span>'
         last = self.last_line(n)
         return '<div class="row"><div>%s%s%s</div>%s</div>' % (
             self.head(n), sub_line(tag, "fix round %d" % self.rounds[n] if self.rounds.get(n) else "", self.pr_text(n), esc(self.tok_text(n)), stale),
@@ -742,23 +747,24 @@ class MapPage(Judge):
     def render(self):
         """The page body: header, the Mission Control deck (#1359), note, tiles,
         next step, the main column and the aside."""
-        self.deck = talos_mission_control.Deck(
+        deck = talos_mission_control.Deck(
             self.a.home, self.now, only=self.slug,
             roots={self.slug: self.a.root or self.a.repo or os.getcwd()},
             events=self.a.events, state=os.path.dirname(self.a.state),
             config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None,
             links=lambda p: self.links, titles=self.a.titles or "",
-            env_of=(lambda slug: self.env) if self.env is not None else None, ask=self.ask, live=self.live)
-        header, note = self.header_html(), self.note_html()
+            page=self, live=self.live)
+        deck.controls = getattr(self, "controls", ())
+        header, note = self.header_html(deck), self.note_html()
         column = "".join(self.part("map-" + name, section()) for name, section in (
             ("needs", self.needs_section), ("flight", self.flight_section), ("queue", self.queue_section),
             ("merged", self.merged_section)))
         nxt_bar = self.next_bar()
         aside = self.aside_html()
         tiles = self.tiles_html()  # after the aside: it reads the spend the aside computed
-        return "".join([header, self.deck.dashboard_parts(), '<div class="mc-below">',
+        return "".join([header, deck.dashboard_parts(), '<div class="mc-below">',
                         self.part("map-note", note), self.part("map-tiles", tiles), self.part("map-next", nxt_bar),
-                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"])
+                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"]), deck.projects
 
     def facts(self):
         """What a card, or a redraw from outside the checkout, needs (#903): the
@@ -796,6 +802,108 @@ def page_name(reg, slug):
     return fname
 
 
+class RegistryRefused(Exception):
+    """The registry was left as it is; the message says why and what to do.
+    `talos.sh map` shows it, so it never carries unchecked registry content."""
+
+
+def unique_keys(entries):
+    """An object with one key twice is refused at any depth, as a pinned run
+    does (_unique): a rewrite would keep one of them and hide the other."""
+    data = dict(entries)
+    if len(data) != len(entries):
+        raise ValueError("duplicate key")
+    return data
+
+
+def read_registry(path):
+    """The registry a write starts from; {} when there is none. The file must
+    pass the check a pinned run makes (_read_trusted in pipeline-run-policy.py):
+    the write replaces it with a private file, which would otherwise pass off
+    entries another account could have written as the user's own. A symlink is
+    refused even when the user owns it: the write would replace the link."""
+    shown = shlex.quote(path) if path.isprintable() else "<TALOS_HOME>/maps/index.json"
+    try:
+        link = os.lstat(path)
+        if stat.S_ISLNK(link.st_mode):
+            raise RegistryRefused("the registry %s is a symbolic link; check the file it points to, put a regular file "
+                                  "you own in its place, then retry" % shown)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise RegistryRefused("cannot open the registry %s (%s); fix or move it, then retry" % (shown, type(error).__name__))
+    try:
+        info = os.fstat(fd)
+        if not os.path.samestat(link, info):
+            raise RegistryRefused("the registry %s changed while it was opened; retry" % shown)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise RegistryRefused("the registry %s is not a regular file you own; inspect it and move it away, then retry" % shown)
+        if info.st_mode & 0o022:
+            raise RegistryRefused("the registry %s is group- or world-writable; check its entries, then run: chmod go-w %s"
+                                  % (shown, shown))
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            raw = f.read()
+    finally:
+        os.close(fd)
+    try:
+        reg = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        reg = None
+    if not isinstance(reg, dict):
+        raise RegistryRefused("the registry %s is not a JSON object with unique keys; repair it or move it away, then retry"
+                              % shown)
+    return reg
+
+
+def write_registry(path, reg):
+    """Replace the registry in one step with a file only the user can read or
+    write: mkstemp creates it 0600 under any umask, by a name nobody else has."""
+    fd, tmp = tempfile.mkstemp(prefix="index.json.", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(reg, indent=1, sort_keys=True))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def other_slugs(reg, slug, root):
+    """The other slugs registered for the checkout at root, compared as
+    _checkout_slug does. Only a real checkout can bind a run to its entry."""
+    if not root or not os.path.lexists(os.path.join(root, ".git")):
+        return []
+    main = os.path.realpath(root)
+    roots = {k: v.get("root") for k, v in reg.items() if k != slug and isinstance(v, dict)}
+    return sorted(k for k, r in roots.items() if isinstance(r, str) and r and os.path.realpath(r) == main)
+
+
+def bound_elsewhere(entry, root):
+    """Whether a registry entry names a checkout other than root, compared as
+    _checkout_slug does. One that is gone still counts: it may be on a volume
+    that is not mounted, and only a person can say that it moved."""
+    bound = entry.get("root") if isinstance(entry, dict) else None
+    if not bound:
+        return False
+    return not (root and isinstance(bound, str) and os.path.realpath(bound) == os.path.realpath(root))
+
+
+def conflict(slug, others):
+    # A key is the file's own text: one that is no slug is never printed, and
+    # --forget would not take it.
+    if not all(re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+", k) for k in others):
+        return RegistryRefused(
+            "this checkout is already registered under a key that is not a repository slug, so %s was not registered. "
+            "With no run going, inspect maps/index.json under TALOS_HOME and remove that entry, then map again." % slug)
+    return RegistryRefused(
+        "this checkout is already registered as %s, so %s was not registered. If the repository was renamed: with no "
+        "run going, check that the old entry's root is this checkout, run %s, then map again. Settings under "
+        "projects.<old slug> in the user file are not moved; rename that key yourself."
+        % (", ".join(others), slug, " and ".join("`talos.sh map --forget %s`" % k for k in others)))
+
+
 def publish(page, body, facts):
     """Write the page and update the registry under <home>/maps. The registry is
     the list of every repository rendered under this home, and the served fleet
@@ -809,7 +917,24 @@ def publish(page, body, facts):
     os.makedirs(maps, exist_ok=True)
     reg_path = os.path.join(maps, "index.json")
     with registry_lock(os.path.join(maps, "index.json.lock")) as locked:
-        reg = read_state(reg_path) or {}
+        reg = read_registry(reg_path)
+        # One checkout, one slug: a pinned run stops on two, and which of them
+        # holds the user's settings is not for a changed origin to decide. A
+        # slug no entry has still gets its page, which binds nothing.
+        others = other_slugs(reg, slug, a.root)
+        if others:
+            if slug not in reg:
+                write(os.path.join(maps, page_name(reg, slug)), doc("Talos map: " + slug, scrub(body), refresh=True))
+            raise conflict(slug, others)
+        # An automatic redraw in a second clone must not move the binding: the
+        # registered clone's run would stop and this one would gain its
+        # settings. Only an explicit `map` outside a run may move a binding.
+        if a.root and bound_elsewhere(reg.get(slug), a.root):
+            if not a.rebind:
+                return
+            if os.environ.get("TALOS_RUN_PID"):
+                raise RegistryRefused("%s is registered to another checkout, and a run may not move it. "
+                                      "Outside the run, map again from the checkout to register." % slug)
         fname = page_name(reg, slug)
         path = os.path.join(maps, fname)
         write(path, doc("Talos map: " + slug, scrub(body), refresh=True))
@@ -817,16 +942,16 @@ def publish(page, body, facts):
             reg[slug] = dict(facts, file=fname, updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                              line="%d merged · %d in flight · %d stuck · %d not started"
                                   % (counts["Done"], counts["In progress"], counts["Stuck"], counts["Not started"]))
-            write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
+            write_registry(reg_path, reg)
         drop_legacy_index(maps)
     if locked:
-        save_fleet(a, maps, now)
+        save_fleet(a, maps, now, page.snapshots)
     else:
         sys.stderr.write("talos-map: registry busy, not updated (no lock within %d s)\n" % LOCK_WAIT_S)
     print("map=" + path)
 
 
-def save_fleet(a, maps, now):
+def save_fleet(a, maps, now, snapshots):
     """<maps>/fleet.html (#1440): the fleet view `/` of `talos.sh ui` in saved
     form, from the same Deck, for the Buzz plugin to frame. It is a map page in
     kind (the CSP meta, no script, a reload) without the forms. A failure here
@@ -835,7 +960,7 @@ def save_fleet(a, maps, now):
         scripts = a.scripts or os.path.dirname(os.path.abspath(__file__))
         deck = talos_mission_control.Deck(
             a.home, now, config_sh=os.path.join(scripts, "pipeline-config.sh"),
-            links=lambda p: links_of(p.root, p.cfg), live=False, saved=True)
+            links=lambda p: links_of(p.root, p.cfg), live=False, saved=True, snapshots=snapshots)
         write(os.path.join(maps, "fleet.html"), doc("Talos projects", scrub(deck.saved_fleet_parts()), refresh=True))
     except Exception as error:  # the map itself is already written
         sys.stderr.write("talos-map: fleet page not written (%s)\n" % type(error).__name__)
@@ -847,6 +972,8 @@ def main(argv):
               "root", "config", "profile", "profiles"):
         ap.add_argument("--" + k, default="")
     ap.add_argument("--missing-titles", action="store_true")
+    ap.add_argument("--publish-lane", action="store_true")
+    ap.add_argument("--rebind", action="store_true")
     ap.add_argument("--forget", default=None)
     a = ap.parse_args(argv)
     if a.forget is not None:
@@ -859,12 +986,22 @@ def main(argv):
         return 1
     now = clock()
     page = MapPage(a, slug, title_key, links, provider, now)
+    if a.publish_lane and not (provider == "azure" and "@" in a.azure_org):
+        # The map has already stripped the origin credentials and resolved the
+        # canonical project slug. Do not publish other runs in this common dir.
+        owner = os.environ.get("TALOS_RUN_PID")
+        for lane in page.lanes:
+            if str(lane["pid"]) == owner:
+                with contextlib.suppress(OSError, ImportError):
+                    import talos_fleet
+                    talos_fleet.publish(slug, lane)
+                break
     if a.missing_titles:
         for n in page.missing_titles():
             print(n)
         return 0
     page.judge()
-    body = page.render()
+    body, _ = page.render()
     publish(page, body, page.facts())
     return 0
 
@@ -903,14 +1040,14 @@ def forget(a):
         if not locked:
             sys.stderr.write("talos-map: registry busy, nothing forgotten (no lock within %d s)\n" % LOCK_WAIT_S)
             return 1
-        reg = read_state(reg_path) or {}
+        reg = read_registry(reg_path)
         if slug not in reg:
             sys.stderr.write("talos-map: unknown project\n")
             return 2
         del reg[slug]
-        write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
+        write_registry(reg_path, reg)
         drop_legacy_index(maps)
-    save_fleet(a, maps, clock())
+    save_fleet(a, maps, clock(), snapshots={})
     print("forgot=" + slug)
     return 0
 
@@ -978,15 +1115,14 @@ def doc(title, body, refresh=False, stamp=None):
             '</head><body%s><div class="wrap">%s</div></body></html>\n' % (meta, esc(title), css, script, data, body))
 
 
-def served_page(slug, root, home, env, ask, stamp):
+def served_page(slug, root, home, env, ask, stamp, shared=(), controls=()):
     """(page, projects): the dashboard of the checkout at root, built from its
     records as they are now (#1415), with what `talos.sh map` would pass for
     them. The config answers come from `ask(argv, root, env)`, the server's kept
     ones. Nothing is written to the registry or the saved page."""
     scripts = os.path.dirname(os.path.abspath(__file__))
-    done = ask(["bash", os.path.join(scripts, "pipeline-config.sh"), "--show", "--profiles"], root, env)
-    fields = (line.split("\t") for line in (done[1].splitlines() if done and done[0] == 0 else []))
-    show = {one[0]: one[1] for one in fields if len(one) == 3}
+    shown = talos_mission_control.show_map(root, env=env, ask=ask, profiles=True)
+    show = {key: value for key, (value, _) in shown.items()}
     try:
         remote = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=10).stdout.strip()
@@ -1000,20 +1136,26 @@ def served_page(slug, root, home, env, ask, stamp):
         "%s=%s" % (role, show.get("agents.roles.%s.stage_timeout_s" % role, ""))
         for role in talos_mission_control.DEFAULT_FLOW]
     a = argparse.Namespace(
-        events=talos_mission_control.events_log(state, {k: (v, "") for k, v in show.items()}),
+        events=talos_mission_control.events_log(state, shown), missing_titles=False,
         state=os.path.join(state, "state.json"), home=home, root=root, repo="", config="", scripts=scripts,
         titles=talos_mission_control.titles_dir(), stage_timeouts=",".join(timeouts),
         profile=show.get("agents.profile", ""), profiles=show.get("sources.profiles", ""))
     page = MapPage(a, slug, title_key, links, provider, talos_mission_control.now_utc())
-    page.live, page.env, page.ask = True, env, ask
+    page.live, page.show = True, shown
+    page.controls = controls
+    if shared:
+        page.include_lanes(shared)
     page.judge()
-    body = page.render()
-    return doc("Talos map: " + slug, scrub(body), stamp=stamp), page.deck.projects
+    body, projects = page.render()
+    return doc("Talos map: " + slug, scrub(body), stamp=stamp), projects
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
+    except RegistryRefused as e:
+        sys.stderr.write("talos-map: registry refused: %s\n" % e)  # the prefix _talos_map_shown lets through
+        sys.exit(1)
     except Exception as e:  # never a traceback on the driver's output
         sys.stderr.write("talos-map: %s\n" % type(e).__name__)
         sys.exit(1)

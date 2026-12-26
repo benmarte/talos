@@ -34,17 +34,17 @@ jobs:
         run: bash tests/run-tests.sh --count-only --base-ref origin/main
 
   # The full suite on macOS, nightly. tests.yml runs ubuntu only, so the required
-  # `test (ubuntu-latest)` check never waits on a macOS shard (830-1,380 s each);
-  # macOS drift is caught here, the next night, instead of on the push (#970).
+  # `test (ubuntu-latest)` check never waits on a macOS shard; macOS drift
+  # is caught here, the next night, instead of on the push (#970).
   macos:
     name: macos shard ${{ matrix.shard }}
     strategy:
       # Let every shard finish: a red shard should still report its own failures.
       fail-fast: false
       matrix:
-        # 6, not the 4 of tests.yml: the macOS runner is slow enough that a
-        # quarter of the suite can pass the 30 minutes below (#1125).
-        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
+        # The 10-way split hit the 30-minute limit on two hosted runners.
+        # Keep that limit and the full suite; reduce the load per Mac.
+        shard: ['1/20', '2/20', '3/20', '4/20', '5/20', '6/20', '7/20', '8/20', '9/20', '10/20', '11/20', '12/20', '13/20', '14/20', '15/20', '16/20', '17/20', '18/20', '19/20', '20/20']
     # A hung test must cost half an hour, not GitHub's 6-hour default.
     timeout-minutes: 30
     runs-on: macos-latest
@@ -76,8 +76,11 @@ jobs:
           (cd "${RUNNER_TEMP}" && grep " ${tarball}\$" checksums.txt | shasum -a 256 -c -)
           tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}" actionlint
           echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
+      # --timings: per-file seconds on this runner, printed once the shard's files
+      # have all run (a shard cut off by the timeout prints none). Evidence only:
+      # tests/timings.txt holds the ubuntu runners' times.
       - name: Run test shard
-        run: bash tests/run-tests.sh --no-cache --quiet --shard ${{ matrix.shard }}
+        run: bash tests/run-tests.sh --no-cache --quiet --timings --shard ${{ matrix.shard }}
 
   # Roadmap 3.3: a real gh/REST run against a dedicated sandbox repo, so
   # schema drift in GitHub's responses or gh CLI output fails here instead of

@@ -52,6 +52,39 @@ TALOS_COMMANDS=(pipeline setup)
 # comment below).
 TALOS_APPROVAL_ROLES=(qa reviewer security adversarial docs)
 
+# Parse one required-roles answer. A waiver is only a disjoint, well-formed
+# no-match or partial decision at the revision being judged. A partial one
+# (roles.independent_risk) names the paths that matched and never skips the
+# reviewer. Callers ignore all fields on failure, leaving every enabled
+# approval required.
+talos_review_decision() {
+  local _list _name _commas _seen=","
+  case "$1" in *$'\n'*) return 1 ;; esac
+  [[ "$1" =~ ^required-roles\ head=([0-9a-f]{40}|[0-9a-f]{64})\ roles=([a-z,-]+)\ skipped=([a-z,-]+)\ reason=([a-z-]+)\ matched=(.*)\ matched_count=([0-9]+)$ ]] || return 1
+  _RR_HEAD="${BASH_REMATCH[1]}"; _RR_ROLES="${BASH_REMATCH[2]}"; _RR_SKIPPED="${BASH_REMATCH[3]}"
+  _RR_REASON="${BASH_REMATCH[4]}"; _RR_MATCHED="${BASH_REMATCH[5]}"; _RR_COUNT="${BASH_REMATCH[6]}"
+  [ -z "${2:-}" ] || [ "$_RR_HEAD" = "$2" ] || return 1
+  if [ "$_RR_REASON" = partial ]; then
+    case ",$_RR_SKIPPED," in ,-, | *,reviewer,*) return 1 ;; esac
+    case "$_RR_MATCHED" in '' | - | ,* | *, | *,,*) return 1 ;; esac
+    # The resolver refuses a list of 3000 files or more.
+    [[ "$_RR_COUNT" =~ ^([1-9][0-9]{0,2}|[12][0-9]{3})$ ]] || return 1
+    # At most 20 paths are listed. A path may itself hold a comma.
+    _commas="${_RR_MATCHED//[!,]/}"
+    [ "$((${#_commas} + 1))" -ge "$((_RR_COUNT < 20 ? _RR_COUNT : 20))" ] || return 1
+  else
+    [ "$_RR_SKIPPED" = - ] || [ "$_RR_REASON:$_RR_MATCHED:$_RR_COUNT" = no-match:-:0 ] || return 1
+  fi
+  for _list in "$_RR_ROLES" "$_RR_SKIPPED"; do
+    case "$_list" in -) continue ;; ,* | *, | *,,*) return 1 ;; esac
+    for _name in ${_list//,/ }; do
+      case "$_name" in reviewer | security | adversarial) ;; *) return 1 ;; esac
+      case "$_seen" in *",$_name,"*) return 1 ;; esac
+      _seen="$_seen$_name,"
+    done
+  done
+}
+
 # ── Labels ─────────────────────────────────────────────────────────────────
 # Format: "name|color|description" (pipe-delimited -- label names contain
 # ':', so a pipe is the field separator). This is the shape
@@ -66,6 +99,7 @@ TALOS_STAGE_LABELS=(
   "pipeline:review|fbca04|PR open — QA then reviewer/security/docs"
   "pipeline:approved|0e8a16|All stages passed — orchestrator merges when CI is green"
   "pipeline:blocked|b60205|Halted — a human needs to act (see comments)"
+  "pipeline:spec-unusable|b60205|With pipeline:blocked: parked on its own spec, holds no other issue"
   "pipeline:needs-owner|d93f0b|Waiting on an owner decision — the marker comment holds the question"
   "pipeline:merged|fbca04|Merged, but the issue close failed — the next sweep retries it"
   "pipeline:epic-decomposed|c5def5|Epic split into sub-issues — never routed to developer"
@@ -111,6 +145,9 @@ TALOS_MISC_LABELS=(
   "p0|b60205|Priority: critical — dispatched first"
   "p1|d93f0b|Priority: high"
   "p2|fbca04|Priority: normal"
+  "design:review|fbca04|Set by Talos: this design waits for an approver (design.approval: owner)"
+  "design:approved|0e8a16|Added by a design approver: build this design. Only an account in design.approvers counts"
+  "design:changes|d93f0b|Added by a design approver: change this design as a comment says"
   "talos:findings|c5def5|Pipeline-filed review findings: the queue skips it until removed; next --issue still runs it"
 )
 
@@ -123,6 +160,7 @@ TALOS_MISC_LABELS=(
 TALOS_MARKERS=(
   talos:approval
   talos:attempt
+  talos:refused          # the comment of a round a ceiling refused (#1688); no reader
   talos:needs-owner
   talos:reviewed
   talos:test-budget
@@ -152,11 +190,13 @@ TALOS_MARKERS=(
   talos:qa-evidence
   talos:design           # the designer's picture comment on an issue (#1659)
   talos:design-state     # that comment's hidden state, the renderer's input (#1661)
+  talos:pm-design        # PM decision on one revision of the issue's proposal
+  talos:owner-design     # the request for an owner's design decision; explains, never approves
   talos:queue
   talos:spec
   talos:test-audit
   talos:agent            # last line of a Claude agents dir copy install.sh wrote (#1616)
-  talos:killed           # a developer/docs stage killed by a signal was checkpointed (#1682)
+  talos:killed           # the work of a developer/docs stage killed by a signal was saved (#1682)
 )
 
 # ── Branch prefixes ────────────────────────────────────────────────────────

@@ -72,6 +72,9 @@ git clone -q "$ORIGIN" "$DRV" 2>/dev/null
 git -C "$DRV" config user.email t@talos.invalid
 git -C "$DRV" config user.name t
 HEAD_A="$(git -C "$DRV" rev-parse origin/fix/issue-9-docs)"
+# #1687: a docs stage that leaves a new file uncommitted is not done. These cases
+# are about a repeated verdict, so the stub's file is ignored.
+printf 'docs-edit.md\n' >> "$DRV/.git/info/exclude"
 
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
 printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true, "adversarial": true}, "pr": {"draft": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \

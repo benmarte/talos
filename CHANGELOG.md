@@ -3,6 +3,96 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+
+## [0.29.0] - 2026-12-26
+- fix(merge): let GitLab and Azure DevOps retry after a confirmed refusal without discarding the recovery record for an uncertain merge.
+- feat(review): [combine routine work by default](docs/reference.md#automatic-selection-pipelineconsolidate_roles) in repositories with complete independent risk policies. Required reviews stay independent from round one. After two blocked revisions of a PR, all enabled specialists review subsequent revisions. Set `pipeline.consolidate_roles` to `false` to keep the previous routing.
+- fix(qa): a newer QA failure supersedes the earlier pass on the same commit, including after a spec correction. Retrying the failure no longer posts it twice.
+- fix(run): keep other lanes' live observers and registered checkouts intact. An untargeted run that encounters a live merge in progress can wait and recheck before merging.
+- fix(run): identify Linux lane owners by boot and process start ticks so a clock change cannot strand a new claim or make it look abandoned. A failed release now names the claim it kept.
+- perf(config): avoid scanning the full defaults string for each missing key and loading Python helpers that the current lookup does not need.
+- docs(upgrade): add [migration notes from v0.28.0](docs/reference.md#upgrading-from-v0280) covering backup, install and rollback, review of a group-writable (`0664`) `maps/index.json`, old slugs after a repository rename, `checkout-in-use` recovery and the review flags. Read them before updating: `run` now refuses an untrusted project registry or two entries for the same checkout.
+- feat(review): opt-in, repo-only `roles.independent_risk` (default `false`) judges security and adversarial against their own path rules. An enabled reviewer always runs. Missing risk information, high-risk changes and repeat findings keep all enabled reviews under automatic selection. Update every Talos install that works on the repo before setting it.
+- fix(qa): check the tested PR head before each evidence upload and comment. Refuse GitLab board moves that could remove a design hold (#1720, #1660).
+- fix(docs): carry a refused re-stamp into the next full docs review and clarify the verified no-change path for inline operators (#1735, #1744).
+- feat(run): `run --handoff` shows live and stopped lanes, unfinished work and where to continue. The clone keeps `talos-status.md` across worktree cleanup and reconciles interrupted drivers after restart.
+- fix(run): protect checkouts while a separately supervised runner is still alive, distinguish sibling fetches from pushes, and reconcile interrupted merges without repeating them (#1687, #1691, #1692, #1707).
+- fix(ci): keep a validated local QA pass during a bounded CI wait, retry transient reads and let other issues advance past repeated pending checks (#1693, #1728).
+- fix(admission): respect model cooldowns with implicit defaults and restore provider slots only after successful work (#1695, #1738).
+- fix(dashboard): retain confirmed long-running lanes, allow **Stop now** after a graceful request and recognize Linux chooser cancellation with GTK warnings (#1713, #1725, #1746).
+- fix(run): keep unstarted issues visible across failed lane handovers and continue past recovered merges without abandoning unpushed work.
+- fix(events): separate adapter prompt rendering from launches and match standalone agent attempts to their issue when `TALOS_ISSUE` is set.
+- fix(measurement): require separate post-merge reviews and complete evidence in both windows before reporting that a trial met its savings targets.
+- fix(developer): `pipeline-criteria.sh label-check <N>` identifies tests that pass without printing the labels QA needs.
+- feat(pilot): nominate a fixed group of routine issues with `pipeline.role_pilot_issues` without changing the default route or independent approvals.
+- perf(review): shorten repeated findings in trusted re-reviews while retaining earlier revisions, locations and access to the original reports.
+- feat(measurement): compare trial windows, distinguish carryovers and show repeated work, interrupted launches and missing usage.
+- feat(run): `run --lane auto --refill 21,9,23` moves a clean lane through an explicit list without retrying parked work.
+- fix(run): deriving the repository from the Git remote no longer invalidates a guarded run.
+- fix(events): show interrupted launches separately from completed stages and approvals in replay.
+- feat(dashboard): distinguish waiting CI, blocked work and startup failures from confirmed active stages.
+- perf(review): group repeated findings by open revision and include bounded re-review evidence in re-stamp prompts.
+- feat(pilot): handle refused test mappings in combined triage and avoid redundant reads on eligible reviews.
+- fix(design): check batch member proposals before development and require a separate approver for designs in issue descriptions.
+- fix(install): explain how to check which plugin files Claude Code loads, even when the installed version hasn't changed.
+- fix(measurement): report token costs for all attempts, including unfinished and rejected work, separately from completed issues.
+- feat(design): opt-in `design.approval: owner` holds the build until an account in `design.approvers` labels the current design `design:approved` on GitHub, GitLab or Azure DevOps; `design:changes` sends it back to the designer. The default stays `none` and PM approval is unchanged (#1660, #1662).
+- feat: opt one issue into combined triage/spec, developer documentation and unified review with `pipeline.role_pilot_issue`; independent gates remain in force.
+- feat(agent): developer stages default to six hours, other stages to two. Set `agents.stage_timeout_s` to `0` to disable. `run` saves unfinished work and retries a timed-out stage once (#1691).
+- fix(run): `--wait-retry` continues through temporary merge waits, stale approvals, rate limits and brief state or identity lookup failures (#1693).
+- feat(run): keep other models working during a model-specific quota reset and optionally limit concurrent stages per account, including fallbacks (#1695, #1738).
+- feat(run): start a detached issue run and request a graceful or immediate stop by run ID from the CLI or local dashboard.
+- perf(run): release clean lanes and issue leases while required CI is pending. Retry runs revisit parked PRs automatically; `state --summary` reports elapsed CI waits.
+- fix(docs): carry a refused re-stamp into the next full docs review, even after restarting on another machine.
+- fix(qa): with PM design approval enabled, a spec change during QA sign-off still goes back to the developer.
+- fix(plugin): record Claude subagent usage when the plugin installation path contains spaces.
+- fix(run): keep each lane’s starting profile, models, approvals, base and merge settings across stages, retries and automatic resumes; stop on changes to sensitive inputs without freezing credentials (#1712).
+- fix(run): a developer who verifies that the unchanged PR already satisfies a revised spec can send it on to fresh QA without an empty commit. A later edit still gets its own round (#1744).
+- fix(run): `next` names the issue, PR, label place or checks of each `blocked`, `owner` and `ci` wait; a run on one issue ends on a wait only a person can clear, on a closed issue and on a required check that never starts; an untargeted run passes over a blocked issue without a PR and sends one notice per issue and block; a block or question on a PR no longer holds the issue with the same number on GitLab and Azure DevOps (#1689).
+- fix(run): resume interrupted merges for the original issue batch, including issues the provider closed, without repeating notices or closing requeued issues (#1707).
+- fix(dashboard): optionally show live activity across participating local homes and clones without sharing settings or controls (#1713).
+- fix(config): adding, editing or deleting an unrelated profile no longer stops a stage. Selected, borrowed and fallback profiles stay guarded (#1712).
+- fix(run): an answered QA failure sends the report and reply to one gated developer round. Interrupted fix rounds keep their brief for the same head (#1745, #1714).
+- fix(qa): pytest errors alongside unrelated failed tests cannot pass a frozen run. An empty response cannot complete a re-stamp.
+- fix(queue): time spent acquiring the remote lock counts against the retry window.
+- fix(gate): same-file review rounds can continue when each proves a fix at a new head. Plateaus, new findings and stale evidence still ask for an owner decision (#1714).
+- fix(dashboard): **Choose folder…** opens the local desktop picker. Check the path and click **Add**, or type a path instead (#1746).
+- fix(run): keep a lane while its process group lives, identify skipped claims and recover interrupted automatic lane registration (#1692).
+- fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused (not while any of its processes lives), work no stage came back for is kept under `refs/talos/kept/` when its issue merges, `no-free-lane` says how to free each lane, no run starts in a checkout another run or its agent is using (`checkout-in-use`), and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).
+- feat(review): require head-specific coverage, group matching fixes across reviewers, and report repeat findings and cost per successful issue.
+- fix(run): removing a profile’s quota entry wakes the interrupted run without waiting on other profiles or runners (#1736).
+- perf(verify): `admission.verify_slots` (opt-in) limits how many test runs go at once on one machine; a wait for a slot costs no stage timeout and blocks no PR. `admission.mode: adaptive` lowers the limit under sustained load.
+- fix(run): check QA test mappings before implementation or draft review and send unusable mappings back to an eligible PM.
+- feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
+- fix(limits): a cap now allows one round more than before (N means N), a refused round is not recorded, and merge-conflict rounds have their own cap, `limits.max_conflict_rounds` (default 3). (#1688)
+- fix(queue): under `merge.queue_lock: remote`, a PR queued during a pass is no longer stranded: the holder releases the lock between passes, takes it again and drains the queue (#1732).
+- fix(run): a docs re-stamp that stamps the PR head but gives no verdict word counts as passed instead of stopping the run `verdict-unreadable`.
+- fix(qa-run): recognise pytest's `FAILED` lines, so a frozen run in which only older pytest cases fail passes and names them.
+- fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes, stop on blocked PM design reviews and record the current pm, qa and designer profile hashes.
+- feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
+- feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.
+- fix(merge): recheck issue and PR holds separately, serialize local landings and resume interrupted cleanup instead of repeating a merge. Verify queue landings against the tested tree.
+- feat(events): replay judgment writes separately from decisions, including docs re-stamps. Compare two snapshots with `effectiveness --baseline`.
+- perf(ci): share one revision-checked PR test plan across shards. Queue and main builds retain full coverage.
+- perf(review): bound docs patch filtering and avoid fetching a second diff for an unchanged review.
+- feat(review): `TALOS_STAGE_RESULTS=1` lets the driver validate evidence, wait for parallel CI and post judgments. Repeated findings can stop a fix loop. Verified diffs can be shared without sharing verdicts.
+- feat(review): `TALOS_PARALLEL_REVIEWS=1` with driver-owned results lets eligible read-only Claude reviews run together. Approval checks and writes stay separate and ordered.
+- feat(routing): `TALOS_RESOURCE_SLOTS` limits admission by available capacity; `TALOS_RISK_ORDER=high-first` breaks ties without relaxing checks.
+- feat(providers): `pipeline-vcs.sh capabilities` reports compatibility before writes. Hosted reviews can use local SHA-bound CI evidence.
+- feat(events): compare matched decisions with `pipeline-events.sh effectiveness`. Usage import skips previously accounted transcripts after attribution.
+- fix(queue): refuse a branch sync that would publish a different tree from the tested candidate.
+- fix(review): inline reviews now carry per-attempt receipts. Stale waivers and disabled roles in saved state no longer authorize decisions.
+- feat(runners): send prompts on stdin except for bounded Antigravity text mode. Resolve fallback context independently. Set `TALOS_BUDGET_STRICT=1` to stop before another dispatch when usage is missing or exhausted.
+- feat(events): replay a saved run or dispatch offline with `pipeline-events.sh replay`. Shared dashboard refreshes no longer reparse an unchanged log.
+- fix(dashboard): settings editors lock while saving or moving settings, and keep the draft on failure. Fleet refreshes share a single registry read.
+- fix(providers): GitLab reads all issue and merge request pages. Azure PR queries require a repository and preserve spaces in project and repository names.
+- fix(routing): honor declared issue-stage order, continue past inactive validators, and detect duplicate PRs beyond the display limit.
+- fix(tests): workflow changes invalidate cached results. Strict selection no longer expands a failed diff into a full run, and overlapping matches count as coverage.
+- fix(review): driver judgments are pinned before QA or diff reads. A push during review now requires a new judgment, not an approval on the newer revision.
+- fix(run): draft completion respects conditional and omitted QA. A provider limit after a write no longer authorizes a retry, and an automatic cooldown for one profile need not disable healthy profiles using the same runner.
+- fix(verification): the developer and QA briefs distinguish change-selected CI from full coverage. Driver dispatches now collect observer context once.
+- feat(events): correlate stage start, usage and verdict by run and dispatch; `retro` no longer counts a pending CI wait as a QA defect.
+- fix(queue): an unreadable remote lease no longer permits takeover. Before each merge the queue rechecks approvals, the lease and the expected base; a sync refuses a changed head or base.
 - fix(ui): a dashboard request that never ends (a pending macOS privacy prompt, a network volume that went away, a named pipe) no longer leaves the dashboard hung: after 60 s for a page, 120 s for a POST, the server prints one line and exits with an error so the service manager starts it again; `talos.sh tunnel verify` gets a `page` check that fails, with the restart command, when the dashboard serves no page (#1705).
 - fix(run): `talos.sh run --wait-retry` now waits out a Claude usage limit and goes on by itself instead of ending the run: a developer stage or review batch is replayed, any other stage is asked for again, no attempt is recorded and the issue's lease is kept. With and without the flag, what a developer or docs stage left unfinished, a half-done merge included, is saved in a local ref (`refs/talos/wip/<N>/<role>`, never pushed) and comes back to the next stage of that role, so the checkout is clean for whatever runs next; work that cannot be saved ends `stop reason=work-unsaved`, and state that stays unreadable after the wait `stop reason=quota-resume-unread`. `pipeline-worktree.sh` has `save` and `restore`, `pr-state` exists on GitLab and Azure DevOps too (`--labels` adds the PR's labels), a limit on one model no longer marks the runner down, `<window> limit reached` and a dated or zoned reset are read, an unread reset backs off from 900 s to 6 h, and a clock time that passed in the last 2 hours is unread, not tomorrow's. A `pipeline:blocked` that appears while `run --issue <N>` waits or a developer stage works holds; only one that was there before goes to the fix round. `checkpoint` keeps a file of a forbidden pattern that is as the base branch committed it, so a merge no longer reverts it, and `checkpoint`, `commit-docs` and the save judge a file by the same rule as `check-pr-files`, `merge.forbidden_files_allow` included, through the new verb `pipeline-vcs.sh forbidden-files-judge`. A checkout with a checked-out submodule or a nested repository is not covered: nothing is saved and the run ends on the wait, as before (#1681).
 - fix(run): one `talos.sh run --stop` now ends every live run of the clone and a run started later ignores it, and `run --stop --now` from a checkout with no run of its own lists the live runs (`live pid=<p> path=<dir>`; `stop=none` and exit 1 when there is none) (#1696).

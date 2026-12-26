@@ -17,14 +17,18 @@
 #          [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N]
 #          [--ci-runs N] [--model M] [--runner R] [--effort E]
 #          [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
-#          [--pool api|plan] [--batch-size N]
-#        pipeline-hooks.sh stage_start <role> <issue> [--pr N]
+#          [--pool api|plan] [--batch-size N] [--attempt-index N]
+#        pipeline-hooks.sh stage_start <role> <issue> [--pr N] [--no-title]
+#        pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>
+#        pipeline-hooks.sh stage_interrupted <role> <issue> --attempt-index N [--pr N]
+#          [--runner R] [--duration-s N] [--writes F] [--qa-results F]
 #        pipeline-hooks.sh run_end <stop line> [--issue N]
 #        pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body
 #        pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]
 #        pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]
 #        pipeline-hooks.sh score_event <issue> --pr N --scorer S --label L --score X
 #          [--pass-score P] [--model M] [--runner R] [--stage-profile P] [--rationale R] [--sha S]
+#          [--stage R --quality-batch 32hex [--judge-usage < agent-stderr]]
 #
 # run_end appends one `run_end` event when a `talos.sh run` ends (talos.sh's run
 # exit hook calls it with the stop line as printed). The line's verdict=,
@@ -71,6 +75,14 @@
 # Same only-appends, events.enabled / events.path and never-block contract as
 # stage_start.
 #
+# handoffs STATE_FILE [--leased CSV] [--qa-after-ci] [--list | --only CSV]
+# (#1727) appends one `engineering_handoff` event (role `orchestrator`) per
+# candidate PR of the collect state, once per head (talos_throughput.py says
+# which); `--only` appends the PRs the caller proved alone, and `--list`
+# appends nothing and prints each candidate's `<pr> <issue> <head>`. The evidence the
+# throughput report counts; same only-appends and never-block contract as
+# stage_start.
+#
 # score_event (#1352) appends one advisory `scorer` event from a sampled
 # LLM-as-judge run (scripts/pipeline-score.sh is its caller): role
 # `orchestrator` (no cost view counts it as a stage run), `scorer` (the rubric
@@ -83,9 +95,26 @@
 # appends nothing. Same only-appends, events.enabled / events.path and
 # never-block contract as stage_start.
 #
+# stage_effect records a structured judgment write, never its body or a hook
+# invocation. started is an attempt; failed can mean a partial write. Only
+# applied confirms completion. Without a complete dispatch and result identity
+# there is no attributable receipt. Same append-only contract as stage_start.
+#
+# stage_interrupted (#2867) appends one `stage_interrupted` event for a runner
+# launch whose dispatch was killed before stage_complete: role `orchestrator`,
+# the role in `stage`, the dispatch identity of stage_start, `attempt_index`,
+# `runner`, `duration_s` and never a verdict. `observed_writes` (the known verb
+# names in the stage's write journal, --writes) and `observed_criteria` (its
+# `AC<n> PASS|FAIL|prose` words, --qa-results, at most 50) are null when the file
+# could not be read. The stage could write both files, so `verified` is always
+# false: a reader may show them, never approve, skip or resume on them. Without a
+# run, dispatch and attempt identity nothing is appended. Same only-appends
+# contract as stage_start: no hooks.post_stage command delays a stopping run.
+#
 # stage_start (#550) appends one `stage_start` event to the events log when a
-# stage is dispatched (talos.sh prompt calls it), so the status line
-# (talos-status.sh) can show the stage as running. It only appends: the
+# stage is dispatched, so the status line can show it running: by `talos.sh
+# prompt`, or by pipeline-agent.sh at the first runner launch of a standalone
+# stage (with --no-title: no provider call there). It only appends: the
 # hooks.post_stage command is not run, and the event is recorded under role
 # `orchestrator` (the dispatched role is in `stage`), so no cost or spend report
 # counts it as a stage run. Same events.enabled / events.path rules and
@@ -144,6 +173,8 @@
 # pr/sha/verdict/model/runner are null when the caller did not supply them
 # (or they can't be resolved); attempt/duration_s/tokens/tool_uses are null
 # unless the caller passes --attempt/--duration-s/--tokens/--tool-uses (#202).
+# --attempt-index N numbers actual runner launches within a driver dispatch.
+# It is separate from --attempt, which describes a stage retry round.
 # --tokens and --tool-uses are validated as non-negative integers -- an
 # invalid or missing value is null in the payload, with one stderr note for
 # an invalid (non-empty, non-numeric) value. Schema field order is stable:
@@ -237,6 +268,33 @@ _hooks_timeout_s() { talos_pos_int "$(cfg hooks.timeout_s)" 30; }
 
 # _events_log_path and _events_path_leaves_common, the resolver of events.path
 # and its containment check, are pipeline-paths.sh's (sourced above).
+
+# Only driver-owned events have a dispatch identity. Keep the historical
+# payload shape for standalone callers and never forward arbitrary env text.
+_hooks_dispatch_context() {
+  TALOS_HOOK_RUN="" TALOS_HOOK_DISPATCH="" TALOS_HOOK_INPUT_SHA=""
+  if [[ "${PIPELINE_RUN_ID:-}" =~ ^[a-zA-Z0-9._:-]{1,100}$ ]]; then
+    TALOS_HOOK_RUN="$PIPELINE_RUN_ID"
+  fi
+  if [[ "${TALOS_DISPATCH_ID:-}" =~ ^[0-9-]{1,80}$ ]]; then
+    TALOS_HOOK_DISPATCH="$TALOS_DISPATCH_ID"
+    if [[ "${TALOS_DISPATCH_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
+      TALOS_HOOK_INPUT_SHA="$TALOS_DISPATCH_SHA"
+    fi
+  fi
+  TALOS_HOOK_INPUTS="" TALOS_HOOK_RESULT="" TALOS_HOOK_EFFECT=""
+  if [ -n "$TALOS_HOOK_INPUT_SHA" ] && [[ "${TALOS_RESULT_CONTEXT:-}" =~ ^[a-f0-9]{40}:spec-[a-f0-9]{16}:[a-f0-9]{64}:[a-f0-9]{64}$ ]]; then
+    TALOS_HOOK_INPUTS="$TALOS_RESULT_CONTEXT"
+    if [[ "${TALOS_RESULT_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]]; then
+      case "${TALOS_RESULT_EFFECT:-}" in
+        approval | qa-failure | findings | blocked | restamp | restamp-failure)
+          TALOS_HOOK_RESULT="$TALOS_RESULT_DIGEST"; TALOS_HOOK_EFFECT="$TALOS_RESULT_EFFECT" ;;
+      esac
+    fi
+  fi
+  export TALOS_HOOK_INPUTS TALOS_HOOK_RESULT TALOS_HOOK_EFFECT
+  export TALOS_HOOK_RUN TALOS_HOOK_DISPATCH TALOS_HOOK_INPUT_SHA
+}
 
 # _events_append <json_line> -- appends one JSON object, as a single line, to
 # the events log (see _events_log_path), when events.enabled (default true).
@@ -414,13 +472,15 @@ _HOOKS_SUMMARY_MAX=4096
 # _hooks_usage -- the usage text, shared by the bad-verb and missing-value exits.
 _hooks_usage() {
   echo "Usage: pipeline-hooks.sh pre_dispatch <role> <issue> [<pr>] [<worktree_path>] [files_hint...]" >&2
-  echo "       pipeline-hooks.sh stage_start <role> <issue> [--pr N]" >&2
+  echo "       pipeline-hooks.sh stage_start <role> <issue> [--pr N] [--no-title]" >&2
+  echo "       pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>" >&2
+  echo "       pipeline-hooks.sh stage_interrupted <role> <issue> --attempt-index N [--pr N] [--runner R] [--duration-s N] [--writes F] [--qa-results F]" >&2
   echo "       pipeline-hooks.sh run_end <stop line> [--issue N]" >&2
   echo "       pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body" >&2
   echo "       pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]" >&2
   echo "       pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]" >&2
   echo "       pipeline-hooks.sh score_event <issue> --pr N --scorer S --label L --score X [--pass-score P] [--model M] [--runner R] [--stage-profile P] [--rationale R] [--sha S]" >&2
-  echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--effort E] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N]" >&2
+  echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--effort E] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N] [--attempt-index N]" >&2
 }
 
 # _hooks_need_value OPTION ARGC -- exit 2 with usage when a value-taking
@@ -437,7 +497,7 @@ _hooks_need_value() {
 #            [--summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N]
 #            [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R]
 #            [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
-#            [--pool api|plan] [--batch-size N] [--effort E]
+#            [--pool api|plan] [--batch-size N] [--effort E] [--attempt-index N]
 # --runner R (#418): the runner the stage actually ran on. pipeline-agent.sh
 # passes it only for a stage that ran on a failover-chain runner; the event's
 # runner is then R and its model is null (a fallback runner uses its own
@@ -452,10 +512,10 @@ post_stage() {
   local pr="" sha="" verdict="" summary="" details_file="" attempt="" duration_s="" tokens="" tool_uses="" ci_runs="" model_arg="" runner_arg=""
   local summary_file="" summary_stdin=0
   local input_tokens="" output_tokens="" cache_write_tokens="" cache_read_tokens="" pool="" batch_size="" ci_gate=""
-  local effort="" effort_set=""
+  local effort="" effort_set="" attempt_index=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --pr|--sha|--verdict|--summary|--summary-file|--details-file|--attempt|--duration-s|--tokens|--tool-uses|--ci-runs|--model|--runner|--input-tokens|--output-tokens|--cache-write-tokens|--cache-read-tokens|--pool|--batch-size|--ci|--effort)
+      --pr|--sha|--verdict|--summary|--summary-file|--details-file|--attempt|--attempt-index|--duration-s|--tokens|--tool-uses|--ci-runs|--model|--runner|--input-tokens|--output-tokens|--cache-write-tokens|--cache-read-tokens|--pool|--batch-size|--ci|--effort)
         # A value flag as the last argument used to loop forever (`shift 2`
         # with one argument left shifts nothing): exit 2 with usage instead.
         _hooks_need_value "$1" $#
@@ -474,6 +534,7 @@ post_stage() {
       --summary-file) summary_file="$2"; summary=""; summary_stdin=0; shift 2 ;;
       --details-file) details_file="$2"; shift 2 ;;
       --attempt) attempt="$2"; shift 2 ;;
+      --attempt-index) attempt_index="$2"; shift 2 ;;
       --duration-s) duration_s="$2"; shift 2 ;;
       --tokens) tokens="$2"; shift 2 ;;
       --tool-uses) tool_uses="$2"; shift 2 ;;
@@ -592,7 +653,12 @@ post_stage() {
 
   # ── Build the stdin JSON via python3 json.dumps (never string-concat) ──────
   local stdin_json
+  _hooks_dispatch_context
+  if [ -z "$TALOS_HOOK_RUN" ] || [ -z "$TALOS_HOOK_DISPATCH" ] || ! [[ "$attempt_index" =~ ^[1-9][0-9]{0,14}$ ]]; then
+    attempt_index=""
+  fi
   stdin_json="$(TALOS_HOOK_EVENT="$event" TALOS_HOOK_ROLE="$role" TALOS_HOOK_ISSUE="$issue" \
+    TALOS_HOOK_ATTEMPT_INDEX="$attempt_index" \
     TALOS_HOOK_PR="$pr" TALOS_HOOK_REPO="$repo" TALOS_HOOK_SHA="$sha" \
     TALOS_HOOK_VERDICT="$verdict" TALOS_HOOK_SUMMARY="$summary" TALOS_HOOK_DETAILS="$details" \
     TALOS_HOOK_ATTEMPT_STAGE="$attempt_stage" TALOS_HOOK_ATTEMPT_COUNT="$attempt_count" \
@@ -645,6 +711,25 @@ payload = {
     "tokens": _int_or_none(os.environ.get("TALOS_HOOK_TOKENS")),
     "tool_uses": _int_or_none(os.environ.get("TALOS_HOOK_TOOL_USES")),
 }
+if os.environ["TALOS_HOOK_RUN"]:
+    payload["run_id"] = os.environ["TALOS_HOOK_RUN"]
+if payload["event"] in ("stage_attempt", "stage_complete") and os.environ["TALOS_HOOK_ATTEMPT_INDEX"]:
+    payload["attempt_index"] = int(os.environ["TALOS_HOOK_ATTEMPT_INDEX"])
+if os.environ["TALOS_HOOK_DISPATCH"] and (payload["event"] in ("stage_complete", payload["role"]) or "attempt_index" in payload):
+    payload["dispatch_id"] = os.environ["TALOS_HOOK_DISPATCH"]
+    if os.environ["TALOS_HOOK_INPUT_SHA"]:
+        payload["input_sha"] = os.environ["TALOS_HOOK_INPUT_SHA"]
+        if payload["event"] in ("stage_attempt", "stage_complete"):
+            payload["sha"] = payload["sha"] or payload["input_sha"]
+    if os.environ["TALOS_HOOK_INPUTS"]:
+        payload["result_version"] = 1
+        payload.update(zip(("base_sha", "spec_key", "policy_digest", "environment_digest"),
+                           os.environ["TALOS_HOOK_INPUTS"].split(":")))
+        if payload["event"] == payload["role"] and os.environ["TALOS_HOOK_RESULT"]:
+            payload["result_digest"] = os.environ["TALOS_HOOK_RESULT"]
+            payload["effect"] = os.environ["TALOS_HOOK_EFFECT"]
+if payload["event"] == "qa" and payload["verdict"] == "FAIL" and os.environ.get("TALOS_QA_CI_PENDING") == "1":
+    payload["reason"] = "ci-pending"
 # #332: ci_runs only when supplied, so a payload without it is unchanged.
 _ci_runs = _int_or_none(os.environ.get("TALOS_HOOK_CI_RUNS"))
 if _ci_runs is not None:
@@ -691,31 +776,135 @@ json.dump(payload, sys.stdout)
   return 0
 }
 
-# stage_start ROLE ISSUE [--pr N]: see the header.
+# stage_start ROLE ISSUE [--pr N] [--no-title]: see the header.
 stage_start() {
-  local role="${1:-}" issue="${2:-}" pr=""
+  local role="${1:-}" issue="${2:-}" pr="" title=1
   case "$role" in ''|*[!a-z-]*) _hooks_usage; exit 2 ;; esac
   case "$issue" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
   shift 2
   if [ "${1:-}" = "--pr" ]; then
     case "${2:-}" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
     pr="$2"
+    shift 2
   fi
-  _events_append "$(TALOS_ST_STAGE="$role" TALOS_ST_ISSUE="$issue" TALOS_ST_PR="$pr" python3 -I -c '
-import datetime, json, os
-e = os.environ
-print(json.dumps({
-    "event": "stage_start", "role": "orchestrator", "stage": e["TALOS_ST_STAGE"],
-    "issue": int(e["TALOS_ST_ISSUE"]), "pr": int(e["TALOS_ST_PR"]) if e["TALOS_ST_PR"] else None,
-    "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-}))
-')"
+  [ "${1:-}" != "--no-title" ] || title=""
+  _hooks_dispatch_context
+  _hooks_stage_marker stage_start "$role" "$issue" "$pr"
   # #875: cache the issue's title for the project map, which makes no provider
   # call. Best effort: pipeline-meta.sh always exits 0 and a failed read is not
   # kept; nothing it prints reaches stdout.
-  if [ -f "$SCRIPT_DIR/pipeline-meta.sh" ]; then
+  if [ -n "$title" ] && [ -f "$SCRIPT_DIR/pipeline-meta.sh" ]; then
     bash "$SCRIPT_DIR/pipeline-meta.sh" --repo "$(cfg vcs.repo)" issue-title "$issue" >/dev/null 2>&1 || true
   fi
+}
+
+stage_effect() {
+  [ "$#" -eq 5 ] || { _hooks_usage; exit 2; }
+  case "$1" in reviewer | security | adversarial | qa | docs) ;; *) _hooks_usage; exit 2 ;; esac
+  [[ "$2" =~ ^[1-9][0-9]*$ && "$3" =~ ^[1-9][0-9]*$ ]] || { _hooks_usage; exit 2; }
+  case "$5" in started | applied | failed) ;; *) _hooks_usage; exit 2 ;; esac
+  # The driver may not have a decision yet. Use the explicit effect, not an
+  # inherited decision or the runner status.
+  local TALOS_RESULT_EFFECT="$4"
+  _hooks_dispatch_context
+  if [ -z "$TALOS_HOOK_RUN" ] || ! [[ "$TALOS_HOOK_DISPATCH" =~ ^[0-9]+(-[0-9]+)*$ ]] || [ -z "$TALOS_HOOK_RESULT" ]; then
+    echo "pipeline-hooks: invalid stage effect or incomplete result identity -- skipping" >&2
+    return 2
+  fi
+  _hooks_stage_marker stage_effect "$1" "$2" "$3" "$5"
+}
+
+# stage_interrupted ROLE ISSUE --attempt-index N [...]: see the header.
+stage_interrupted() {
+  local role="${1:-}" issue="${2:-}" pr=""
+  local -x TALOS_ST_INDEX="" TALOS_ST_RUNNER="" TALOS_ST_DURATION="" TALOS_ST_WRITES="" TALOS_ST_QA=""
+  case "$role" in ''|*[!a-z-]*) _hooks_usage; exit 2 ;; esac
+  [[ "$issue" =~ ^[1-9][0-9]*$ ]] || { _hooks_usage; exit 2; }
+  shift 2
+  while [ $# -gt 0 ]; do
+    _hooks_need_value "$1" $#
+    case "$1" in
+      --pr) [[ "$2" =~ ^[1-9][0-9]*$ ]] || { _hooks_usage; exit 2; }; pr="$2" ;;
+      --attempt-index) TALOS_ST_INDEX="$2" ;;
+      --runner) case "$2" in ''|*[!a-z]*) _hooks_usage; exit 2 ;; esac; TALOS_ST_RUNNER="$2" ;;
+      --duration-s) TALOS_ST_DURATION="$(_validate_nonneg_int duration-s "$2")" ;;
+      --writes) TALOS_ST_WRITES="$2" ;;
+      --qa-results) TALOS_ST_QA="$2" ;;
+      *) _hooks_usage; exit 2 ;;
+    esac
+    shift 2
+  done
+  _hooks_dispatch_context
+  if [ -z "$TALOS_HOOK_RUN" ] || [ -z "$TALOS_HOOK_DISPATCH" ] || ! [[ "$TALOS_ST_INDEX" =~ ^[1-9][0-9]{0,14}$ ]]; then
+    echo "pipeline-hooks: interrupted attempt has no complete identity -- skipping" >&2
+    return 0
+  fi
+  _hooks_stage_marker stage_interrupted "$role" "$issue" "$pr"
+}
+
+_hooks_stage_marker() {
+  local json
+  json="$(TALOS_ST_EVENT="$1" TALOS_ST_STAGE="$2" TALOS_ST_ISSUE="$3" TALOS_ST_PR="$4" TALOS_ST_STATE="${5:-}" python3 -I -c '
+import datetime, json, os
+e = os.environ
+record = {
+    "event": e["TALOS_ST_EVENT"], "role": "orchestrator", "stage": e["TALOS_ST_STAGE"],
+    "issue": int(e["TALOS_ST_ISSUE"]), "pr": int(e["TALOS_ST_PR"]) if e["TALOS_ST_PR"] else None,
+    "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+for k, name in (("run_id", "TALOS_HOOK_RUN"), ("dispatch_id", "TALOS_HOOK_DISPATCH"), ("input_sha", "TALOS_HOOK_INPUT_SHA")):
+    if e[name]:
+        record[k] = e[name]
+if e["TALOS_HOOK_INPUTS"]:
+    record["result_version"] = 1
+    record.update(zip(("base_sha", "spec_key", "policy_digest", "environment_digest"),
+                      e["TALOS_HOOK_INPUTS"].split(":")))
+if record["event"] == "stage_effect":
+    record.update(effect=e["TALOS_HOOK_EFFECT"], state=e["TALOS_ST_STATE"], result_digest=e["TALOS_HOOK_RESULT"])
+if record["event"] == "stage_interrupted":
+    import re, stat
+    # The stage could write these files: open no link or device, read a bounded
+    # prefix, and keep only words from a fixed vocabulary, never its text.
+    def observed(path):
+        if not path:
+            return None
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
+                return os.read(fd, 65536).decode("utf-8", "replace").splitlines()
+            finally:
+                os.close(fd)
+        except OSError:
+            return None
+    VERBS = {"comment-issue", "comment-pr", "edit-pr-body", "create-pr", "create-issue", "post-approval",
+             "post-verdict", "approve-pr", "merge-pr", "close-issue", "record-attempt"}
+    writes, results = observed(e["TALOS_ST_WRITES"]), observed(e["TALOS_ST_QA"])
+    found = [re.match(r"AC[0-9]{1,4} (?:PASS|FAIL|prose)(?= |$)", line) for line in results or ()]
+    record.update(
+        attempt_index=int(e["TALOS_ST_INDEX"]), runner=e["TALOS_ST_RUNNER"] or None,
+        duration_s=int(e["TALOS_ST_DURATION"]) if e["TALOS_ST_DURATION"] else None, verified=False,
+        observed_writes=None if writes is None else sorted(VERBS.intersection(writes)),
+        observed_criteria=None if results is None else [m.group(0) for m in found if m][:50])
+print(json.dumps(record))
+')" || return 0
+  _events_append "$json"
+}
+
+# handoffs STATE_FILE [--leased CSV] [--qa-after-ci]: see the header.
+handoffs() {
+  local state="${1:-}" log lines line
+  [ -n "$state" ] || { _hooks_usage; exit 2; }
+  shift
+  [ "$(cfg events.enabled)" != "false" ] || return 0
+  log="$(_events_log_path)" && [ -n "$log" ] || return 0
+  lines="$(python3 -I "$SCRIPT_DIR/talos_throughput.py" handoffs "$state" --log "$log" \
+    --repo "$(_talos_repo)" "$@")" || return 0
+  case " $* " in *" --list "*) [ -z "$lines" ] || printf '%s\n' "$lines"; return 0 ;; esac
+  while IFS= read -r line; do
+    [ -z "$line" ] || _events_append "$line"
+  done <<< "$lines"
 }
 
 # run_end STOP_LINE [--issue N]: see the header.
@@ -727,6 +916,7 @@ run_end() {
     case "${2:-}" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
     issue="$2"
   fi
+  _hooks_dispatch_context
   _events_append "$(TALOS_RE_LINE="$line" TALOS_RE_ISSUE="$issue" TALOS_RE_REPO="$(_talos_repo)" TALOS_RE_SCRIPTS="$SCRIPT_DIR" python3 -I -c '
 import datetime, json, os, sys
 e = os.environ
@@ -743,6 +933,7 @@ def text(k):
 issue = digits(words.get("issue")) or digits(e["TALOS_RE_ISSUE"])
 print(json.dumps({
     "event": "run_end", "role": "orchestrator", "stage": text("role"),
+    **({"run_id": e["TALOS_HOOK_RUN"]} if e["TALOS_HOOK_RUN"] else {}),
     "issue": issue, "pr": digits(words.get("pr")), "repo": e["TALOS_RE_REPO"] or None,
     "verdict": text("verdict"), "reason": text("reason"), "detail": text("detail"),
     "line": e["TALOS_RE_LINE"][:1024],
@@ -773,13 +964,15 @@ hand_note() {
   done
   # python3 reads the body straight from stdin, so it never passes through a
   # shell word or an environment variable; json.dumps keeps the line one line.
-  _events_append "$(TALOS_HN_KIND="$kind" TALOS_HN_ISSUE="$issue" TALOS_HN_PR="$pr" TALOS_HN_ROLE="$role" python3 -I -c '
+  _events_append "$(TALOS_HN_KIND="$kind" TALOS_HN_ISSUE="$issue" TALOS_HN_PR="$pr" TALOS_HN_ROLE="$role" \
+    TALOS_HN_REPO="$(_talos_repo)" python3 -I -c '
 import datetime, json, os, sys
 e = os.environ
 text = sys.stdin.buffer.read(4096).decode("utf-8", "replace")
 body = text.encode("utf-8")[:500].decode("utf-8", "ignore")
 note = {
     "event": "hand_note", "role": "orchestrator", "kind": e["TALOS_HN_KIND"],
+    "repo": e["TALOS_HN_REPO"],
     "issue": int(e["TALOS_HN_ISSUE"]) if e["TALOS_HN_ISSUE"] else None,
     "pr": int(e["TALOS_HN_PR"]) if e["TALOS_HN_PR"] else None,
     "body": body or None,
@@ -863,7 +1056,13 @@ finding_outcome() {
     esac
   done
   [ -n "$pr" ] && [ -n "$prev" ] && [ -n "$now" ] || { _hooks_usage; exit 2; }
+  local history=""
+  if [[ "${TALOS_DISPATCH_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
+    [ "$(cfg events.enabled)" != false ] || return 0
+    history="$(_events_log_path)" || return 0
+  fi
   out="$(TALOS_FO_ROLE="$role" TALOS_FO_ISSUE="$issue" TALOS_FO_PR="$pr" \
+    TALOS_FO_REPO="$(_talos_repo)" TALOS_FO_HISTORY="$history" \
     TALOS_FO_PREV="$prev" TALOS_FO_NOW="$now" TALOS_FO_REPLY="$reply" TALOS_FO_SCRIPTS="$SCRIPT_DIR" python3 -I -c '
 import datetime, json, os, re, sys
 e = os.environ
@@ -876,6 +1075,19 @@ def read(path):
             return f.read().splitlines()
     except OSError:
         return []
+if e["TALOS_FO_HISTORY"]:
+    from itertools import islice
+    from talos_review import record
+    try:
+        replied = os.path.getmtime(e["TALOS_FO_REPLY"])
+    except OSError:
+        replied = 0.0
+    rows = record(e["TALOS_FO_HISTORY"], e["TALOS_FO_REPO"], int(e["TALOS_FO_ISSUE"]),
+                  int(e["TALOS_FO_PR"]), e["TALOS_FO_ROLE"], e["TALOS_DISPATCH_SHA"],
+                  read(e["TALOS_FO_NOW"]), read(e["TALOS_FO_REPLY"]), replied)
+    for row in islice(rows, 20):
+        print(json.dumps(row))
+    sys.exit(0)
 IMPORTANT = re.compile(r"- \[Important\] (\S+):(\d+) — (.*)")
 def findings(lines):
     return [(m.group(1), m.group(1) + ":" + m.group(2), m.group(3).strip())
@@ -899,6 +1111,7 @@ for path, cit, text in prev:
         outcome = "unclassified" if path in cited else "fixed"
     print(json.dumps({
         "event": "finding_outcome", "role": "orchestrator", "stage": e["TALOS_FO_ROLE"],
+        "repo": e["TALOS_FO_REPO"],
         "issue": int(e["TALOS_FO_ISSUE"]), "pr": int(e["TALOS_FO_PR"]),
         "finding": cit, "text": text[:200], "outcome": outcome, "note": note or None,
         "cause": cause, "ts": ts,
@@ -913,12 +1126,14 @@ for path, cit, text in prev:
 # score_event ISSUE --pr N --scorer S --label L --score X [--pass-score P] [--model M]
 #               [--runner R] [--stage-profile P] [--rationale R] [--sha S]: see the header.
 score_event() {
+  local stage="" quality_batch="" judge_usage=""
   local issue="${1:-}" pr="" scorer="" label="" score="" pass_score="" model="" runner="" stage_profile="" rationale="" sha=""
   case "$issue" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
-      --pr|--scorer|--label|--score|--pass-score|--model|--runner|--stage-profile|--rationale|--sha)
+      --judge-usage) judge_usage=1; shift ;;
+      --pr|--scorer|--label|--score|--pass-score|--model|--runner|--stage-profile|--rationale|--sha|--stage|--quality-batch)
         _hooks_need_value "$1" $#
         case "$1" in
           --pr)            case "$2" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac; pr="$2" ;;
@@ -929,6 +1144,8 @@ score_event() {
           --model)         model="$2" ;;
           --runner)        runner="$2" ;;
           --stage-profile) stage_profile="$2" ;;
+          --stage)         [[ "$2" =~ ^[a-z][a-z0-9_-]*$ ]] || exit 2; stage="$2" ;;
+          --quality-batch) [[ "$2" =~ ^[0-9a-fA-F]{32}$ ]] || exit 2; quality_batch="$2" ;;
           --rationale)     rationale="$2" ;;
           --sha)           sha="$2" ;;
         esac
@@ -937,15 +1154,20 @@ score_event() {
     esac
   done
   [ -n "$pr" ] && [ -n "$scorer" ] && [ -n "$label" ] && [ -n "$score" ] || { _hooks_usage; exit 2; }
+  if [ -n "$stage$quality_batch$judge_usage" ]; then
+    [ -n "$stage" ] && [ -n "$quality_batch" ] && [[ "$issue" =~ ^[1-9][0-9]*$ && "$pr" =~ ^[1-9][0-9]*$ ]] || exit 2
+    stage_profile="${stage_profile:-unknown}"
+  fi
   local json
   # The score and the threshold are numbers in 0..1: anything else is a usage
   # error (exit 2), never a half-written event.
   json="$(TALOS_SE_ISSUE="$issue" TALOS_SE_PR="$pr" TALOS_SE_SCORER="$scorer" \
     TALOS_SE_LABEL="$label" TALOS_SE_SCORE="$score" TALOS_SE_PASS_SCORE="$pass_score" \
     TALOS_SE_MODEL="$model" TALOS_SE_RUNNER="$runner" TALOS_SE_STAGE_PROFILE="$stage_profile" \
+    TALOS_SE_STAGE="$stage" TALOS_SE_BATCH="$quality_batch" TALOS_SE_USAGE="$judge_usage" \
     TALOS_SE_RATIONALE="$rationale" TALOS_SE_SHA="$sha" TALOS_SE_REPO="$(_talos_repo)" \
     python3 -I -c '
-import datetime, json, os, sys
+import datetime, json, os, re, sys
 e = os.environ
 def unit(name, required):
     raw = (e[name] or "").strip()
@@ -963,7 +1185,7 @@ def unit(name, required):
 score = unit("TALOS_SE_SCORE", True)
 pass_score = unit("TALOS_SE_PASS_SCORE", False)
 rationale = " ".join(e["TALOS_SE_RATIONALE"].split())[:200]
-print(json.dumps({
+event = {
     "event": "scorer", "role": "orchestrator", "issue": int(e["TALOS_SE_ISSUE"]),
     "pr": int(e["TALOS_SE_PR"]), "repo": e["TALOS_SE_REPO"], "sha": e["TALOS_SE_SHA"] or None,
     "verdict": e["TALOS_SE_LABEL"], "summary": rationale, "details": "",
@@ -973,20 +1195,59 @@ print(json.dumps({
     "pass": pass_score is not None and score >= pass_score,
     "stage_profile": e["TALOS_SE_STAGE_PROFILE"] or "none",
     "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-}))
+}
+if e["TALOS_SE_BATCH"]:
+    event.update(stage=e["TALOS_SE_STAGE"], quality_batch=e["TALOS_SE_BATCH"])
+if e["TALOS_SE_USAGE"]:
+    # One trusted-format marker per attempt. Never include diagnostics or
+    # silently count unreported usage as zero, including on failover.
+    keys = ("tokens", "input", "output", "cache_write", "cache_read")
+    marker = re.compile(r"talos:usage runner=([a-z]+)" + "".join(
+        " " + k + r"=(null|[0-9]{1,15})" for k in keys))
+    attempts = []
+    for line in sys.stdin:
+        match = marker.fullmatch(line.rstrip("\r\n"))
+        if match:
+            runner, *counts = match.groups()
+            attempts.append(counts)
+    if attempts:
+        if runner != event["runner"]:
+            event.update(runner=runner, model=None)
+        for key, values in zip(keys, zip(*attempts)):
+            if "null" not in values:
+                event["judge_" + key + ("" if key == "tokens" else "_tokens")] = sum(map(int, values))
+print(json.dumps(event))
 ')" || { _hooks_usage; exit 2; }
   _events_append "$json"
 }
 
 VERB="${1:-}"
+if [ "${TALOS_ROLE:-}" = scorer ] && [ "${TALOS_RESULT_READONLY:-}" = 1 ] &&
+   [[ "${TALOS_QUALITY_BATCH:-}" =~ ^[a-fA-F0-9]{32}$ ]]; then
+  # The scheduled judge has one dedicated score receipt. It is not a stage
+  # dispatch and must not trigger project hooks or stage usage accounting.
+  case "$VERB" in pre_dispatch|post_stage) exit 0 ;; esac
+fi
 case "$VERB" in
   stage_start)
     shift
     stage_start "$@"
     ;;
+  stage_effect)
+    shift
+    stage_effect "$@"
+    ;;
+  stage_interrupted)
+    shift
+    stage_interrupted "$@"
+    ;;
   run_end)
     shift
     run_end "$@"
+    ;;
+  handoffs)
+    shift
+    handoffs "$@"
     ;;
   hand_note)
     shift

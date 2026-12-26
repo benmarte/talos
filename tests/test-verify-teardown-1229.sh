@@ -251,6 +251,7 @@ TD="$SANDBOX/td.sh"
 cat > "$TD" <<'TALOS_vt1229t5Rm1Ez8'
 #!/usr/bin/env bash
 printf 'teardown %s %s %s\n' "$1" "${TALOS_ISSUE_NUMBER:-}" "$(pwd -P)" >> "${STUB_DIR:?}/journal"
+date +%s > "$STUB_DIR/start.$1"
 [ -z "${3:-}" ] || sleep "$3"
 exit "${2:-0}"
 TALOS_vt1229t5Rm1Ez8
@@ -271,6 +272,8 @@ qa_fixture() {  # TIMEOUT_MS TEARDOWN_JSON_LIST; QA ends with a verify timeout
   drv_cfg "$1" "${2:-}"
   printf '0\n' > "$STUB_DIR/events.cost.line.rc"; printf 'spend: 12 tokens' > "$STUB_DIR/events.cost.line.out"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
+  printf '{"number":9,"state":"open","labels":[],"body":"- [ ] AC1 verify timeout (prose: fixture)","comments":[]}' > "$STUB_DIR/view-issue.9"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
   printf ready > "$STUB_DIR/pr-is-draft.12"; printf 1 > "$STUB_DIR/pr-is-draft.12.rc"
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
   printf '%s\n' 'BLOCKED: verify: timed out after 600000 ms' > "$STUB_DIR/message.qa.1"
@@ -298,20 +301,21 @@ assert_not_contains "$OUT" "teardown " "AC2 the teardown's output never reaches 
 qa_fixture 600000 "[\"bash $TD one 3\", \"bash $TD two 0\"]"
 rn
 assert_eq "stop reason=verify-timeout role=qa pr=12" "$(stop_line)" "AC3 a failing command: the stop is still verify-timeout"
-assert_contains "$(cat "$ERR")" "talos: verify.teardown: bash $TD one 3 exited 3" "AC3 the failure is one stderr line naming the command and its exit code"
+assert_contains "$(cat "$ERR")" "talos: verify.teardown: command 1 exited 3" "AC3 the failure names the command number and its exit code"
 assert_contains "$(journal)" "teardown two 9 " "AC3 the next command still ran"
 qa_fixture 1000 "[\"bash $TD slow 0 30\", \"bash $TD two 0\"]"
-T0="$(date +%s)"
 rn
-T1="$(date +%s)"
-assert_eq "yes" "$([ $(( T1 - T0 )) -lt 20 ] && echo yes || echo "no ($(( T1 - T0 ))s)")" "AC3 a hung command is killed at verify.timeout_ms"
-assert_eq "1" "$(grep -c -E "^talos: verify\.teardown: bash $TD slow 0 30 exited [1-9][0-9]*\$" "$ERR")" "AC3 a killed command prints its line with a non-zero code"
+# Measure the teardown itself, not admission, the QA dispatch and the label writes.
+T0="$(cat "$STUB_DIR/start.slow")"
+T1="$(cat "$STUB_DIR/start.two")"
+assert_eq "yes" "$([ -n "$T0" ] && [ -n "$T1" ] && [ "$T1" -ge "$T0" ] && [ $(( T1 - T0 )) -lt 20 ] && echo yes || echo "no ($T0 to $T1)")" "AC3 a hung command is killed at verify.timeout_ms"
+assert_eq "1" "$(grep -c -E '^talos: verify\.teardown: command 1 exited [1-9][0-9]*$' "$ERR")" "AC3 a killed command prints its line with a non-zero code"
 assert_contains "$(journal)" "teardown two 9 " "AC3 the command after a killed one still ran"
 assert_eq "stop reason=verify-timeout role=qa pr=12" "$(stop_line)" "AC3 a killed command: the stop is still verify-timeout"
 LONGD="bash $TD long 3 # $(printf 'z%.0s' $(seq 1 200))"
 qa_fixture 600000 "[\"$LONGD\\t\"]"
 rn
-assert_eq "talos: verify.teardown: $(printf '%s' "$LONGD" | cut -c1-120) exited 3" "$(grep '^talos: verify.teardown: ' "$ERR")" "AC3 the command is cut to 120 printable characters"
+assert_not_contains "$(cat "$ERR")" "bash $TD long" "AC3 the driver's log does not contain the configured command"
 
 # ── AC6 (driver): unset or empty, the stop is today's ────────────────────────
 qa_fixture 600000

@@ -751,7 +751,7 @@ assert_eq "0" "$rc" "#298 gitlab: find-pr merged exits 0"
 assert_contains "$out" '"number": 12' "#298 gitlab: find-pr merged returns the MR that closes the issue"
 assert_contains "$out" '"state": "MERGED"' "#298 gitlab: find-pr normalises state to MERGED"
 assert_not_contains "$out" "not implemented" "#298 gitlab: find-pr no longer fails open"
-assert_contains "$(cat "$GH_LOG")" "mr list --merged" "#298 gitlab: find-pr merged asks glab for merged MRs"
+assert_contains "$(cat "$GH_LOG")" "/merge_requests?state=merged&" "#298 gitlab: find-pr merged asks glab for merged MRs"
 out="$(STUB_GITLAB_MR_LIST='[{"iid":12,"title":"fix: y","state":"merged","source_branch":"feature/y","description":"Closes #50. Depends on #51."}]' \
   bash "$VCS" find-pr 51 merged 2>&1)"
 assert_eq "" "$out" "#298 gitlab: find-pr merged ignores an MR that only mentions the issue"
@@ -766,14 +766,14 @@ rm talos.pipeline.json
 printf '{"vcs": {"provider": "azure", "repo": "myrepo"}}' > talos.pipeline.json
 _298_rel='[{"rel":"ArtifactLink","url":"vstfs:///Git/PullRequestId/proj%2Frepo%2F234","attributes":{"name":"Pull Request"}}]'
 out="$(STUB_AZURE_WORKITEM_RELATIONS="$_298_rel" \
-  STUB_AZURE_PR_234='{"pullRequestId":234,"title":"fix: z","status":"completed","sourceRefName":"refs/heads/feat/z"}' \
+  STUB_AZURE_PR_234='{"pullRequestId":234,"repository":{"name":"myrepo"},"title":"fix: z","status":"completed","sourceRefName":"refs/heads/feat/z"}' \
   bash "$VCS" find-pr 157 merged 2>&1)"; rc=$?
 assert_eq "0" "$rc" "#298 azure: find-pr merged exits 0"
 assert_contains "$out" '"number": 234' "#298 azure: find-pr merged returns the completed PR linked to the work item"
 assert_contains "$out" '"state": "MERGED"' "#298 azure: a completed PR is reported MERGED"
 assert_not_contains "$out" "not implemented" "#298 azure: find-pr no longer fails open"
 out="$(STUB_AZURE_WORKITEM_RELATIONS="$_298_rel" \
-  STUB_AZURE_PR_234='{"pullRequestId":234,"title":"fix: z","status":"active","sourceRefName":"refs/heads/feat/z"}' \
+  STUB_AZURE_PR_234='{"pullRequestId":234,"repository":{"name":"myrepo"},"title":"fix: z","status":"active","sourceRefName":"refs/heads/feat/z"}' \
   bash "$VCS" find-pr 157 2>&1)"
 assert_contains "$out" '"number": 234' "#298 azure: find-pr open returns the active linked PR (adopt-orphaned-PR)"
 _298_az_done='[{"pullRequestId":300,"title":"fix: h","status":"completed","sourceRefName":"refs/heads/fix/issue-223-h","description":"Depends on #160. Part of #159."}]'

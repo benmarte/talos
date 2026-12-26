@@ -350,6 +350,14 @@ printf '# fixture readme\n' > "$FDM/README.md"
 track_fixture "$FDM"
 assert_dep_invalidates "M" "$FDM" "README.md"
 
+# Workflow assertions must not reuse a green result after a local CI edit.
+FDW="$SANDBOX/w"
+build_min_fixture "$FDW"
+mkdir -p "$FDW/.github/workflows"
+printf 'name: CI\n' > "$FDW/.github/workflows/ci.yml"
+track_fixture "$FDW"
+assert_dep_invalidates "W" "$FDW" ".github/workflows/ci.yml"
+
 # ── Test N: editing an excluded path does NOT invalidate the key ─────────────
 # Named mutation: hash literally everything under $TALOS_ROOT with no
 # exclusion list at all -- editing tasks/** (proven unread by any test; see

@@ -58,8 +58,9 @@ done
 
 # AC4: stage start recorded now; the body is older, then refreshed.
 for r in reviewer security; do
-  printf '%s\n' "$(date +%s)" > "$STATE/stage-start/$r-pr9"
-  printf 'old review\n' > "$SANDBOX/body.md"
+  export TALOS_DISPATCH_ID=42 TALOS_DISPATCH_SHA="$STUB_SHA"
+  printf '%s %s 42\n' "$(date +%s)" "$STUB_SHA" > "$STATE/stage-start/$r-pr9"
+  printf 'old review\nCoverage %s | behavior=a:1 ok | callers=b:2 ok | boundary=c:3 ok | edges=d:4 ok\n' "$STUB_SHA" > "$SANDBOX/body.md"
   touch -t 202001010000 "$SANDBOX/body.md"
   run_pa "$r" --body-file "$SANDBOX/body.md"
   refused AC4 "$r stale body"
@@ -72,6 +73,7 @@ for r in reviewer security; do
   # AC5
   assert_file_absent "$SANDBOX/body.md" "AC5 $r consumed body file removed"
   rm -f "$STATE/stage-start/$r-pr9"
+  unset TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
 done
 
 # AC4 manual use: no recorded start, a non-empty old body is accepted.

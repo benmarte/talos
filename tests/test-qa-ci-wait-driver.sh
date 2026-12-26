@@ -55,9 +55,9 @@ printf 'ci-pending\nci-green\n' >> "$d/journal"
 TALOS_hookW4nZq8Kd
 cw_run
 assert_eq "0" "$RC" "AC2 the run exits 0"
-assert_eq "1" "$(cw_count '^vcs pr-checks-required 12')" "AC2 the driver makes one CI wait before QA"
-assert_contains "$(journal)" "vcs pr-checks-required 12 --wait 900" "AC2 the driver's wait budget is verify.ci_wait_s, not B"
-assert_eq "vcs pr-checks-required 12 --wait 900>ci-green>agent qa" "$(cw_order)" "AC2 QA is dispatched only after the check is green"
+assert_eq "1" "$(cw_count '^vcs pr-checks-required 12')" "AC2 the driver makes one CI read before QA"
+assert_not_contains "$(journal)" "vcs pr-checks-required 12 --wait" "AC2 the driver never blocks on CI (#1728)"
+assert_eq "vcs pr-checks-required 12>ci-green>agent qa" "$(cw_order)" "AC2 QA is dispatched only after the check is green"
 assert_contains "$OUT" "wait reason=ci pr=12 issue=9" "AC2 the driver prints a wait reason=ci line while it waits"
 
 # AC3: pending at ci_wait_s ends the run, with no QA, no blocked label, no attempt.
@@ -80,7 +80,7 @@ printf 'pr-checks-required: failed: test (ubuntu-latest)\n' > "$STUB_DIR/pr-chec
 cw_run
 assert_eq "1" "$(cw_count '^agent qa$')" "AC4 a red required check still dispatches QA"
 assert_not_contains "$OUT" "wait reason=ci-pending" "AC4 a red check is not a ci-pending wait"
-assert_eq "vcs pr-checks-required 12 --wait 900>agent qa" "$(cw_order)" "AC4 the wait comes first, then QA"
+assert_eq "vcs pr-checks-required 12>agent qa" "$(cw_order)" "AC4 the CI read comes first, then QA"
 
 # AC5 (same): under qa_mode local nothing waits on CI before QA.
 cw_fixture local

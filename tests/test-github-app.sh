@@ -58,22 +58,76 @@ UNAME_S=Darwin TALOS_HOME="$SANDBOX/th-mac" gha create >"$L/mac.out" 2>"$L/mac.e
 assert_eq "keychain|absent" "$(grep -qs '^add-generic-password' "$SANDBOX/security.log" && echo keychain)|$(ls "$SANDBOX/th-mac/github-app/4242.pem" 2>/dev/null || echo absent)" \
   "AC4 on macOS the key goes to the keychain through security -i and no key file is written"
 printf '#!/bin/sh\necho "$0 $*" >> "$SANDBOX/launched"\n' > "$B/xdg-open"; chmod +x "$B/xdg-open"
-( unset TALOS_GITHUB_APP_FLOW; export DISPLAY=:0 BROWSER="$B/xdg-open"; TALOS_HOME="$SANDBOX/th-flow" gha create ) </dev/null >"$L/flow.out" 2>"$L/flow.err" & FP=$!
-FLOW="$(python3 -I -c '
-import http.client, re, socket, sys, time
-for _ in range(100):
-    m = re.search(r"open http://127\.0\.0\.1:(\d+)(/\S*)", open(sys.argv[1]).read())
-    if m: break
-    time.sleep(0.1)
-port, start = int(m.group(1)), m.group(2); idle = socket.create_connection(("127.0.0.1", port))
-def get(path, host="127.0.0.1:%d" % port):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10); c.putrequest("GET", path, skip_host=True); c.putheader("Host", host); c.endheaders()
-    r = c.getresponse(); return r.status, r.read().decode()
-evil, root = get(start, "evil.example")[0], get("/x")[0]
-ok, body = get(start); cb = "/callback?code=abc123&state=" + re.search(r"state=([^\"&]+)", body).group(1)
-print(evil, root, ok, get(start)[0], get(cb, "evil.example")[0], get(cb)[0])' "$L/flow.err" 2>&1)"
-for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$FP" 2>/dev/null || break; sleep 1; done; kill "$FP" 2>/dev/null; wait "$FP"
-assert_eq "400 404 200 410 400 200|0" "$FLOW|$?" "AC1 the create page refuses another Host and an unknown path and is served once with an idle peer connected"
+# The driver owns `create`: its stderr is a pipe, so the page URL (or an early
+# exit) wakes the driver at once. The 120 s deadline only bounds a hang; any
+# failure ends and reaps the whole process group and reports the step and stderr.
+FLOW="$(unset TALOS_GITHUB_APP_FLOW; export DISPLAY=:0 BROWSER="$B/xdg-open" TALOS_HOME="$SANDBOX/th-flow"
+python3 -I -c '
+import http.client, os, queue, re, signal, socket, subprocess, sys, threading, time
+script, out, err = sys.argv[1:4]
+end = time.monotonic() + 120
+def left():
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("create deadline expired")
+    return remaining
+lines = queue.Queue(); p = idle = reader = None; ok = False; step = "start create"
+def drain():
+    try:
+        with open(err, "w") as log:
+            for line in p.stderr:
+                log.write(line); log.flush(); lines.put(line)
+    finally:
+        lines.put(None)
+def stop(num, frame):
+    sys.exit(128 + num)
+sigs = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+for s in sigs: signal.signal(s, stop)
+def get(path, host=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=left())
+    try:
+        c.putrequest("GET", path, skip_host=True); c.putheader("Host", host or "127.0.0.1:%d" % port); c.endheaders()
+        r = c.getresponse(); return r.status, r.read().decode()
+    finally:
+        c.close()
+try:
+    with open(out, "w") as o:
+        p = subprocess.Popen(["bash", script, "github-app", "create"], stdin=subprocess.DEVNULL, stdout=o,
+                             stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=True)
+    t = threading.Thread(target=drain, daemon=True); t.start(); reader = t
+    step = "wait for the page URL"; m = None
+    while not m:
+        line = lines.get(timeout=left())
+        if line is None: raise RuntimeError("stderr closed without it")
+        m = re.search(r"open http://127\.0\.0\.1:(\d+)(/\S*)", line)
+    port, start = int(m.group(1)), m.group(2)
+    step = "HTTP exchange"; idle = socket.create_connection(("127.0.0.1", port), timeout=left())
+    codes = [get(start, "evil.example")[0], get("/x")[0]]
+    code, body = get(start); codes.append(code)
+    cb = "/callback?code=abc123&state=" + re.search(r"state=([^\"&]+)", body).group(1)
+    codes += [get(start)[0], get(cb, "evil.example")[0], get(cb)[0]]
+    step = "wait for create to exit"; p.wait(left()); ok = True
+except Exception as e:
+    print("failed: %s: %r" % (step, e))
+finally:
+    for s in sigs: signal.signal(s, signal.SIG_IGN)
+    if p and not ok:
+        # TERM lets create remove its temp directory; stderr closing means its children are gone.
+        for s in (signal.SIGTERM, signal.SIGKILL):
+            try: os.killpg(p.pid, s)
+            except OSError: pass
+            if reader: reader.join(5)
+            try: p.wait(5)
+            except subprocess.TimeoutExpired: continue
+            if not reader or not reader.is_alive(): break
+    if idle: idle.close()
+    if reader: reader.join(5)
+if ok: print("%s|%d" % (" ".join(map(str, codes)), p.returncode))
+if not ok or p.returncode:
+    tail = open(err).read()[-2000:] if os.path.exists(err) else ""
+    print("create rc=%s stderr: %s" % (p and p.returncode, re.sub(r"(127\.0\.0\.1:\d+)/\S*", r"\1/<path>", tail)))
+' "$TALOS_ROOT/scripts/talos.sh" "$L/flow.out" "$L/flow.err" 2>&1)"
+assert_eq "400 404 200 410 400 200|0" "$FLOW" "AC1 the create page refuses another Host and an unknown path and is served once with an idle peer connected"
 assert_eq "none" "$(cat "$SANDBOX/launched" 2>/dev/null || echo none)" "AC1 off macOS create prints the page URL and starts no browser launcher even with DISPLAY set"
 
 gha token >"$L/token.out" 2>"$L/token.err"

@@ -45,6 +45,7 @@
       "bash tests/run-tests.sh --quiet --shard 4/4"
     ],
     "qa_mode": "ci",
+    "ci_scope": "changed",
     "timeout_ms": 600000,
     "dev_tests": [
       "bash tests/run-tests.sh --changed origin/main --strict --quiet"

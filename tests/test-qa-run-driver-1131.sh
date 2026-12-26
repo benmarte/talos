@@ -154,6 +154,13 @@ assert_contains "$(cat "$OUTFILE" 2>/dev/null)" "qa-run: STUB-ON-STDOUT" "AC1 qa
 assert_contains "$(cat "$OUTFILE" 2>/dev/null)" "qa-run: STUB-ON-STDERR" "AC1 ... and so is its stderr"
 assert_contains "$(cat "$STUB_DIR/prompt.qa.1" 2>/dev/null)" 'exit status 0). The file' "AC3 a pre-run that passed is named as exit status 0"
 
+# A push during verification must not hand A's results to an agent judging B.
+fixture 2400000 '{}' 'PASS: verified'
+printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.prerun"
+rn 1
+assert_eq "1" "$(jcount '^criteria qa-run 9 12$')" "the clamped QA pre-run saw the first head"
+assert_eq "1:0" "$RC:$(jcount '^agent qa$')" "a changed head stops before dispatching old QA results"
+
 # The pre-run runs the PR's code outside pipeline-agent.sh, so the driver holds
 # the #754 config guard around it, whatever qa-run exits with.
 USER_CFG="$HOME/.talos/talos.pipeline.json"

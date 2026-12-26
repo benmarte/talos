@@ -6,7 +6,7 @@
 # is checked against it with `projects` reduced to the running project's own
 # projects.<slug> entry. Pinned here, against the claude stub:
 #   AC1 a write to another project's entry only    -> the runner's code + a note
-#   AC2 own entry, top-level key, profile key      -> 78 + the line
+#   AC2 own entry, top-level key, reachable profile -> 78 + the line
 #   AC3 invalid JSON (after / before), no slug     -> 78 (whole-file comparison)
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -122,8 +122,22 @@ stage "$NO_OWN" "$BASE"
 stopped "AC2 the project's own entry added"
 stage "$BASE" "$(edited "$BASE" 'd["roles"]["pm"] = False')"
 stopped "AC2 a top-level key edited"
-stage "$BASE" "$(edited "$BASE" 'd["agents"]["profiles"]["p1"]["model"] = "m2"')"
-stopped "AC2 a shared profile key edited"
+# #1712: dormant connections do not change the current stage. A name in a
+# role or fallback chain is not dormant, even if that path has not run yet.
+NO_PROFILES="$(edited "$BASE" 'del d["agents"]')"
+CHANGED="$(edited "$BASE" 'd["agents"]["profiles"]["p1"]["model"] = "m2"')"
+stage "$NO_PROFILES" "$BASE"; stood "AC1 unrelated profile created" 0
+stage "$BASE" "$CHANGED"; stood "AC1 unrelated profile edited" 0
+stage "$BASE" "$NO_PROFILES"; stood "AC1 unrelated profile deleted" 0
+TALOS_PROFILE=p1 stage "$BASE" "$CHANGED"; stopped "AC2 environment-selected profile edited"
+for use in 'd["agents"]["profile"]="p1"' \
+           'd["agents"]["roles"]={"developer":{"profile":"p1"}}' \
+           'd["agents"]["fallback"]=["p1"]' \
+           'd["agents"]["roles"]={"developer":{"fallback":["p1"]}}' \
+           'd["agents"]["profile"]="main"; d["agents"]["profiles"]["main"]={"fallback":["p1"]}'; do
+  stage "$(edited "$BASE" "$use")" "$(edited "$CHANGED" "$use")"
+  stopped "AC2 reachable profile edited: $use"
+done
 
 # The registry picks the entry, so a stage that rewrites it is held to what the
 # checkout resolves after it, not only to the slug read before it.

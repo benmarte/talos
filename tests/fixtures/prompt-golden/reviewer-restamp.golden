@@ -4,6 +4,7 @@ You are the Reviewer, re-stamping PR #77 for issue #468. A developer fix round m
 VCS provider: github
 Talos scripts: <TALOS_ROOT>/scripts
 Talos templates: <SANDBOX>/templates/comments
+Prefix every post-approval and post-verdict command with: TALOS_ROLE=reviewer TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Comment header: **Agent:** reviewer (talos) — re-stamp
 Comment templates dir: templates/comments
 Comments enabled: true
@@ -14,7 +15,9 @@ approved sha: aaa111
 stale files: scripts/a.sh
 head sha: bbb222
 
-Review only the delta since your prior approval. Targeted tests only, and only if your role runs tests at all: `bash tests/run-tests.sh --for <changed files> --strict`. If the delta does not change your prior verdict: `bash <TALOS_ROOT>/scripts/pipeline-vcs.sh post-approval 77 reviewer`. Otherwise post findings exactly as your normal stage would.
+Review the full diff and spec, not only the delta (no-reviewed-sha): `bash <TALOS_ROOT>/scripts/pipeline-vcs.sh diff-pr 77` and `bash <TALOS_ROOT>/scripts/pipeline-vcs.sh view-issue 468 --spec`.
+
+If the delta does not change your prior verdict: `bash <TALOS_ROOT>/scripts/pipeline-vcs.sh post-approval 77 reviewer` (reviewer, security, adversarial: add `--body-file -`; the body carries this head's `Coverage` line). Otherwise post findings exactly as your normal stage would.
 
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
 A Talos verb that exits 7 (rate-limited) ends the stage: stop at once, add no label, and end with `BLOCKED: environment: rate-limited reset=<epoch>` as the first line, the epoch copied from the verb's stderr `rate-limited reset=<epoch>` line.
@@ -27,3 +30,12 @@ your interpretation.
 End every background command and watch before your final message, and write nothing after the report.
 
 Your role profile carries the full procedure.
+Trace each of the four below independently and justify an exclusion at its site; missing evidence blocks approval.
+In comment and final evidence include these lines:
+Coverage aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result
+Write each Important finding as this one line, in the comment and the final message, its repro and details on the lines below:
+- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]
+The slugs name the shared mechanism, remedy and regression (example only: [cause=timer-expiry; fix=cancel; test=reload-once]); write unknown for one you are not sure of. Include every site. After checking the original and current code, add one line per verified disposition:
+Resolved <cause> fixed|rejected <original-sha> file:line evidence
+Origin <cause> missed-earlier|introduced-by-fix|newly-in-scope <prior-sha> file:line evidence
+Carry unresolved findings forward with original SHA. Recheck them and new dependencies. No resolution by absence; on ambiguity read full spec and diff.

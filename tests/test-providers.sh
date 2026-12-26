@@ -57,13 +57,13 @@ assert_not_contains "$log" "issue note" "AC6 gitlab close-issue --no-comment pos
 out="$(bash "$VCS" --dry-run read-comments 5 --work-item 2>&1)"
 assert_contains "$out" "/issues/5/notes" "AC11 gitlab read-comments --work-item reads the issue's notes, where the marker is"
 
-# create-pr → glab mr create --head ... --target-branch ...
+# create-pr → glab mr create --source-branch ... --target-branch ...
 : > "$GH_LOG"
 printf 'test PR body' > "$SANDBOX/body.txt"
 bash "$VCS" create-pr "fix/branch" "PR title" "$SANDBOX/body.txt" >/dev/null 2>&1
 log="$(cat "$GH_LOG")"
 assert_contains "$log" "mr create" "gitlab create-pr invokes glab mr create"
-assert_contains "$log" "--head fix/branch" "gitlab create-pr passes source branch"
+assert_contains "$log" "--source-branch fix/branch" "gitlab create-pr passes source branch"
 assert_contains "$log" "--target-branch" "gitlab create-pr passes target-branch flag"
 
 # merge-pr → glab mr merge
@@ -80,33 +80,13 @@ assert_contains "$log" "mr approve 7" "gitlab approve-pr invokes glab mr approve
 assert_contains "$log" "mr note 7" "gitlab approve-pr posts body as a separate note"
 assert_contains "$log" "--message LGTM" "gitlab approve-pr note includes the body"
 
-# ── Issue #171: list-issues/list-prs stay capped on gitlab -- warn loudly ────
-# glab has no "fetch every page" flag, so the cap stays; a result that lands
-# exactly on it must warn on stderr naming the cap rather than pretending the
-# list is complete.
-: > "$GH_LOG"
-_171_gl_issues="$(python3 -c "
-import json
-print(json.dumps([{'iid': i, 'title': 't'+str(i), 'state': 'opened'} for i in range(1, 101)]))
-")"
-err="$(STUB_GITLAB_ISSUE_LIST="$_171_gl_issues" bash "$VCS" list-issues 2>&1 >/dev/null)"
-assert_contains "$err" "WARNING result capped at 100" "gitlab list-issues warns loudly when landing exactly on the --per-page cap"
-
-: > "$GH_LOG"
-_171_gl_issues_under="$(python3 -c "
-import json
-print(json.dumps([{'iid': i, 'title': 't'+str(i), 'state': 'opened'} for i in range(1, 6)]))
-")"
-out="$(STUB_GITLAB_ISSUE_LIST="$_171_gl_issues_under" bash "$VCS" list-issues 2>&1)"
-assert_not_contains "$out" "WARNING result capped" "gitlab list-issues does not warn when under the cap"
-
-: > "$GH_LOG"
-_171_gl_mrs="$(python3 -c "
-import json
-print(json.dumps([{'iid': i, 'title': 't'+str(i), 'state': 'opened', 'sourceBranch': 'b'+str(i)} for i in range(1, 101)]))
-")"
-err="$(STUB_GITLAB_MR_LIST="$_171_gl_mrs" bash "$VCS" list-prs 2>&1 >/dev/null)"
-assert_contains "$err" "WARNING result capped at 100" "gitlab list-prs warns loudly when landing exactly on the --per-page cap"
+# A complete GitLab response can have exactly 100 records.
+page="$(python3 -I -c 'import json; print(json.dumps([{"iid":i} for i in range(1,101)]))')"
+for verb in list-issues list-prs; do
+  out="$(STUB_GITLAB_ISSUE_LIST="$page" STUB_GITLAB_MR_LIST="$page" bash "$VCS" "$verb" 2>&1)"
+  assert_contains "$out" '"number": 100' "gitlab $verb returns the last item on a full page"
+  assert_not_contains "$out" "WARNING result capped" "gitlab $verb does not report a complete page as truncated"
+done
 
 # ── Azure DevOps adapter ──────────────────────────────────────────────────────
 echo "  [azure]"
@@ -151,7 +131,7 @@ log="$(cat "$GH_LOG")"
 assert_not_contains "$log" "SELECT TOP" "azure list-issues WIQL carries no TOP clause (#278: WIQL has none; ADO rejects it with TF51006)"
 assert_contains "$log" "[SELECT [System.Id]," "azure list-issues WIQL starts with the select list, not a cap"
 
-# ── Issue #171: list-issues/list-prs stay capped on azure -- warn loudly ────
+# ── Issue #171: WIQL has a server cap, but Azure PRs can be paged ────────────
 # `az boards query` has no --top flag and WIQL has no TOP clause (#278), so the
 # only ceiling is ADO's own 20000-item flat-query limit; a result landing
 # exactly on it must warn.
@@ -175,8 +155,16 @@ _171_az_prs="$(python3 -c "
 import json
 print(json.dumps([{'pullRequestId': i, 'title': 't'+str(i), 'status': 'active'} for i in range(1, 1001)]))
 ")"
-err="$(STUB_AZURE_PR_LIST="$_171_az_prs" bash "$VCS" list-prs 2>&1 >/dev/null)"
-assert_contains "$err" "WARNING result capped at 1000" "azure list-prs warns loudly when landing exactly on the --top ceiling"
+out="$(STUB_AZURE_PR_LIST_SKIP_0="$_171_az_prs" STUB_AZURE_PR_LIST_SKIP_1000='[{"pullRequestId":1001,"sourceRefName":"refs/heads/fix/issue-1"}]' \
+  bash "$VCS" list-prs 2>&1)"
+assert_contains "$out" '"number": 1001' "azure list-prs normalizes PRs past the first page"
+out="$(STUB_AZURE_PR_LIST_SKIP_0="$_171_az_prs" STUB_AZURE_PR_LIST_SKIP_1000='{"message":"error"}' \
+  bash "$VCS" list-prs 2>/dev/null)"; rc=$?
+assert_eq 1 "$rc" "azure list-prs rejects an unreadable later page"
+assert_eq "" "$out" "azure list-prs never emits partial results"
+out="$(STUB_AZURE_PR_LIST_FULL=1 bash "$VCS" list-prs 2>/dev/null)"; rc=$?
+assert_eq 1 "$rc" "azure list-prs rejects more records than the safety limit"
+assert_eq "" "$out" "azure list-prs does not route a capped list"
 
 # label-issue needs an org URL (az rest is absolute); set it for these tests.
 cat > talos.pipeline.json <<'EOF'

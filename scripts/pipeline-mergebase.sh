@@ -46,7 +46,7 @@
 # developer worktree that may still hold the PR branch checked out
 # elsewhere (see checkout-pr's identical rationale in pipeline-vcs.sh). The
 # resolved commit is pushed straight to the PR's remote branch with
-# `git push origin HEAD:refs/heads/<branch>` from the detached worktree --
+# `git push origin <commit>:refs/heads/<branch>` from the detached worktree --
 # no local branch named <branch> is ever created, so this never collides
 # with a checked-out developer worktree. Removed on every exit path (trap).
 set -uo pipefail
@@ -96,7 +96,11 @@ UNION_PATHS_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --union-paths)
-      UNION_PATHS_OVERRIDE="${2:-}"
+      if [ $# -lt 2 ]; then
+        echo "pipeline-mergebase: --union-paths needs a list" >&2
+        exit 1
+      fi
+      UNION_PATHS_OVERRIDE="$2"
       shift 2
       ;;
     *)
@@ -141,12 +145,6 @@ esac
 #      3 (not mechanically resolvable this time), same code as any other
 #      conflicting path merge.union_paths doesn't cover -- not exit 1, since
 #      nothing about the SCRIPT's own config is structurally broken.
-_MB_UNION_JSON="$(cfg merge.union_paths 2>/dev/null)"
-_MB_UNION_PATHS_RAW="$UNION_PATHS_OVERRIDE"
-if [ -z "$_MB_UNION_PATHS_RAW" ] && [ -n "$_MB_UNION_JSON" ]; then
-  _MB_UNION_PATHS_RAW="$_MB_UNION_JSON"
-fi
-
 _MB_FORBIDDEN_PATTERNS="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" forbidden-files-patterns 2>/dev/null)"
 if [ -z "$_MB_FORBIDDEN_PATTERNS" ]; then
   echo "pipeline-mergebase: could not resolve the effective merge.forbidden_files patterns" >&2
@@ -198,66 +196,300 @@ print(json.dumps(ok if cmd else []))
 ' "$(cfg merge.generated_paths 2>/dev/null)" "$_MB_GEN_CMD")"
 [ -n "$_MB_GEN_JSON" ] || _MB_GEN_JSON="[]"
 
-# _mb_regenerate <dir>: run merge.generate_command from <dir> (the worktree root), as a
-# verify command runs: bash -c, TALOS_WORKTREE_PATH exported, no stdin, killed after
-# verify.timeout_ms. Then every file it changed, added or deleted must match
-# merge.generated_paths and hold no conflict marker. 0 ok; 3 the command failed or broke
-# those rules (nothing is committed here: the caller leaves the PR out); 1 not configured.
-_mb_regenerate() {
-  local dir="$1" ms secs rc
-  if [ "$_MB_GEN_JSON" = "[]" ] || [ -z "$_MB_GEN_CMD" ] || [ ! -d "$dir" ]; then
-    echo "pipeline-mergebase: merge.generated_paths and merge.generate_command are not both set" >&2
-    return 1
+# Resolve one detached merge, or just regenerate the queue's candidate. Keep
+# pathnames as data (including tabs and newlines), never as shell records.
+_mb_resolve_tree() {
+  local dir="$1" mode="$2" ms=0
+  if [ "$_MB_GEN_JSON" != "[]" ]; then
+    ms="$(cfg verify.timeout_ms 2>/dev/null)"
+    case "$ms" in ''|*[!0-9]*) ms=600000 ;; esac
   fi
-  ms="$(cfg verify.timeout_ms 2>/dev/null)"
-  case "$ms" in ''|*[!0-9]*) ms=600000 ;; esac
-  secs=$((ms / 1000))
-  TALOS_WORKTREE_PATH="$dir" python3 -I -c '
-import os, signal, subprocess, sys
+  python3 -I - "$dir" "$mode" "${_MB_BASE:-}" "${BASE_BRANCH:-}" "${TALOS_SYNC_TREE:-}" \
+    "${_MB_UNION_PATHS:-[]}" "$_MB_GEN_JSON" "$_MB_GEN_CMD" "$ms" "$_MB_FORBIDDEN_PATTERNS" <<'TALOS_PYt5Rn2Hc8Wq'
+import fnmatch
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
 
-d, cmd, t = sys.argv[1], sys.argv[2], float(sys.argv[3])
-p = subprocess.Popen(["bash", "-c", cmd], cwd=d, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                     stderr=subprocess.STDOUT, start_new_session=True, text=True, errors="replace")
-try:
-    out, _ = p.communicate(timeout=t)
-except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
-    p.communicate()
-    print("pipeline-mergebase: merge.generate_command timed out after %d s" % t, file=sys.stderr)
-    sys.exit(124)
-if p.returncode != 0:
-    for line in out.strip().splitlines()[-10:]:
-        print(line, file=sys.stderr)
-sys.exit(p.returncode)
-' "$dir" "$_MB_GEN_CMD" "$secs"
-  rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "pipeline-mergebase: merge.generate_command failed (exit $rc), not mechanically resolvable" >&2
-    return 3
-  fi
-  { git -C "$dir" diff --name-only -z 2>/dev/null; git -C "$dir" ls-files --others --exclude-standard -z 2>/dev/null; } \
-    | GEN_JSON="$_MB_GEN_JSON" python3 -I -c '
-import fnmatch, json, os, re, sys
+directory, mode, base, branch, sync_tree, union_json, gen_json, cmd, ms, deny = sys.argv[1:]
+directory = os.path.abspath(directory)
+union = json.loads(union_json)
+generated = json.loads(gen_json)
+forbidden = [p.strip().lower() for p in deny.splitlines() if p.strip()]
+docs = Path("docs/reference.md")
+generator = Path("tests/gen-config-table.py")
 
-pats = json.loads(os.environ["GEN_JSON"])
-dirp = sys.argv[1]
-bad = []
-for path in [p for p in sys.stdin.read().split("\0") if p]:
-    base = path.rsplit("/", 1)[-1]
-    if not any(fnmatch.fnmatch(base, g) or fnmatch.fnmatch(path, g) for g in pats):
-        bad.append("%s is outside merge.generated_paths" % path)
-        continue
+
+def stop(message, code=1):
+    print("pipeline-mergebase: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def git(*args, **kwargs):
+    return subprocess.check_output(["git", *args], **kwargs)
+
+
+def matches(path, patterns):
+    name = path.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(path, p) for p in patterns)
+
+
+# Generated output rejects marker lines. Union and config-table merges
+# additionally reject bare prefixes and remaining separators.
+generated_marker = re.compile(r"(<<<<<<<|>>>>>>>)( |$)")
+merge_marker = re.compile(r"<<<<<<<|=======|>>>>>>>")
+
+
+def has_marker(path, pattern):
+    with open(path, errors="replace") as f:
+        return any(pattern.match(line) for line in f)
+
+
+def regenerate():
+    # The repo-configured command runs once, after staging the resolved paths.
+    if not generated or not cmd:
+        stop("merge.generated_paths and merge.generate_command are not both set")
+    timeout = int(ms) // 1000
+    p = subprocess.Popen(["bash", "-c", cmd], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                         env=dict(os.environ, TALOS_WORKTREE_PATH=directory), text=True, errors="replace")
     try:
-        with open(os.path.join(dirp, path), errors="replace") as fh:
-            if any(re.match(r"(<<<<<<<|>>>>>>>)( |$)", line) for line in fh):
-                bad.append("%s holds a conflict marker" % path)
-    except OSError:
-        pass
-for b in bad:
-    print("pipeline-mergebase: merge.generate_command: " + b, file=sys.stderr)
-sys.exit(3 if bad else 0)
-' "$dir"
-  return $?
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        stop(f"merge.generate_command timed out after {timeout} s", 3)
+    if p.returncode:
+        for line in out.strip().splitlines()[-10:]:
+            print(line, file=sys.stderr)
+        stop(f"merge.generate_command failed (exit {p.returncode}), not mechanically resolvable", 3)
+
+    bad = []
+    for raw in git("ls-files", "--modified", "--others", "--exclude-standard", "-z").split(b"\0"):
+        if not raw:
+            continue
+        path = os.fsdecode(raw)
+        if not matches(path, generated):
+            bad.append(f"{path} is outside merge.generated_paths")
+            continue
+        try:
+            if has_marker(path, generated_marker):
+                bad.append(f"{path} holds a conflict marker")
+        except FileNotFoundError:
+            pass  # A generated file may be deleted.
+    for message in bad:
+        print("pipeline-mergebase: merge.generate_command: " + message, file=sys.stderr)
+    if bad:
+        sys.exit(3)
+    git("add", "-A")
+
+
+def generator_ok(require_marker=False):
+    # Compare to the pinned base, never a remote-tracking ref another fetch
+    # could have moved since the merge.
+    if not all(p.is_file() for p in (generator, docs, Path("scripts/pipeline-defaults.sh"))):
+        return False
+    if require_marker:
+        with docs.open("rb") as f:
+            if not any(b"config-table:start" in line for line in f):
+                return False
+    result = subprocess.run(["git", "show", f"{base}:{generator}"], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    return result.returncode == 0 and result.stdout == generator.read_bytes()
+
+
+def gen_table(option):
+    return subprocess.call([sys.executable, "-I", str(generator), option, str(docs)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def resolve_timings(path, files):
+    def load(file):
+        comments, data = [], {}
+        for line in file.read_text().split("\n"):
+            if not line.strip():
+                continue
+            if line.startswith("#"):
+                comments.append(line)
+                continue
+            m = re.fullmatch(r"(\d+) (\S+)", line)
+            if not m:
+                stop(f"{path} has a line that is not '<seconds> <test file>', not mechanically resolvable", 3)
+            data[m.group(2)] = m.group(1)
+        return comments, data
+
+    (bc, b), (oc, o), (tc, t) = map(load, files)
+    comments = tc if oc == bc else oc if tc == bc else oc + [c for c in tc if c not in oc]
+    # A deletion wins. For competing updates keep the base branch's timing.
+    with open(path, "w") as out:
+        for comment in comments:
+            print(comment, file=out)
+        for n in sorted(o.keys() | t.keys()):
+            if n in b and (n not in o or n not in t):
+                continue
+            value = o[n] if n in o and (n not in t or t[n] == b.get(n)) else t[n]
+            print(value, n, file=out)
+
+
+def resolve_table(files):
+    if not generator_ok():
+        stop(f"{docs}: the table generator differs from origin/{branch}'s, or the generator or scripts/pipeline-defaults.sh is missing: not regenerating", 3)
+    # The surrounding prose must merge cleanly with the table stripped out.
+    start = re.compile(r"<!-- config-table:start[^\n]*-->")
+    end = "<!-- config-table:end -->"
+    placeholder = "@@CONFIG_TABLE@@"
+    conflict = f"{docs} conflicts outside the generated config table, not mechanically resolvable"
+    ancestor, ours, theirs = files
+    for file in files:
+        text = file.read_text()
+        markers = list(start.finditer(text))
+        if len(markers) != 1 or text.count(end) != 1 or placeholder in text:
+            stop(conflict, 3)
+        i, j = markers[0].start(), text.index(end) + len(end)
+        if j < markers[0].end():
+            stop(conflict, 3)
+        if file == ours:
+            block = text[i:j]
+        file.write_text(text[:i] + placeholder + text[j:])
+    result = subprocess.run(["git", "merge-file", "-p", ours, ancestor, theirs], capture_output=True, text=True)
+    if result.returncode:
+        stop(conflict, 3)
+    docs.write_text(result.stdout.replace(placeholder, block))
+    if gen_table("--write"):
+        stop(f"could not regenerate the config table of {docs}", 3)
+    if has_marker(docs, merge_marker):
+        stop(f"{docs} still has conflict markers after regeneration -- aborting")
+
+
+def conflicts():
+    # One unmerged-index snapshot identifies every side, including an
+    # intentionally missing stage. A failed object read is NOT a deletion.
+    stages = {}
+    for record in git("ls-files", "--unmerged", "-z").split(b"\0"):
+        if not record:
+            continue
+        meta, raw = record.split(b"\t", 1)
+        perm, oid, stage = meta.split()
+        path = os.fsdecode(raw)
+        if not perm.startswith(b"100"):
+            stop(f"{path} is not a regular file, not mechanically resolvable", 3)
+        stages.setdefault(path, {})[int(stage)] = oid
+    if not stages:
+        stop("merge failed without unmerged index entries")
+
+    rejected = []
+    plan = {}
+    for path, sides in stages.items():
+        if matches(path.lower(), forbidden):
+            rejected.append(path)
+        elif matches(path, union):
+            plan[path] = "union"
+        elif 2 not in sides or 3 not in sides:
+            stop(f"{path} deleted on one side, not mechanically resolvable", 3)
+        elif matches(path, generated):
+            plan[path] = "generated"
+        elif path == "tests/timings.txt":
+            plan[path] = "timings"
+        elif path == str(docs):
+            plan[path] = "table"
+        else:
+            rejected.append(path)
+    if rejected:
+        stop("conflicting path(s) not covered by merge.union_paths (or blocked by merge.forbidden_files), "
+             "not mechanically resolvable:\n" + "\n".join(rejected), 3)
+    return stages, plan
+
+
+def read_blob(batch, oid, file):
+    with open(file, "wb") as out:
+        if oid is None:
+            return  # add/add has no ancestor; union also accepts a missing side.
+        batch.stdin.write(oid + b"\n")
+        batch.stdin.flush()
+        header = batch.stdout.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            stop(f"could not read merge stage {oid.decode()}")
+        remaining = int(header[2])
+        while remaining:
+            chunk = batch.stdout.read(min(remaining, 65536))
+            if not chunk:
+                stop("truncated merge stage")
+            out.write(chunk)
+            remaining -= len(chunk)
+        if batch.stdout.read(1) != b"\n":
+            stop("invalid merge stage terminator")
+
+
+def resolve_conflicts(notes):
+    stages, plan = conflicts()
+    # Reuse the same three scratch files and one Git process for all paths.
+    with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
+            ["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
+        files = [Path(tmp) / name for name in ("base", "ours", "theirs")]
+        ancestor, ours, theirs = files
+        # Standalone keeps the PR first. Queue cuts applied the PR to the
+        # candidate, so they keep the new base first.
+        first, second = (theirs, ours) if sync_tree else (ours, theirs)
+        for path, kind in plan.items():
+            sides = stages[path]
+            if kind == "generated":
+                read_blob(batch, sides[3], path)
+                continue
+            for i, file in enumerate(files, 1):
+                read_blob(batch, sides.get(i), file)
+            if kind == "timings":
+                resolve_timings(path, files)
+                notes.append(f"{path} by basename")
+            elif kind == "table":
+                resolve_table(files)
+                notes.append(f"{path} config table regenerated")
+            else:
+                with open(path, "wb") as out:
+                    rc = subprocess.call(["git", "merge-file", "--union", "-p", first, ancestor, second],
+                                         stdout=out, stderr=subprocess.DEVNULL)
+                if rc:
+                    stop(f"git merge-file --union failed for {path}")
+                if has_marker(path, merge_marker):
+                    stop(f"{path} still has conflict markers after union resolution -- aborting")
+    if batch.returncode:
+        stop("failed to read merge stages")
+    git("--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+        input=b"".join(os.fsencode(p) + b"\0" for p in plan))
+    if "generated" in plan.values():
+        regenerate()
+        notes.append("generated files regenerated")
+    if subprocess.call(["git", "diff", "--quiet", "--diff-filter=U"]):
+        stop("unresolved conflicts remain after union resolution -- aborting")
+    return "table" in plan.values() and "generated" not in plan.values()
+
+
+def resolve_merge():
+    notes = [", ".join(union)]
+    current = mode == "1" and resolve_conflicts(notes)
+    # A clean merge may still leave a stale config table. A table just
+    # regenerated above needs no second lookup unless a generator ran since.
+    if not current and generator_ok(require_marker=True) and not subprocess.call(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], stdout=subprocess.DEVNULL):
+        if gen_table("--check") == 1 and gen_table("--write") == 0:
+            git("add", "--", str(docs))
+            notes.append(f"{docs} config table regenerated")
+    print("; ".join(notes))
+
+
+try:
+    os.chdir(directory)
+    if mode == "regenerate":
+        regenerate()
+    else:
+        resolve_merge()
+except (OSError, subprocess.CalledProcessError) as exc:
+    stop(str(exc))
+TALOS_PYt5Rn2Hc8Wq
 }
 
 if [ "$GEN_LIST_ONLY" = 1 ]; then
@@ -267,14 +499,14 @@ fi
 if [ -n "$REGEN_DIR" ]; then
   # The merge queue's regeneration of a PR applied to its candidate (#1083): the
   # command, its checks, then what it wrote committed as the PR's part of the candidate.
-  _mb_regenerate "$REGEN_DIR" || exit $?
-  git -C "$REGEN_DIR" add -A >/dev/null 2>&1 || exit 1
+  _mb_resolve_tree "$REGEN_DIR" regenerate || exit $?
   git -C "$REGEN_DIR" diff --cached --quiet && exit 0
   git -C "$REGEN_DIR" -c user.name=talos-queue -c user.email=talos@local -c commit.gpgsign=false \
     commit -q -m "queue: #$REGEN_PR regenerated" >/dev/null 2>&1 || exit 1
   exit 0
 fi
 
+_MB_UNION_PATHS_RAW="${UNION_PATHS_OVERRIDE:-$(cfg merge.union_paths 2>/dev/null)}"
 _MB_UNION_PATHS="$(FORBIDDEN_PATTERNS="$_MB_FORBIDDEN_PATTERNS" python3 -I -c "
 import fnmatch, json, os, sys
 
@@ -363,22 +595,14 @@ if hardcoded_errors or forbidden_errors:
     sys.exit(1 if hardcoded_errors else 3)
 
 print(json.dumps(entries))
-" "$_MB_UNION_PATHS_RAW")"
-_MB_UNION_RC=$?
-if [ "$_MB_UNION_RC" -ne 0 ]; then
-  exit "$_MB_UNION_RC"
-fi
+" "$_MB_UNION_PATHS_RAW")" || exit $?
 if [ "$UNION_LIST_ONLY" = 1 ]; then
   printf '%s\n' "$_MB_UNION_PATHS"
   exit 0
 fi
 
 # ── Resolve base branch (same fallback chain as assert-sync) ────────────────
-BASE_BRANCH="$(cfg base_branch 2>/dev/null)"
-if [ -z "$BASE_BRANCH" ]; then
-  BASE_BRANCH="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
-fi
-[ -z "$BASE_BRANCH" ] && BASE_BRANCH="main"
+BASE_BRANCH="$(_talos_resolved_base)"
 
 # ── Resolve the PR's head branch name ───────────────────────────────────────
 # view-pr is provider-agnostic across github/github-api and returns
@@ -406,12 +630,19 @@ if ! git fetch -q origin "$HEAD_REF" "$BASE_BRANCH" 2>/dev/null; then
   echo "pipeline-mergebase: git fetch origin $HEAD_REF $BASE_BRANCH failed" >&2
   exit 1
 fi
-if ! git rev-parse -q --verify "origin/$HEAD_REF" >/dev/null 2>&1; then
-  echo "pipeline-mergebase: origin/$HEAD_REF does not resolve after fetch" >&2
+if ! _MB_REVS="$(git rev-parse --git-common-dir "refs/remotes/origin/$HEAD_REF" "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null)"; then
+  echo "pipeline-mergebase: origin/$HEAD_REF or origin/$BASE_BRANCH does not resolve after fetch" >&2
   exit 1
 fi
-if ! git rev-parse -q --verify "origin/$BASE_BRANCH" >/dev/null 2>&1; then
-  echo "pipeline-mergebase: origin/$BASE_BRANCH does not resolve after fetch" >&2
+_MB_BASE="${_MB_REVS##*$'\n'}"
+_MB_REVS="${_MB_REVS%$'\n'*}"
+_MB_HEAD="${_MB_REVS##*$'\n'}"
+_MB_LOCK_RESOURCE="${_MB_REVS%$'\n'*}/talos-worktree"
+
+# Queue sync must start at the tested revision, not a push that arrived
+# between the provider read and fetch. Keep both object IDs fixed throughout.
+if [ "${TALOS_SYNC_HEAD-$_MB_HEAD}" != "$_MB_HEAD" ] || [ "${TALOS_SYNC_BASE-$_MB_BASE}" != "$_MB_BASE" ]; then
+  echo "pipeline-mergebase: queue head or base moved before sync" >&2
   exit 1
 fi
 
@@ -425,177 +656,14 @@ fi
 # serialized with `with_lock` on the same resource key pipeline-worktree.sh's
 # create/remove/sweep use (#180/#262 review follow-up) -- they mutate the
 # same shared git-common-dir metadata a concurrent stage may be touching.
-_MB_LOCK_RESOURCE="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/talos-worktree"
 _MB_TMPDIR=""
-_MB_RESOLVE_TMP=""
 _mb_cleanup() {
-  [ -z "$_MB_RESOLVE_TMP" ] || rm -rf "${_MB_RESOLVE_TMP:?}" 2>/dev/null
   [ -n "$_MB_TMPDIR" ] || return 0
   with_lock "$_MB_LOCK_RESOURCE" 10 -- git worktree remove --force "$_MB_TMPDIR" >/dev/null 2>&1
   rm -rf "$_MB_TMPDIR" 2>/dev/null
 }
-trap _mb_cleanup EXIT INT TERM
-
-# ── Built-in resolvers (#853) ────────────────────────────────────────────────
-# Two shared append-points every config or feature PR edits at the same spot,
-# resolved without a developer round. Each returns 0 (resolved and staged), 3
-# (not mechanically resolvable: nothing is pushed, the caller dispatches the
-# developer merge-base task) or 1 (setup error).
-_MB_BUILTIN_NOTES=""
-
-# _mb_stages <path> -- the merge base, PR side and base-branch side of a
-# conflicting path into $_MB_RESOLVE_TMP/{base,ours,theirs}. A path one side
-# deleted has no stage 2 or 3: not resolvable (return 3).
-_mb_stages() {
-  git -C "$_MB_TMPDIR" show ":2:$1" > "$_MB_RESOLVE_TMP/ours" 2>/dev/null || return 3
-  git -C "$_MB_TMPDIR" show ":3:$1" > "$_MB_RESOLVE_TMP/theirs" 2>/dev/null || return 3
-  git -C "$_MB_TMPDIR" show ":1:$1" > "$_MB_RESOLVE_TMP/base" 2>/dev/null || : > "$_MB_RESOLVE_TMP/base"
-}
-
-# tests/timings.txt: `<seconds> <test basename>` lines under leading # comments.
-# Keep one line per basename, sorted: a basename a side removed stays removed,
-# a basename both sides changed takes the base branch's value (the next run
-# refreshes it anyway), one only a side added or changed keeps that side's.
-_mb_resolve_timings() {
-  local p="$1" rc
-  _mb_stages "$p" || return $?
-  python3 -I - "$_MB_RESOLVE_TMP" > "$_MB_TMPDIR/$p" <<'TALOS_PYt5Rn2Hc8Wq'
-import re
-import sys
-
-d = sys.argv[1]
-
-
-def load(name):
-    comments, data = [], {}
-    for line in open("%s/%s" % (d, name)).read().split("\n"):
-        if not line.strip():
-            continue
-        if line.startswith("#"):
-            comments.append(line)
-            continue
-        m = re.fullmatch(r"(\d+) (\S+)", line)
-        if not m:
-            sys.exit(3)
-        data[m.group(2)] = m.group(1)
-    return comments, data
-
-
-bc, b = load("base")
-oc, o = load("ours")
-tc, t = load("theirs")
-if oc == bc:
-    comments = tc
-elif tc == bc:
-    comments = oc
-else:
-    comments = oc + [c for c in tc if c not in oc]
-out = {}
-for n in set(o) | set(t):
-    if n in b and (n not in o or n not in t):
-        continue
-    if n in o and n in t:
-        v = o[n] if o[n] == t[n] or t[n] == b.get(n) else t[n]
-    else:
-        v = o.get(n) or t.get(n)
-    out[n] = v
-sys.stdout.write("".join(c + "\n" for c in comments))
-sys.stdout.write("".join("%s %s\n" % (out[n], n) for n in sorted(out)))
-TALOS_PYt5Rn2Hc8Wq
-  rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "pipeline-mergebase: $p has a line that is not '<seconds> <test file>', not mechanically resolvable" >&2
-    [ "$rc" -eq 3 ] && return 3
-    return 1
-  fi
-  git -C "$_MB_TMPDIR" add -- "$p"
-  _MB_BUILTIN_NOTES="$_MB_BUILTIN_NOTES; $p by basename"
-}
-
-# The generated config table of docs/reference.md. The PR's own code never runs
-# here: the table is regenerated only with a generator identical to the base
-# branch's, from the merged scripts/pipeline-defaults.sh (a data file the
-# generator parses, never executes).
-_mb_gen_ok() {
-  [ -f "$_MB_TMPDIR/tests/gen-config-table.py" ] && [ -f "$_MB_TMPDIR/scripts/pipeline-defaults.sh" ] || return 1
-  [ -f "$_MB_TMPDIR/docs/reference.md" ] || return 1
-  git -C "$_MB_TMPDIR" show "origin/$BASE_BRANCH:tests/gen-config-table.py" 2>/dev/null \
-    | cmp -s - "$_MB_TMPDIR/tests/gen-config-table.py"
-}
-
-_mb_gen_write() {
-  (cd "$_MB_TMPDIR" && python3 -I tests/gen-config-table.py --write docs/reference.md) >/dev/null 2>&1
-}
-
-# Resolvable only when the file merges cleanly with the table block replaced by
-# a placeholder in the merge base, PR and base-branch versions, so the block is
-# the only conflicting part; the block is then regenerated.
-_mb_resolve_docs_table() {
-  local p="$1" rc
-  if ! _mb_gen_ok; then
-    echo "pipeline-mergebase: $p: the table generator differs from origin/$BASE_BRANCH's, or the generator or scripts/pipeline-defaults.sh is missing: not regenerating" >&2
-    return 3
-  fi
-  _mb_stages "$p" || return $?
-  python3 -I - "$_MB_RESOLVE_TMP" <<'TALOS_PYd9Lk4Vb1Xe'
-import re
-import subprocess
-import sys
-
-d = sys.argv[1]
-START = re.compile(r"<!-- config-table:start[^\n]*-->")
-END = "<!-- config-table:end -->"
-PH = "@@CONFIG_TABLE@@"
-
-
-def strip(name):
-    text = open("%s/%s" % (d, name)).read()
-    ms = list(START.finditer(text))
-    if len(ms) != 1 or text.count(END) != 1 or PH in text:
-        sys.exit(3)
-    i, j = ms[0].start(), text.index(END) + len(END)
-    if j < ms[0].end():
-        sys.exit(3)
-    open("%s/%s.stripped" % (d, name), "w").write(text[:i] + PH + text[j:])
-    return text[i:j]
-
-
-strip("base")
-block = strip("ours")
-strip("theirs")
-r = subprocess.run(["git", "merge-file", "-p", "%s/ours.stripped" % d, "%s/base.stripped" % d,
-                    "%s/theirs.stripped" % d], capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit(3)
-open("%s/docs.merged" % d, "w").write(r.stdout.replace(PH, block))
-TALOS_PYd9Lk4Vb1Xe
-  rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "pipeline-mergebase: $p conflicts outside the generated config table, not mechanically resolvable" >&2
-    [ "$rc" -eq 3 ] && return 3
-    return 1
-  fi
-  cat "$_MB_RESOLVE_TMP/docs.merged" > "$_MB_TMPDIR/$p"
-  if ! _mb_gen_write; then
-    echo "pipeline-mergebase: could not regenerate the config table of $p" >&2
-    return 3
-  fi
-  if grep -qE '^(<<<<<<<|=======|>>>>>>>)' "$_MB_TMPDIR/$p" 2>/dev/null; then
-    echo "pipeline-mergebase: $p still has conflict markers after regeneration -- aborting" >&2
-    return 1
-  fi
-  git -C "$_MB_TMPDIR" add -- "$p"
-  _MB_BUILTIN_NOTES="$_MB_BUILTIN_NOTES; $p config table regenerated"
-}
-
-# A conflicting generated path (#1083): the base branch's side, to be regenerated once
-# every conflict is resolved. A side that deleted the file is not resolvable (return 3).
-_mb_resolve_generated() {
-  local p="$1"
-  git -C "$_MB_TMPDIR" show ":2:$p" >/dev/null 2>&1 || return 3
-  git -C "$_MB_TMPDIR" show ":3:$p" > "$_MB_TMPDIR/$p" 2>/dev/null || return 3
-  git -C "$_MB_TMPDIR" add -- "$p"
-}
+_talos_on_exit _mb_cleanup
+trap 'exit 1' INT TERM
 
 _MB_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/talos-mergebase.XXXXXX" 2>/dev/null)"
 if [ -z "$_MB_TMPDIR" ]; then
@@ -604,13 +672,13 @@ if [ -z "$_MB_TMPDIR" ]; then
 fi
 
 if ! with_lock "$_MB_LOCK_RESOURCE" 10 -- \
-    git worktree add -q --detach "$_MB_TMPDIR" "origin/$HEAD_REF" >/dev/null 2>&1; then
+    git worktree add -q --detach "$_MB_TMPDIR" "$_MB_HEAD" >/dev/null 2>&1; then
   echo "pipeline-mergebase: could not create temp worktree for origin/$HEAD_REF" >&2
   exit 1
 fi
 
 git -C "$_MB_TMPDIR" -c user.email=talos@local -c user.name=talos-mergebase \
-  merge --no-commit --no-ff "origin/$BASE_BRANCH" >/dev/null 2>&1
+  merge --no-commit --no-ff "$_MB_BASE" >/dev/null 2>&1
 _MB_MERGE_RC=$?
 
 if [ "$_MB_MERGE_RC" -gt 1 ]; then
@@ -618,134 +686,28 @@ if [ "$_MB_MERGE_RC" -gt 1 ]; then
   exit 1
 fi
 
-if [ "$_MB_MERGE_RC" -eq 1 ]; then
-  _MB_CONFLICTS="$(git -C "$_MB_TMPDIR" diff --name-only --diff-filter=U 2>/dev/null)"
-
-  # Every conflicting path must (a) match a union glob AND (b) NOT match a
-  # merge.forbidden_files pattern -- belt and braces (#262 security-review
-  # follow-up): a path that matches a forbidden pattern is refused even if
-  # merge.union_paths would otherwise have allowed it, so a gap in the
-  # validation-time cross-check above (or a config change between
-  # validation and this point) can never let forbidden-shaped content
-  # actually get union-merged. Caps the loop at the actual conflict count
-  # (no unbounded input; comes straight from git).
-  # Besides merge.union_paths there are two built-in resolvers (#853), keyed on
-  # the exact path and not configurable: tests/timings.txt (one line per test
-  # basename) and the generated config table of docs/reference.md (regenerated
-  # from the base branch's generator). The classifier prints one line per
-  # conflicting path, `<kind><TAB><path>`: U union, G generated (#1083), T timings,
-  # D docs table, X not mechanically resolvable (a forbidden-shaped path is always X).
-  _MB_CLASS="$(CONFLICTS="$_MB_CONFLICTS" UNION_JSON="$_MB_UNION_PATHS" GEN_JSON="$_MB_GEN_JSON" FORBIDDEN_PATTERNS="$_MB_FORBIDDEN_PATTERNS" python3 -I -c "
-import fnmatch, json, os
-BUILTIN = {'tests/timings.txt': 'T', 'docs/reference.md': 'D'}
-conflicts = [c for c in os.environ.get('CONFLICTS', '').splitlines() if c.strip()]
-patterns = json.loads(os.environ.get('UNION_JSON', '[]'))
-generated = json.loads(os.environ.get('GEN_JSON', '[]'))
-forbidden = [p.strip() for p in os.environ.get('FORBIDDEN_PATTERNS', '').splitlines() if p.strip()]
-def matches_any(path, pats):
-    base = path.rsplit('/', 1)[-1]
-    return any(fnmatch.fnmatch(base, p) or fnmatch.fnmatch(path, p) for p in pats)
-def matches_forbidden_ci(path, pats):
-    # Case-insensitive, like check-pr-files (#436).
-    base = path.rsplit('/', 1)[-1].lower()
-    return any(fnmatch.fnmatchcase(base, p.lower()) or fnmatch.fnmatchcase(path.lower(), p.lower()) for p in pats)
-for c in conflicts:
-    if matches_forbidden_ci(c, forbidden):
-        print('X\t' + c)
-    elif matches_any(c, patterns):
-        print('U\t' + c)
-    elif matches_any(c, generated):
-        print('G\t' + c)
-    elif c in BUILTIN:
-        print(BUILTIN[c] + '\t' + c)
-    else:
-        print('X\t' + c)
-")"
-  _MB_NONUNION="$(printf '%s\n' "$_MB_CLASS" | awk -F'\t' '$1 == "X" { print $2 }')"
-  if [ -n "$_MB_NONUNION" ]; then
-    echo "pipeline-mergebase: conflicting path(s) not covered by merge.union_paths (or blocked by merge.forbidden_files), not mechanically resolvable:" >&2
-    printf '%s\n' "$_MB_NONUNION" >&2
-    exit 3
-  fi
-
-  # Resolve each conflicting path with `git merge-file --union` -- ours (the
-  # PR branch, since the worktree is checked out at origin/$HEAD_REF) first,
-  # so the union keeps the PR's own entry ahead of the base's.
-  _MB_RESOLVE_TMP="$(mktemp -d)"
-  _mb_regen=0
-  while IFS=$'\t' read -r _mb_kind _mb_path; do
-    [ -z "$_mb_path" ] && continue
-    case "$_mb_kind" in
-      T) _mb_resolve_timings "$_mb_path" || exit $? ; continue ;;
-      D) _mb_resolve_docs_table "$_mb_path" || exit $? ; continue ;;
-      G) _mb_resolve_generated "$_mb_path" || exit $? ; _mb_regen=1 ; continue ;;
-    esac
-    git -C "$_MB_TMPDIR" show ":1:$_mb_path" > "$_MB_RESOLVE_TMP/base" 2>/dev/null || : > "$_MB_RESOLVE_TMP/base"
-    git -C "$_MB_TMPDIR" show ":2:$_mb_path" > "$_MB_RESOLVE_TMP/ours" 2>/dev/null || : > "$_MB_RESOLVE_TMP/ours"
-    git -C "$_MB_TMPDIR" show ":3:$_mb_path" > "$_MB_RESOLVE_TMP/theirs" 2>/dev/null || : > "$_MB_RESOLVE_TMP/theirs"
-    if ! git merge-file --union -p "$_MB_RESOLVE_TMP/ours" "$_MB_RESOLVE_TMP/base" "$_MB_RESOLVE_TMP/theirs" \
-        > "$_MB_TMPDIR/$_mb_path" 2>/dev/null; then
-      echo "pipeline-mergebase: git merge-file --union failed for $_mb_path" >&2
-      rm -rf "$_MB_RESOLVE_TMP"
-      exit 1
-    fi
-    if grep -qE '^(<<<<<<<|=======|>>>>>>>)' "$_MB_TMPDIR/$_mb_path" 2>/dev/null; then
-      echo "pipeline-mergebase: $_mb_path still has conflict markers after union resolution -- aborting" >&2
-      rm -rf "$_MB_RESOLVE_TMP"
-      exit 1
-    fi
-    git -C "$_MB_TMPDIR" add -- "$_mb_path"
-  done <<< "$_MB_CLASS"
-  rm -rf "$_MB_RESOLVE_TMP"
-  # Generated files (#1083): with every conflict resolved and staged, the command runs
-  # once on the merged tree and what it wrote is staged into the merge commit. A failure
-  # exits 3 with nothing pushed: the developer merge-base task.
-  if [ "$_mb_regen" = 1 ]; then
-    _mb_regenerate "$_MB_TMPDIR" || exit $?
-    git -C "$_MB_TMPDIR" add -A >/dev/null 2>&1 || exit 1
-    _MB_BUILTIN_NOTES="$_MB_BUILTIN_NOTES; generated files regenerated"
-  fi
-fi
-
-# A merge with no conflict at all (or none left) can still leave the generated
-# config table stale, for example a PR that added a key without regenerating:
-# regenerate it the same way (#853). A generator that is not the base branch's,
-# or a docs file without the markers, leaves the file as the merge made it.
-if git -C "$_MB_TMPDIR" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
-    && [ -z "$(git -C "$_MB_TMPDIR" diff --name-only --diff-filter=U 2>/dev/null)" ] \
-    && _mb_gen_ok \
-    && grep -q 'config-table:start' "$_MB_TMPDIR/docs/reference.md" 2>/dev/null; then
-  (cd "$_MB_TMPDIR" && python3 -I tests/gen-config-table.py --check docs/reference.md) >/dev/null 2>&1
-  if [ "$?" -eq 1 ] && _mb_gen_write; then
-    git -C "$_MB_TMPDIR" add -- docs/reference.md
-    _MB_BUILTIN_NOTES="$_MB_BUILTIN_NOTES; docs/reference.md config table regenerated"
-  fi
-fi
-
-# Nothing left unmerged -- either the merge was clean (rc 0) or every
-# conflicting path was resolved and staged above.
-if [ -n "$(git -C "$_MB_TMPDIR" diff --name-only --diff-filter=U 2>/dev/null)" ]; then
-  echo "pipeline-mergebase: unresolved conflicts remain after union resolution -- aborting" >&2
-  exit 1
-fi
-
-_MB_MSG_PATHS="$(printf '%s' "$_MB_UNION_PATHS" | python3 -I -c "import json,sys; print(', '.join(json.load(sys.stdin)))")"
-# The built-in resolvers (#853) add their paths after the union list.
-_MB_MSG_PATHS="$_MB_MSG_PATHS$_MB_BUILTIN_NOTES"
+_MB_MSG_PATHS="$(_mb_resolve_tree "$_MB_TMPDIR" "$_MB_MERGE_RC")" || exit $?
 if ! git -C "$_MB_TMPDIR" -c user.email=talos@local -c user.name=talos-mergebase \
     commit -q -m "chore: merge $BASE_BRANCH into $HEAD_REF (mechanical union: $_MB_MSG_PATHS)"; then
   echo "pipeline-mergebase: commit failed" >&2
   exit 1
 fi
 
-if ! git -C "$_MB_TMPDIR" push -q origin "HEAD:refs/heads/$HEAD_REF"; then
-  echo "pipeline-mergebase: push to $HEAD_REF failed" >&2
+# Compare the committed tree, not the index: a generator or commit hook can
+# change it. Never push a resolution different from the one CI exercised.
+_MB_RESULT="$(git -C "$_MB_TMPDIR" rev-parse HEAD 'HEAD^{tree}')" || exit 1
+_MB_PUSHED="${_MB_RESULT%%$'\n'*}"
+if ! [[ "$_MB_PUSHED" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "pipeline-mergebase: could not resolve the merge commit" >&2
   exit 1
 fi
-
-_MB_PUSHED="$(git -C "$_MB_TMPDIR" rev-parse HEAD 2>/dev/null)"
-if ! [[ "$_MB_PUSHED" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "pipeline-mergebase: could not resolve the pushed commit" >&2
+if [ -n "${TALOS_SYNC_TREE:-}" ] && [ "${_MB_RESULT#*$'\n'}" != "$TALOS_SYNC_TREE" ]; then
+  echo "pipeline-mergebase: synced tree differs from the tested candidate prefix" >&2
+  exit 1
+fi
+if ! git -C "$_MB_TMPDIR" merge-base --is-ancestor "$_MB_HEAD" "$_MB_PUSHED" ||
+   ! git -C "$_MB_TMPDIR" push -q "--force-with-lease=refs/heads/$HEAD_REF:$_MB_HEAD" origin "$_MB_PUSHED:refs/heads/$HEAD_REF"; then
+  echo "pipeline-mergebase: push to $HEAD_REF failed" >&2
   exit 1
 fi
 echo "pipeline-mergebase: merged $BASE_BRANCH into $HEAD_REF (mechanical union: $_MB_MSG_PATHS) and pushed"

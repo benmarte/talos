@@ -23,6 +23,23 @@
           "default": "github",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
         },
+        "source": {
+          "type": "string",
+          "default": "git",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "tracker": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "review": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "ci": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
         "repo": {
           "type": "string",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_REPO. Derived at runtime; the table states no default."
@@ -597,6 +614,19 @@
     "pipeline": {
       "type": "object",
       "properties": {
+        "consolidate_roles": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "role_pilot_issue": {
+          "type": "integer",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "role_pilot_issues": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
         "risk_areas": {
           "type": "array",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
@@ -727,6 +757,11 @@
           "default": false,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "independent_risk": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
         "required_when": {
           "type": "object",
           "patternProperties": {
@@ -737,6 +772,24 @@
             }
           },
           "additionalProperties": false
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "design": {
+      "type": "object",
+      "properties": {
+        "approval": {
+          "type": "string",
+          "default": "none",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "approvers": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         }
       },
       "patternProperties": {
@@ -1113,6 +1166,11 @@
           "default": 8,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "max_conflict_rounds": {
+          "type": "integer",
+          "default": 3,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "same_area_rounds": {
           "type": "integer",
           "default": 2,
@@ -1328,6 +1386,29 @@
         "on_wait": {
           "type": "string",
           "default": "exit",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "admission": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "default": "static",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "provider_slots": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "verify_slots": {
+          "type": "integer",
+          "default": 0,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         }
       },

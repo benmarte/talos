@@ -221,16 +221,18 @@ elif verb == "stages":        # <field>: the Stages table
                             or (n.tag == "button" and n.text() in ("×", "✕")) \
                             or (n.tag == "input" and n.attrs.get("role") != "switch"):
                         print("%s %s %s" % (r.attrs["data-role"], c.attrs.get("data-col", ""), n.tag))
-    elif what == "cells":     # "<role>\t<col>\t<source>\t<visible src count>\t<text>"
+    elif what == "cells":     # "<role>\t<col>\t<source>\t<visible src count>\t<src text>\t<dim text>\t<value text>"
         for r in rows:
             for c in r.find("td"):
                 if "data-col" not in c.attrs:
                     continue
                 srcs = [n for n in c.walk() if "src" in n.classes()]
                 dim = [n.text() for n in c.walk() if "dim" in n.classes()]
-                print("%s\t%s\t%s\t%d\t%s\t%s" % (r.attrs["data-role"], c.attrs["data-col"],
-                                                  c.attrs.get("data-source", ""), len(srcs),
-                                                  srcs[0].text() if srcs else "", "|".join(dim)))
+                value = [n.text() for n in c.walk() if "value" in n.classes()]
+                print("%s\t%s\t%s\t%d\t%s\t%s\t%s" % (r.attrs["data-role"], c.attrs["data-col"],
+                                                      c.attrs.get("data-source", ""), len(srcs),
+                                                      srcs[0].text() if srcs else "", "|".join(dim),
+                                                      "|".join(value)))
     elif what == "layers":    # "<count of layer lists> <count hidden>"
         lists = [n for n in table.walk() if "layers" in n.classes()] if table else []
         print("%d %d" % (len(lists), sum(1 for n in lists if "hidden" in n.attrs)))
@@ -512,7 +514,14 @@ assert_eq "" "$(awk -F'\t' '$3 != "default" && $4 != 1' "$BOX/cells.tsv")" "AC4 
 assert_eq "profile local" "$(awk -F'\t' '$1 == "adversarial" && $2 == "model" {print $5}' "$BOX/cells.tsv")" \
   "AC4 the one source line names the layer briefly (profile local)"
 assert_eq "default" "$(awk -F'\t' '$1 == "qa" && $2 == "effort" {print $6}' "$BOX/cells.tsv")" "AC4 an unset Effort reads a dimmed default"
-assert_eq "default" "$(awk -F'\t' '$1 == "qa" && $2 == "timeout" {print $6}' "$BOX/cells.tsv")" "AC4 an unset Timeout reads a dimmed default"
+# An unset timeout is still a limit: the page shows the seconds the stage
+# wrapper applies (_talos_stage_timeout), undimmed, credited to the default.
+for role in qa developer; do
+  limit="$(SCRIPT_DIR="$TALOS_ROOT/scripts"; . "$SCRIPT_DIR/pipeline-cfg-cache.sh"; _talos_stage_timeout "$role")" || exit 1
+  assert_eq "default|0||$limit" \
+    "$(awk -F'\t' -v r="$role" '$1 == r && $2 == "timeout" {print $3 "|" $4 "|" $6 "|" $7}' "$BOX/cells.tsv")" \
+    "AC4 an unset Timeout reads the limit in effect, not dimmed, with no source line ($role)"
+done
 LAYERS="$(q "$PROJ" stages layers)"
 assert_eq "yes" "$([ "${LAYERS% *}" -gt 0 ] && [ "${LAYERS% *}" = "${LAYERS#* }" ] && echo yes)" \
   "AC4 every full layer list is hidden at rest ($LAYERS)"
@@ -641,6 +650,9 @@ if not text:
     print("no text tokens found")
 for theme, t in (("light", light), ("dark", dark)):
     for fg in text:
+        if fg not in t:  # a colour no theme defines: the browser drops the rule
+            print("%s --%s is used as a text colour but not defined" % (theme, fg))
+            continue
         if fg == "bg":  # the toast: --bg text on an --ink pill
             pairs = [("ink", rgba(t["ink"]))]
         else:
@@ -702,6 +714,10 @@ assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.mutated.css" 2>&1)"
 # shipped at first (a literal text colour on a token background).
 sed 's/\.gate{background:var(--fail-bg);color:var(--fail)/.gate{background:var(--fail);color:#fff/' "$BOX/style.css" > "$BOX/style.gate.css"
 assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.gate.css" 2>&1)" "dark .gate #fff on var(--fail): 2.72:1" "AC8 the contrast check catches a literal #fff on a --fail background"
+# Positive control: a text token no theme defines is a finding, not a crash
+# that hides every later one.
+sed 's/\.error{color:var(--fail)}/.error{color:var(--nope)}/' "$BOX/style.css" > "$BOX/style.undefined.css"
+assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.undefined.css" 2>&1)" "light --nope is used as a text colour but not defined" "AC8 the contrast check catches a text token no theme defines"
 # The unlinked header tab is shown in a text token, not dimmed by opacity
 # (opacity would bring --muted under 4.5:1, where the token check cannot see it).
 assert_not_contains "$(grep -o '\.tabs span\.tab{[^}]*}' "$BOX/style.css")" "opacity" "AC8 the unlinked header tab keeps a 4.5:1 text colour, no opacity"

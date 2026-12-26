@@ -225,4 +225,59 @@ assert_not_contains "$OUT" "command not found" "AC7 no shell error"
 assert_not_contains "$OUT" "syntax error" "AC7 no shell syntax error"
 assert_file_absent "$BASE_DIR/.git/qa-second.marker" "AC7 no malformed entry ran"
 
+# ── label-check: the developer sees the ids QA would not find in the output ──
+lc() { OUT="$(bash scripts/pipeline-criteria.sh label-check 7 2>/dev/null)"; RC=$?; }
+lc_spec() {  # $1 = the Tests file, then the checklist lines
+  local t="$1"; shift
+  { printf '**PM spec:** greeting\n\n**Acceptance criteria**\n'; printf '%s\n' "$@" '' "**Tests:** \`$t\`"; } > "$QA_SPEC_FILE"
+}
+go_out() { printf '%s\n' "$1" > .git/go.rc; shift; printf '%s\n' "$@" > .git/go.out; }
+GO='{"match":"svc/**/*_test.go","run":"echo ran >> .git/go.ran; cat .git/go.out; exit $(cat .git/go.rc)","pass":"^[[:space:]]*--- PASS: ([^ ]*/)?(Test)?AC{n}([^0-9]|$)","fail":"^[[:space:]]*--- FAIL: ([^ ]*/)?(Test)?AC{n}([^0-9]|$)"}'
+KINDS=('- [ ] AC1 greets (test)' '- [ ] AC2 keeps its flag (same: refactor)' '- [ ] AC3 rejects (test)'
+  '- [ ] AC4 the README names it (prose: doc)' '- [ ] AC5 old path (covered: TestOld)')
+new_repo svc/tests/greet_test.go
+lc_spec svc/tests/greet_test.go "${KINDS[@]}"
+cfg_file "{\"verify\":{\"targeted_commands\":[$GO]}}"
+
+go_out 0 '--- PASS: TestGreets (0.01s)' '    --- PASS: TestGreet/AC2_flag (0.00s)' '    --- PASS: TestGreet/AC10_other (0.00s)'
+lc
+assert_eq "missing-label AC1
+missing-label AC3" "$(grep '^missing-label' <<<"$OUT")" "label-check: a green run names only the unlabelled (test)/(same) ids; AC10 is not AC1"
+assert_contains "$OUT" '(Test)?AC{n}' "label-check: a gap shows the pattern QA reads"
+assert_eq "1:label-check: GAP 2" "$RC:$(tail -n 1 <<<"$OUT")" "label-check: a gap exits 1"
+go_out 0 '--- PASS: TestAC1_Greets (0.01s)' '--- PASS: TestAC3Rejects (0.01s)'
+lc
+assert_eq "missing-label AC2" "$(grep '^missing-label' <<<"$OUT")" "label-check: a missing (same) id is named"
+
+LABELLED=('--- PASS: TestAC1_Greets (0.01s)' '    --- PASS: TestGreet/AC3_rejects (0.00s)')
+go_out 0 "${LABELLED[@]}" '    --- PASS: TestGreet/AC2_flag (0.00s)'
+lc
+assert_eq "0:label-check: ok" "$RC:$OUT" "label-check: every id in the output is ok; prose and covered are not judged"
+go_out 1 "${LABELLED[@]}" '    --- FAIL: TestGreet/AC2_flag (0.00s)'
+lc
+assert_contains "$OUT" "failed AC2" "label-check: a failing id is a failure, not a missing label"
+assert_eq "1:label-check: FAIL 1 criteria failed, run exited 1" "$RC:$(tail -n 1 <<<"$OUT")" "label-check: a failing id exits 1"
+go_out 2 "${LABELLED[@]}" '    --- PASS: TestGreet/AC2_flag (0.00s)'
+lc
+assert_eq "1:label-check: FAIL 0 criteria failed, run exited 2" "$RC:$(tail -n 1 <<<"$OUT")" "label-check: a run that exits non-zero is never ok"
+
+cfg_file "{\"verify\":{\"ready\":[\"exit 9\"],\"targeted_commands\":[$GO]}}"
+lc
+assert_contains "$RC:$OUT" "5:label-check: BLOCKED environment: exit 9 exited 9" "label-check: a failed verify.ready is the environment, not a gap"
+cfg_file "{\"verify\":{\"targeted_commands\":[$GO]}}"
+rm -f .git/go.ran
+printf '// edited\n' >> svc/tests/greet_test.go
+lc
+assert_eq "1:label-check: FAIL 1 test file(s) missing or uncommitted; nothing ran" "$RC:$(tail -n 1 <<<"$OUT")" "label-check: an uncommitted Tests file is refused"
+git checkout -q -- svc/tests/greet_test.go
+lc_spec svc/tests/greet_test.go "${KINDS[3]}" "${KINDS[4]}"
+lc
+assert_eq "0:label-check: skipped no (test) or (same) criteria" "$RC:$OUT" "label-check: a prose and covered spec has nothing to check"
+assert_file_absent "$BASE_DIR/.git/go.ran" "label-check: neither of those two ran a test"
+
+new_repo tests/test-greet.sh
+lc_spec tests/test-greet.sh "${KINDS[0]}" "${KINDS[2]}"
+lc
+assert_eq "missing-label AC3" "$(grep '^missing-label' <<<"$OUT")" "label-check: the default runner and ok lines are read as QA reads them"
+
 finish

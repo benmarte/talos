@@ -66,10 +66,11 @@ printf '%s' "$KEYV" > "$CR_KEY_COPY"
 # start: CR_WRITE (a write first), CR_SLEEP, then CR_FAIL_JSON or CR_FAIL_TEXT on
 # stdout and exit CR_FAIL_RC.
 export CR_ENVS="$SANDBOX/claude-envs"
+export STUB_PROMPT_DIR="$CR_ENVS"
 cat > "$SANDBOX/claude-hook.sh" <<'TALOS_HOOKq4Wn8Zt2Lx6B'
 _cr_n=$(( $(ls "$CR_ENVS" | grep -c '\.env$') + 1 ))
 env > "$CR_ENVS/$_cr_n.env"
-printf '%s' "${@: -1}" > "$CR_ENVS/$_cr_n.prompt"
+mv "$CR_ENVS/claude.prompt" "$CR_ENVS/$_cr_n.prompt"
 _cr_keyed=0
 if [ -n "${ANTHROPIC_API_KEY:-}" ] && [ "$ANTHROPIC_API_KEY" = "$(cat "$CR_KEY_COPY")" ]; then _cr_keyed=1; fi
 if [ "${CR_FAIL:-}" = "always" ] || { [ "${CR_FAIL:-}" = "keyed" ] && [ "$_cr_keyed" = 1 ]; }; then
@@ -199,6 +200,15 @@ for pair in "post_stage hook:$POST_ENV" "fallback runner:$CODEX_ENV" "plan-login
   assert_file_exists "$f" "AC2 inherited exports: the environment of the $what was recorded"
   check_not "AC2 inherited exports: the value is not in the environment of the $what" has_key "$f"
 done
+
+# The fallback can also be Claude, but on a different connection.
+fresh
+set_cfg '{"agents": {"claude_api_credits": true, "fallback": ["gateway"],
+  "profiles": {"gateway": {"runner": "claude", "claude_api_credits": false}}}}'
+export CR_FAIL=keyed CR_FAIL_RC=75
+stage
+assert_eq "file unset" "$(key_state 1) $(key_state 2)" "AC2 an independent Claude fallback never inherits the primary credits key"
+assert_eq 0 "$RC" "AC2 the unkeyed fallback completes the stage"
 
 # ═══ AC3: only the user-level file is a source ══════════════════════════════
 fresh
@@ -357,7 +367,9 @@ assert_eq "" "$(bash "$CONFIG" --dump 2>&1 >/dev/null)" "AC7 no unknown-key warn
 snapshot() {
   mkdir -p "$1"
   cp "$RUNNER_LOG" "$1/argv"
-  grep -v '^_=' "$CR_ENVS/1.env" | LC_ALL=C sort > "$1/env"
+  # Even with credits off a quota wait can retry the stage, so Claude gets
+  # a private journal. Compare its presence and path, not mktemp's suffix.
+  grep -v '^_=' "$CR_ENVS/1.env" | sed '/^TALOS_WRITE_LOG=/s/talos-cr-wr\.......$/talos-cr-wr.XXXXXX/' | LC_ALL=C sort > "$1/env"
   cp "$OUT_F" "$1/out"; cp "$ERR_F" "$1/err"; printf '%s\n' "$RC" > "$1/rc"
   sed 's/"ts": "[^"]*"//' "$EVENTS" > "$1/events"
 }

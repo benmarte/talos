@@ -58,6 +58,7 @@ assert_same_ids() {
 ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")"
 
 # ── Every runner gets the role body and the task ────────────────────────────
+export STUB_PROMPT_DIR="$SANDBOX"
 for ID in $RUNNER_IDS; do
   TOKEN="conformance-task-token-$ID-$$"
   ERRFILE="$SANDBOX/$ID.stderr"
@@ -69,28 +70,65 @@ for ID in $RUNNER_IDS; do
   else
     printf '{"agents": {"runner": "%s"}}\n' "$ID" > talos.pipeline.json
   fi
-  printf '%s\n' "$TOKEN" | bash "$AGENT" developer - >/dev/null 2>"$ERRFILE"
+  {
+    printf '%s\n' "$TOKEN"
+    if [ "$ID" != antigravity ]; then head -c 204800 /dev/zero | tr '\0' x; fi
+    printf '\r\n\n'
+  } > "$SANDBOX/task"
+  bash "$AGENT" developer - < "$SANDBOX/task" >/dev/null 2>"$ERRFILE"
   rc=$?
   assert_eq "0" "$rc" "$ID: pipeline-agent.sh developer - exits 0"
   assert_contains "$(cat "$ERRFILE")" "talos:runner role=developer runner=$ID" \
     "$ID: stderr announces the resolved runner"
 
-  if [ "$ID" = custom ]; then
-    # custom: the prompt reaches runner_cmd on stdin, byte for byte.
-    printf '%s\n\n---\n\n%s' "$ROLE_BODY" "$TOKEN" > "$SANDBOX/custom.expected"
-    if [ -f "$CUSTOM_OUT" ] && cmp -s "$SANDBOX/custom.expected" "$CUSTOM_OUT"; then
-      pass "custom: stdin equals <role body>, blank line, ---, blank line, <task>"
-    else
-      fail "custom: stdin equals <role body>, blank line, ---, blank line, <task>" \
-        "cmp: $(cmp "$SANDBOX/custom.expected" "$CUSTOM_OUT" 2>&1 | head -c 200)"
-    fi
+  { printf '%s\n\n---\n\n' "$ROLE_BODY"; cat "$SANDBOX/task"; } > "$SANDBOX/expected"
+  case "$ID" in
+    custom) got="$CUSTOM_OUT" ;;
+    antigravity) got="$SANDBOX/agy.prompt" ;;
+    *) got="$SANDBOX/$ID.prompt"
+       assert_not_contains "$(head -1 "$RUNNER_LOG")" "You are" "$ID: no role body in argv" ;;
+  esac
+  if cmp -s "$SANDBOX/expected" "$got"; then
+    pass "$ID: exact role and task bytes including trailing newlines"
   else
-    log="$(cat "$RUNNER_LOG")"
-    assert_contains "$log" 'You are the **Developer**' "$ID: runner receives the role body"
-    assert_contains "$log" "$TOKEN" "$ID: runner receives the task token"
-    assert_not_contains "$log" 'tools:' "$ID: runner prompt has no frontmatter"
+    fail "$ID: exact role and task bytes" "$(cmp "$SANDBOX/expected" "$got" 2>&1 | head -c 200)"
   fi
 done
+
+# A text-only CLI gets no truncated task and must not be invoked when the
+# combined role and task cannot fit its argument.
+printf '{"agents":{"runner":"antigravity"}}\n' > talos.pipeline.json
+printf '%s\n\n---\n\n' "$ROLE_BODY" > "$SANDBOX/expected"
+# Include a multibyte character and trailing newlines in the exact-fit case.
+head -c "$((131071 - $(wc -c < "$SANDBOX/expected") - 4))" /dev/zero | tr '\0' x > "$SANDBOX/task"
+printf '\303\251\n\n' >> "$SANDBOX/task"
+cat "$SANDBOX/task" >> "$SANDBOX/expected"
+bash "$AGENT" developer - < "$SANDBOX/task" >/dev/null 2>"$SANDBOX/large.err"
+assert_eq "0" "$?" "antigravity: 131071 combined bytes fit"
+cmp -s "$SANDBOX/expected" "$SANDBOX/agy.prompt" && pass "antigravity: exact-fit argument intact" \
+  || fail "antigravity: exact-fit argument intact"
+rm -f "$SANDBOX/agy.prompt"
+printf x >> "$SANDBOX/task"
+bash "$AGENT" developer - < "$SANDBOX/task" >/dev/null 2>"$SANDBOX/large.err"
+assert_eq "1" "$?" "antigravity: oversize prompt rejected"
+assert_contains "$(cat "$SANDBOX/large.err")" "use a stdin runner" "antigravity: diagnostic names the alternative"
+if [ -e "$SANDBOX/agy.prompt" ]; then fail "antigravity: oversized task reached the runner"; else pass "antigravity: oversized task not sent"; fi
+printf 'before\0after' | bash "$AGENT" developer - >/dev/null 2>"$SANDBOX/nul.err"
+assert_eq "1" "$?" "antigravity: embedded NUL rejected"
+assert_contains "$(cat "$SANDBOX/nul.err")" "cannot pass NUL" "antigravity: explains argv restriction"
+assert_file_absent "$SANDBOX/agy.prompt" "antigravity: NUL prefix not sent"
+
+# A provider failure must not strand a large prompt at an argv-only fallback.
+# The custom command gets a fresh, binary-safe stdin even under a timeout.
+printf '{"agents":{"runner":"codex","fallback":["antigravity","custom"],"runner_cmd":"cat","stage_timeout_s":60}}\n' > talos.pipeline.json
+printf '\0tail\r\n\n' >> "$SANDBOX/task"
+printf 'x\0tail\r\n\n' >> "$SANDBOX/expected"
+STUB_CODEX_EXIT=75 bash "$AGENT" developer - < "$SANDBOX/task" > "$SANDBOX/custom.retry" 2>"$SANDBOX/retry.err"
+assert_eq "0" "$?" "custom: runs after incompatible fallback"
+assert_contains "$(cat "$SANDBOX/retry.err")" "from=antigravity to=custom reason=prompt-too-large" "fallback: reports transport skip"
+assert_file_absent "$SANDBOX/agy.prompt" "fallback: incompatible runner never invoked"
+cmp -s "$SANDBOX/expected" "$SANDBOX/custom.retry" && pass "custom: retry receives the complete stdin" \
+  || fail "custom: retry receives the complete stdin"
 rm -f talos.pipeline.json
 
 # ── The runner list agrees with pipeline-agent.sh ───────────────────────────

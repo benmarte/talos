@@ -16,6 +16,8 @@
 #        pipeline-events.sh note --issue N [--pr M] --kind K [--body-file F|-]
 #        pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]
 #        pipeline-events.sh retro [--since YYYY-MM-DD] [--json]
+#        pipeline-events.sh replay --file F (--run-id ID | --dispatch-id ID) [--json]
+#        pipeline-events.sh effectiveness --file F [--commits F] [--regresses F] [--json]
 #        pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...)
 #                                        [--since DATE] [--repo owner/name] [--dry-run]
 #
@@ -69,7 +71,8 @@
 #          orchestrator rows are left out of the total's count). With no such
 #          event the output is unchanged.
 #          A `stage_start` event (#550, the dispatch marker the status line reads),
-#          a `run_end` event (a run's stop line), a `hand_note` event (a hand
+#          a `stage_interrupted` event (a launch killed before it finished), a
+#          `run_end` event (a run's stop line), a `hand_note` event (a hand
 #          intervention) and a `finding_outcome` event (how a review finding
 #          ended) are not stage runs: every cost form skips them. list and tail show them.
 #          --pr M keeps only events whose pr is M (an event with pr null never
@@ -189,6 +192,17 @@
 #          `finding_causes` with --json) counts blocking findings by the
 #          `cause` field of their finding_outcome events.
 #
+#   replay Reads only an explicit JSONL snapshot, in file order. Supply both
+#          selectors to disambiguate a dispatch ID reused across runs. A repeat
+#          is another dispatch for the same issue and role in the selection,
+#          not necessarily redundant work. Missing usage is never a known zero.
+#          No match or ambiguous identity exits 1, bad arguments exit 2.
+#
+#   effectiveness Compares review gates on matched inputs in a single-repo
+#          snapshot. Optional saved scoreboard exports supply PR-level escape
+#          signals. No provider reads; outcomes without revision identity stay
+#          separate. See effectiveness --help.
+#
 #   import-usage (#911) records the token usage of hand-driven stage subagents: a
 #          repository driven from a Claude Code coordinator session dispatches
 #          talos:developer, talos:qa and so on as subagents, which `talos.sh run`
@@ -221,6 +235,234 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Run before sourcing the config cache (which creates a temporary directory).
+# No checkout, current policy, transcript, provider or hook participates.
+if [ "${1:-}" = effectiveness ]; then
+  shift
+  exec python3 -I -B "$SCRIPT_DIR/talos_outcomes.py" "$@"
+fi
+
+if [ "${1:-}" = replay ]; then
+  shift
+  exec python3 -I -B -c '
+import collections
+import json
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import talos_events
+from talos_outcomes import DISPATCH, RUN, USAGE, VERDICTS, count, matches, record, total_usage
+
+
+def usage(status=2):
+    print("Usage: pipeline-events.sh replay --file F (--run-id ID | --dispatch-id ID) [--json]",
+          file=sys.stderr if status else sys.stdout)
+    if not status:
+        print("Use both IDs to disambiguate a dispatch. Only records with both IDs join.")
+        print("Order is the position among JSON objects. A repeat is another dispatch in this")
+        print("selection for the same issue and role, not a measure of wasted work.")
+        print("Tokens exclude cache reads. ? or null means unrecorded; skipped lines are file-wide.")
+        print("Indexed retries appear under attempts. usage is final; total_usage includes retries.")
+        print("Duration covers the dispatch once. Role sums include only known dispatch totals.")
+        print("Only an applied receipt confirms a write. Failed or interrupted effects can be partial.")
+    sys.exit(status)
+
+
+def fail(message):
+    sys.exit("pipeline-events: replay: " + message)
+
+
+if sys.argv[2:] == ["--help"]:
+    usage(0)
+args = iter(sys.argv[2:])
+opts = {}
+for key in args:
+    if key in opts or key not in ("--json", "--file", "--run-id", "--dispatch-id"):
+        usage()
+    opts[key] = True if key == "--json" else next(args, "")
+    if not opts[key] or (key != "--json" and opts[key].startswith("--")):
+        usage()
+run, dispatch, path = (opts.get(k) for k in ("--run-id", "--dispatch-id", "--file"))
+if (not path or not (run or dispatch) or (run and not matches(RUN, run))
+        or (dispatch and (len(dispatch) > 80 or not matches(DISPATCH, dispatch)))):
+    usage()
+if not os.path.isfile(path):
+    fail("a readable JSONL file is required")
+
+
+def stop(rec):
+    # The stop line and detail are arbitrary text. Only project known codes.
+    reasons = ("ci-pending", "ci-failed", "rate-limited", "usage-limit", "queued", "human-merge",
+               "none", "drained", "aborted", "iterations-exhausted", "stage-blocked", "qa-fail",
+               "stale-approvals", "approvals-missing", "blocked-label", "budget-exceeded")
+    verdicts = ("merged", "wait", "block", "redispatch", "handoff")
+    reason, verdict = rec.get("reason"), rec.get("verdict")
+    return {"reason": reason if reason in reasons + (None,) else "other",
+            "verdict": verdict if verdict in verdicts + (None,) else "other",
+            "issue": count(rec.get("issue")), "pr": count(rec.get("pr"))}
+
+
+stats = {}
+coverage = {"unjoined": 0, "unjoined_tokens": None, "invalid_dispatches": 0}
+rows = {}
+repo = selected_run = end = None
+try:
+    for pos, rec in enumerate(talos_events.read_events(path, stats=stats), 1):
+        rid, did = rec.get("run_id"), rec.get("dispatch_id")
+        if (run and run != rid) or (dispatch and dispatch != did) or not matches(RUN, rid):
+            continue
+        event = rec.get("event")
+        if not isinstance(event, str):
+            continue
+        if event not in ("stage_start", "stage_complete", "stage_attempt", "stage_interrupted", "stage_effect",
+                         "run_end") and event not in VERDICTS:
+            continue
+        if selected_run is not None and selected_run != rid:
+            fail("ambiguous dispatch; specify --run-id as well")
+        selected_run = rid
+        if rec.get("repo"):
+            if not isinstance(rec["repo"], str) or (repo and repo != rec["repo"].lower()):
+                fail("ambiguous repository")
+            repo = rec["repo"].lower()
+        if event == "run_end":
+            if end is not None or did is not None or rec.get("role") != "orchestrator":
+                fail("ambiguous run end")
+            end = stop(rec)
+            continue
+        interrupted = event == "stage_interrupted"
+        if interrupted:
+            # Join it as an unfinished launch, under the same identity and order
+            # checks. It has no execution and no decision, and a record that
+            # claims a verdict is refused.
+            marker = rec.get("role") == "orchestrator" and "verdict" not in rec
+            rec = dict(rec, role=rec.get("stage") if marker else None, verdict="FAIL")
+            event = "stage_attempt"
+        if (not matches(DISPATCH, did) or len(did) > 80
+                or (event == "stage_attempt" and "attempt_index" not in rec)):
+            coverage["unjoined"] += 1
+            n = count(rec.get("tokens"))
+            if n is not None:
+                coverage["unjoined_tokens"] = (coverage["unjoined_tokens"] or 0) + n
+            continue
+        if did not in rows:
+            rows[did] = {"dispatch_id": did, "order": {}, "usage": {}, "wait": None}
+        if rows[did] is not None and not record(rows[did], rec, event, pos):
+            rows[did] = None
+            coverage["invalid_dispatches"] += 1
+        elif interrupted and rows[did] is not None:
+            rows[did]["attempts"][-1]["interrupted"] = True
+except RecursionError:
+    fail("excessive JSON nesting")
+
+if selected_run is None:
+    fail("no matching records")
+coverage["skipped_lines"] = stats["skipped"]
+coverage["missing_run_end"] = None if dispatch else end is None
+
+
+def attempt_gaps(row, gaps):
+    # Bound output by recorded rows, not by an untrusted attempt index.
+    expected = 1
+    for attempt in row.get("attempts", ()):
+        index = attempt["attempt_index"]
+        if index > expected:
+            gaps.append(missing_slots(expected, index))
+        if attempt["usage"].get("tokens") is None:
+            gaps.append("attempt_%d_tokens" % index)
+        expected = index + 1
+    final = row.get("attempt_index")
+    if final is not None and final > expected:
+        gaps.append(missing_slots(expected, final))
+
+
+def missing_slots(start, stop):
+    return "attempt_%d" % start if stop == start+1 else "attempts_%d-%d" % (start, stop-1)
+
+
+seen, roles, dispatches = set(), {}, []
+for row in rows.values():
+    if row is None:
+        continue
+    dispatches.append(row)
+    role = row["role"]
+    key = (row["issue"], role)
+    row["repeat"] = key in seen
+    seen.add(key)
+    for field in ("pr", "input_sha", "execution", "decision"):
+        row.setdefault(field, None)
+    for field in USAGE:
+        row["usage"].setdefault(field, None)
+    gaps = row["gaps"] = [k for k in ("start", "execution", "decision") if k not in row["order"]]
+    if role in ("qa", "reviewer", "security", "adversarial") and not row["input_sha"]:
+        gaps.append("input_sha")
+    attempt_gaps(row, gaps)
+    row["total_usage"] = total_usage(row)
+    if row["total_usage"]["tokens"] is None:
+        gaps.append("tokens")
+    # A legacy decision can name the planned effect without a write receipt.
+    # Neither the decision nor a successful process proves that it was applied.
+    if "effect" in row:
+        state = row.setdefault("effect_state", None)
+        row["effect_uncertain"] = state != "applied"
+        if "effect_started" not in row["order"]:
+            gaps.append("effect_started")
+        if state not in ("failed", "applied"):
+            gaps.append("effect_completion")
+    if role not in roles:
+        roles[role] = {"dispatches": 0, "repeat_dispatches": 0, "tokens": None, "repeat_tokens": None,
+                       "unrecorded": 0, "waits": 0, "wait_tokens": None, "outcomes": collections.Counter()}
+    group = roles[role]
+    group["dispatches"] += 1
+    group["repeat_dispatches"] += row["repeat"]
+    group["waits"] += row["wait"] is not None
+    tokens = row["total_usage"]["tokens"]
+    if tokens is None:
+        group["unrecorded"] += 1
+    else:
+        group["tokens"] = (group["tokens"] or 0) + tokens
+        if row["repeat"]:
+            group["repeat_tokens"] = (group["repeat_tokens"] or 0) + tokens
+        if row["wait"]:
+            group["wait_tokens"] = (group["wait_tokens"] or 0) + tokens
+    outcome = row["wait"] or row["decision"] or ("missing" if "decision" in gaps else "no-verdict")
+    group["outcomes"][outcome] += 1
+
+if opts.get("--json"):
+    print(json.dumps({"dispatches": dispatches, "roles": roles, "run_end": end, "coverage": coverage},
+                     allow_nan=False))
+    sys.exit(0)
+
+
+def show(value):
+    return "?" if value is None else value
+
+
+for row in dispatches:
+    effect = ""
+    if "effect" in row:
+        effect = " effect=%s state=%s uncertain=%s" % (
+            row["effect"], show(row["effect_state"]), "yes" if row["effect_uncertain"] else "no")
+    print("%s %s issue=%s pr=%s input_sha=%s execution=%s decision=%s tokens=%s duration_s=%s gaps=%s%s" % (
+        row["dispatch_id"], row["role"], row["issue"], show(row["pr"]), show(row["input_sha"]),
+        show(row["execution"]), row["wait"] or show(row["decision"]), show(row["total_usage"]["tokens"]),
+        show(row["total_usage"]["duration_s"]), ",".join(row["gaps"]) or "-", effect))
+    for attempt in row.get("attempts", ()):
+        print("  attempt=%d %s tokens=%s" % (attempt["attempt_index"],
+              "interrupted" if attempt.get("interrupted") else "retry=FAIL", show(attempt["usage"].get("tokens"))))
+    if row.get("attempt_index") is not None:
+        print("  attempt=%d final=%s tokens=%s" % (row["attempt_index"], row["execution"], show(row["usage"]["tokens"])))
+for role, g in roles.items():
+    print("%s dispatches=%d repeat_dispatches=%d tokens=%s repeat_tokens=%s unrecorded=%d waits=%d wait_tokens=%s outcomes=%s" % (
+        role, g["dispatches"], g["repeat_dispatches"], show(g["tokens"]), show(g["repeat_tokens"]),
+        g["unrecorded"], g["waits"], show(g["wait_tokens"]), json.dumps(g["outcomes"])))
+if not dispatch:
+    print("run_end: " + (json.dumps(end) if end else "missing"))
+print("coverage: " + json.dumps(coverage))
+' "$SCRIPT_DIR" "$@"
+fi
+
 if [ -f "$SCRIPT_DIR/pipeline-cfg-cache.sh" ]; then
   . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
 else
@@ -1028,12 +1270,13 @@ for rec in records:
         if row is not None:
             reason = label(rec.get("reason"))
             row["run_ends"][reason] = row["run_ends"].get(reason, 0) + 1
-    elif event == "finding_outcome":
-        row = row_for(rec)
-        if row is not None:
-            by_stage = row["finding_outcomes"].setdefault(label(rec.get("stage")), {})
-            outcome = label(rec.get("outcome"))
-            by_stage[outcome] = by_stage.get(outcome, 0) + 1
+
+for rec in talos_events.finding_views(records):
+    row = row_for(rec)
+    if row is not None:
+        by_stage = row["finding_outcomes"].setdefault(label(rec.get("stage")), {})
+        outcome = label(talos_events.finding_state(rec))
+        by_stage[outcome] = by_stage.get(outcome, 0) + 1
 
 # Reverts and fix-forwards (#800): the one place a provider is read, and only here
 # (never from a normal run). Both count Talos-merged PRs, so a log with no merged
@@ -1248,6 +1491,13 @@ firsts = {g: {} for g in GATES}
 for rec in records:
     role = rec.get("role")
     if role in GATES and rec.get("event") == role and rec.get("verdict") in PASSES + BLOCKS:
+        # A wait has a real token cost, but is neither a review nor a defect.
+        # Older events only carry the marker in the verdict line.
+        if role == "qa" and rec["verdict"] == "FAIL":
+            summary = rec.get("summary")
+            if rec.get("reason") == "ci-pending" or (
+                    isinstance(summary, str) and re.match(r"^\s*FAIL:\s+ci-pending(?:\s|$)", summary)):
+                continue
         issue, blocked, inside = issue_no(rec.get("issue")), rec.get("verdict") in BLOCKS, in_window(rec)
         if issue is not None:
             firsts[role].setdefault(issue, (blocked, inside))
@@ -1309,9 +1559,9 @@ for rec in records:
 # null, a hand edit) is skipped.
 CAUSES = talos_events.FINDING_CAUSES
 causes = {}
-for rec in window:
+for rec in talos_events.finding_views(window):
     cause = rec.get("cause")
-    if rec.get("event") == "finding_outcome" and isinstance(cause, str) and cause in CAUSES:
+    if isinstance(cause, str) and cause in CAUSES:
         entry = causes.setdefault(cause, [0, {}])
         entry[0] += 1
         add(entry[1], rec.get("issue"), 1)
@@ -1402,6 +1652,7 @@ _usage() {
   echo "       pipeline-events.sh note --issue N [--pr M] --kind <spec-revised|approval-posted|unblocked|relabelled|code-pushed> [--body-file F|-]" >&2
   echo "       pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]" >&2
   echo "       pipeline-events.sh retro [--since YYYY-MM-DD] [--json]" >&2
+  echo "       pipeline-events.sh effectiveness --file F [--commits F] [--regresses F] [--json]" >&2
   echo "       pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...) [--since DATE] [--repo owner/name] [--dry-run]" >&2
 }
 

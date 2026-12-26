@@ -49,6 +49,7 @@ SD="$SANDBOX/scripts"; mkdir -p "$SD"
 for f in "$TALOS_ROOT"/scripts/*; do ln -s "$f" "$SD/$(basename "$f")"; done
 rm -f "$SD/pipeline-agent.sh"
 export BENCH_AGENT_LOG="$SANDBOX/agent.log"
+unset BENCH_RETRY BENCH_AGENT_RC
 : > "$BENCH_AGENT_LOG"
 cat > "$SD/pipeline-agent.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -68,6 +69,15 @@ prompt="$(cat)"
 # What the real runner does when the stage exits: fire the post_stage event and
 # the configured hook. Neither may reach the operator's shared state.
 bash "$(dirname "$0")/pipeline-hooks.sh" post_stage stage_complete developer "${TALOS_ISSUE_NUMBER:-0}" >/dev/null 2>&1
+printf 'talos:usage runner=answer tokens=999 input=999 output=0 cache_write=0 cache_read=0\n'
+case "$prompt" in
+  "NO REPORT") exit 1 ;;
+  "MISSING") printf 'talos:usage runner=stub tokens=null input=2 output=null cache_write=0 cache_read=null\n' >&2 ;;
+  "TASK PROMPT A")
+    if [ "${BENCH_RETRY:-}" = yes ]; then
+      printf 'talos:usage runner=stub tokens=9 input=2 output=3 cache_write=4 cache_read=8\n' >&2
+    fi ;;
+esac
 printf 'talos:usage runner=stub tokens=42 input=1 output=41 cache_write=0 cache_read=0\n' >&2
 exit "${BENCH_AGENT_RC:-0}"
 STUB
@@ -180,6 +190,91 @@ bad_suite "duplicate task id" '{"stage": "developer", "configurations": [{"name"
 bad_suite "unreadable prompt" '{"stage": "developer", "configurations": [{"name": "alpha"}], "tasks": [{"id": "t", "prompt": "prompts/missing.txt", "base": "'"$BASE1"'"}]}'
 bad_suite "non-40-hex base" '{"stage": "developer", "configurations": [{"name": "alpha"}], "tasks": [{"id": "t", "prompt": "prompts/a.txt", "base": "abc123"}]}'
 bad_suite "duplicate configuration name" '{"stage": "developer", "configurations": [{"name": "alpha"}, {"name": "alpha"}], "tasks": [{"id": "t", "prompt": "prompts/a.txt", "base": "'"$BASE1"'"}]}'
+
+# An export is one independently run configuration. The earlier invalid suite
+# checks must not be the reason that unsafe output arguments fail.
+export TALOS_VERIFY_ENV_ID=private-toolchain-42
+write_suite <<JSON
+{"stage":"developer","configurations":[{"name":"a"},{"name":"b"}],
+ "tasks":[{"id":"one","prompt":"prompts/a.txt","base":"$BASE1"}]}
+JSON
+: > "$BENCH_AGENT_LOG"
+export_bench() { bench --suite "$SANDBOX/suite.json" --measurements "$@"; }
+export_bench "$SANDBOX/multi.jsonl"
+assert_eq "2" "$RC" "multiple configurations cannot share measurements"
+assert_file_absent "$SANDBOX/multi.jsonl" "ambiguous export creates nothing"
+
+printf 'MISSING\n' > prompts/gap
+printf 'NO REPORT\n' > prompts/fail
+trial_suite() {
+  write_suite <<JSON
+{"stage":"developer","configurations":[{"name":"private-label","profile":"$1"}],
+ "tasks":[
+ {"id":"secret-slot","prompt":"prompts/a.txt","base":"$BASE1","verify":"grep -q one file.txt # private-command"},
+ {"id":"gap","prompt":"prompts/gap","base":"$BASE1","verify":"exit 5"},
+ {"id":"unchecked","prompt":"prompts/a.txt","base":"$BASE1"},
+ {"id":"failed","prompt":"prompts/fail","base":"$BASE1","verify":"true"},
+ {"id":"bad-base","prompt":"prompts/a.txt","base":"0000000000000000000000000000000000000000","verify":"true"}]}
+JSON
+}
+trial_suite p-alpha
+printf 'keep\n' > existing.jsonl
+ln -s nonexistent.jsonl link.jsonl
+ln -s prompts redirected
+for path in existing.jsonl link.jsonl redirected/new.jsonl prompts/../new.jsonl "$COMMON/events.jsonl"; do
+  export_bench "$path"
+  assert_eq "2" "$RC" "reject unsafe or existing export: $path"
+done
+assert_eq keep "$(cat existing.jsonl)" "no overwrite"
+assert_file_absent nonexistent.jsonl "no write through dangling symlink"
+assert_file_absent prompts/new.jsonl "no redirected output"
+TALOS_VERIFY_ENV_ID='' export_bench unknown.jsonl
+assert_eq "2" "$RC" "explicit verification environment required"
+assert_file_absent unknown.jsonl "missing environment creates nothing"
+export_bench first.jsonl --measurements second.jsonl
+assert_eq "2" "$RC" "duplicate measurements argument rejected"
+assert_eq "" "$(agent_lines cwd)" "invalid exports run no stages"
+
+export BENCH_RETRY=yes
+export_bench baseline.jsonl
+assert_eq "0" "$RC" "baseline measurements: $ERR"
+assert_eq "51" "$(row_field 1 4)" "TSV includes failed attempt cost"
+assert_eq "n/a" "$(row_field 2 4)" "TSV never prints partial cost"
+unset BENCH_RETRY
+trial_suite p-beta
+export_bench candidate.jsonl
+assert_eq "0" "$RC" "candidate measurements: $ERR"
+if bash "$SD/pipeline-events.sh" effectiveness --baseline baseline.jsonl --file candidate.jsonl --json > comparison.json &&
+   python3 -I - <<'PY'
+import json
+from pathlib import Path
+raw = Path("baseline.jsonl").read_text()
+for secret in ("private-", "TASK PROMPT", "secret-slot", "p-alpha", "grep", "file.txt"):
+    assert secret not in raw
+a, gap, unchecked, failed, bad = map(json.loads, raw.splitlines())
+assert a["repo"] == "acme/widget" and a["event"] == "workload_complete"
+assert a["verdict"] == "PASS" and a["duration_s"] >= a["test_elapsed_s"] >= 0
+assert a["test_cpu_s"] >= 0 and a["retries"] == 1
+assert all(r["verdict"] == "FAIL" for r in (gap, unchecked, failed, bad))
+assert gap["test_elapsed_s"] >= 0 and gap["retries"] == 1 and gap["input_tokens"] == 3
+assert gap["tokens"] is gap["output_tokens"] is gap["cache_read_tokens"] is None
+assert failed["tokens"] is failed["retries"] is unchecked["test_cpu_s"] is bad["duration_s"] is None
+assert unchecked["workload_digest"] != a["workload_digest"]
+assert unchecked["policy_digest"] != a["policy_digest"]
+report = json.loads(Path("comparison.json").read_text())["comparison"]["workloads"]
+assert report["baseline_unmatched_inputs"] == report["candidate_unmatched_inputs"] == 4
+left, right = report["baseline"], report["candidate"]
+assert left["completions"] == right["completions"] == 1
+assert left["tokens_per_completion"] == 51 and right["tokens_per_completion"] == 42
+assert left["input_tokens"] == 3 and left["output_tokens"] == 44
+assert left["cache_write_tokens"] == 4 and left["cache_read_tokens"] == 8
+assert right["retries"] == 0 and left["api_calls"] is left["confirmed_defects"] is None
+PY
+then
+  pass "independent profile exports pair only verified tasks with complete observed costs"
+else
+  fail "offline workload comparison" "invalid measurements or matching"
+fi
 
 [ "$_FAIL" -eq 0 ] || { printf '%d failed\n' "$_FAIL" >&2; exit 1; }
 printf 'test-bench: %d passed\n' "$_PASS"

@@ -60,6 +60,8 @@ comments.enabled	true	table	docs
 comments.header		explicit	pipeline-events.sh
 comments.templates_dir	templates/comments	table	pipeline-vcs.sh
 dashboard.autostart	true	table	talos-status.sh
+design.approval	none	table	talos.sh
+design.approvers		empty	pipeline-vcs.sh
 docs.paths	README.md\ndocs/*\nscripts/pipeline-defaults.sh	table	talos.sh:_talos_docs_gate (#754, new)
 events.enabled	true	table	pipeline-hooks.sh
 events.path	talos/events.jsonl	table	pipeline-events.sh,pipeline-hooks.sh
@@ -78,6 +80,7 @@ issues.label_filter	pipeline:ready	table	docs
 issues.max_parallel	1	table	pipeline-isolation.sh
 issues.prefer_current_sprint	false	table	pipeline-status-file.sh (#1136, new)
 issues.skip_labels	pipeline:blocked\nwontfix	table	docs
+limits.max_conflict_rounds	3	table	pipeline-vcs.sh
 limits.max_fix_attempts	3	table	pipeline-vcs.sh
 limits.max_retries	5	table	pipeline-vcs.sh
 limits.max_total_dispatches	8	table	pipeline-vcs.sh
@@ -140,6 +143,8 @@ roles.designer	false	table	talos.sh
 roles.docs	true	table	pipeline-status-file.sh:_sf_role_on
 roles.docs_mode	auto	table	docs
 roles.fix_on_first_findings	false	table	pipeline-status-file.sh:_sf_role_on,talos.sh
+pipeline.consolidate_roles	false	table	pipeline-vcs.sh,talos.sh (new)
+roles.independent_risk	false	table	pipeline-vcs.sh,talos.sh (new)
 roles.planner	false	table	docs
 roles.pm	true	table	docs
 roles.pm_skip_when_spec_present	true	table	docs
@@ -152,12 +157,16 @@ vcs.azure.area_path		empty	pipeline-vcs.sh
 vcs.azure.org_url		empty	bootstrap-board.sh,pipeline-status.sh,pipeline-vcs.sh
 vcs.azure.project		empty	bootstrap-board.sh,pipeline-vcs.sh
 vcs.azure.work_item_type	Product Backlog Item	table	bootstrap-board.sh,pipeline-vcs.sh
+vcs.ci		empty	pipeline-vcs.sh
 vcs.commit_author		empty	pipeline-agent.sh
 vcs.file.source.path	plan.md	table	pipeline-vcs.sh
 vcs.provider	github	table	bootstrap-board.sh,setup/SKILL.md,pipeline-status.sh,pipeline-vcs.sh
 vcs.repo		empty	pipeline-board-shared.sh,pipeline-hooks.sh,pipeline-status.sh,pipeline-vcs.sh
+vcs.review		empty	pipeline-vcs.sh
+vcs.source	git	table	pipeline-vcs.sh
 vcs.token_command		empty	pipeline-token.sh
 vcs.token_env		empty	bootstrap-board.sh,pipeline-status.sh,pipeline-vcs.sh
+vcs.tracker		empty	pipeline-vcs.sh
 verify		empty	pipeline-verify.sh
 verify.ci_requeue_stuck	true	table	pipeline-vcs.sh
 verify.ci_wait_s	900	table	docs
@@ -176,6 +185,9 @@ qa.browser	off	table	pipeline-agent.sh (#1095, new)
 run.lanes_dir		empty	talos.sh (#1217, new)
 run.max_lanes	4	table	talos.sh (#1309, new)
 run.on_wait	exit	table	talos.sh (#1217, new)
+admission.mode	static	table	pipeline-admission.py (#1737, new)
+admission.provider_slots		empty	pipeline-agent.sh
+admission.verify_slots	0	table	pipeline-verify.sh,pipeline-criteria.sh,talos.sh (#1737, new)
 retro.propose	false	table	pipeline-retro.sh (#1556, new)
 retro.every_merges		empty	pipeline-retro.sh (#1611, new)
 tests.budget.max_test_to_prod_ratio	3	table	pipeline-criteria.sh,talos.sh (#1405, new)

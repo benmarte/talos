@@ -356,8 +356,14 @@ assert_eq "0" "$(cell "$(row 1)" 9)" "AC10 no merged event: reverts 0"
 assert_eq "0" "$(cell "$(row 1)" 10)" "AC10 no merged event: fix_forwards 0"
 # pipeline-retro.sh reads them for the reverts guard of its comparison (#1611):
 # only for a filed proposal, and in a run only with retro.every_merges set.
-OTHERS="$(grep -l -e 'list-default-commits' -e 'list-regresses' "$TALOS_ROOT"/scripts/*.sh "$TALOS_ROOT"/scripts/*.py | grep -v -e '/pipeline-vcs.sh$' -e '/pipeline-events.sh$' -e '/pipeline-eval.sh$' -e '/pipeline-retro.sh$' || true)"
-assert_eq "" "$OTHERS" "AC10 only pipeline-vcs.sh, pipeline-events.sh, pipeline-eval.sh and pipeline-retro.sh name the two verbs (a default talos.sh run reads nothing)"
+# The offline effectiveness help names both exports. Ignore only a literal
+# help print, not other uses in that module (including a provider call).
+OTHERS="$(awk '
+  FILENAME ~ /\/pipeline-(vcs|events|eval|retro)\.sh$/ { next }
+  FILENAME ~ /\/talos_outcomes\.py$/ && /^[[:space:]]*print\("[^"]*"\)$/ { next }
+  /list-default-commits|list-regresses/ { print FILENAME ":" FNR ":" $0 }
+' "$TALOS_ROOT"/scripts/*.sh "$TALOS_ROOT"/scripts/*.py)"
+assert_eq "" "$OTHERS" "AC10 only VCS, scoreboard, eval and retro may use the two verbs (a default talos.sh run reads nothing)"
 assert_eq "0" "$(awk '/^cmd_scoreboard\(\)/ {f = 1} !f && !/^[[:space:]]*#/ && /list-default-commits|list-regresses/ {n++} /^}/ {f = 0} END {print n + 0}' "$EVENTS")" \
   "AC10 pipeline-events.sh names the two verbs only inside cmd_scoreboard (and in comments)"
 

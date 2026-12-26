@@ -73,7 +73,8 @@ rn() { OUT="$(bash "$RUN" run "$@" 2>"$ERR")"; RC=$?; }
 fixture() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -f "$LEASE" "${LEASE:?}.lock.d"
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["test (ubuntu-latest)"]}, "ci": {"parallel_with_qa": false}}' \
+  # Keep the sandbox checkout off the base: post-merge must not pull from the fake origin.
+  printf '{"vcs": {"provider": "github"}, "base_branch": "qa-fixture-base", "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["test (ubuntu-latest)"]}, "ci": {"parallel_with_qa": false}}' \
     > "$SANDBOX/talos.pipeline.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
@@ -107,9 +108,18 @@ printf 0 > "$STUB_DIR/check-approval-sha.rc"
 printf '%s' '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"merge"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.merge"
 printf 'cp "$d/collect.merge" "$d/collect.json"\n' > "$STUB_DIR/hook.ready-pr"
 printf '%s' '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.done"
-printf 'cp "$d/collect.done" "$d/collect.json"\n' > "$STUB_DIR/hook.merge-pr"
+# The forge closes issue 9 at merge. Landing verifies the closing relationship
+# even for a closed issue, then reads the trusted comments.
+cat > "$STUB_DIR/hook.merge-pr" <<'HOOK'
+cp "$d/collect.done" "$d/collect.json"
+printf '{"number":9,"state":"closed","labels":[]}' > "$d/view-issue.9"
+HOOK
+printf 'closes' > "$STUB_DIR/pr-closes-issue.12"
+printf 'bot' > "$STUB_DIR/current-user"
+printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 5
 assert_contains "$OUT" "merged=pr=12" "AC2 a draft PR with a fresh qa:pass reaches the merge stage and merges"
+assert_contains "$OUT" "stop action=wait reason=none" "AC2 the landing completes and the next pass sees an empty queue"
 assert_eq "0" "$(qa_count)" "AC2 zero QA dispatches in the whole run"
 
 # ── AC3: a stale qa:pass still dispatches QA, after the CI wait ──────────────
@@ -118,8 +128,8 @@ printf 1 > "$STUB_DIR/check-approval-sha.rc"
 printf 'stale role=qa approved=aaaaaaa head=bbbbbbb\n' > "$STUB_DIR/check-approval-sha.out"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "1" "$(qa_count)" "AC3 a stale qa:pass dispatches QA"
-assert_eq "pr-checks-required 12 --wait 900>agent qa" \
-  "$(journal | grep -oE 'pr-checks-required 12 --wait [0-9]+|^agent qa$' | tr '\n' '>' | sed 's/>$//')" "AC3 the CI wait comes before QA"
+assert_eq "pr-checks-required 12>agent qa" \
+  "$(journal | grep -oE 'pr-checks-required 12( --wait [0-9]+)?|^agent qa$' | tr '\n' '>' | sed 's/>$//')" "AC3 the CI read comes before QA"
 
 # ── AC4: no qa:pass label dispatches QA ──────────────────────────────────────
 fixture '{"name": "docs:done"}'
@@ -136,5 +146,22 @@ fixture "$ALL"
 printf 2 > "$STUB_DIR/check-approval-sha.rc"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "1" "$(qa_count)" "AC5 any other failure of the read dispatches QA"
+
+for flow in '{"stages":["developer","docs"]}' '{"stage_when":{"qa":["labels:needs-qa"]}}'; do
+  fixture '{"name":"docs:done"}'
+  python3 -I -c 'import json,sys
+path, flow = sys.argv[1:]
+with open(path) as f:
+    cfg = json.load(f)
+cfg["pipeline"] = json.loads(flow)
+with open(path, "w") as f:
+    json.dump(cfg, f)' "$PIPELINE_CONFIG" "$flow"
+  TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
+  assert_contains "$(journal)" "vcs ready-pr 12" "ready transition still runs for $flow"
+  assert_eq "0|0|0" "$(qa_count)|$(journal | grep -c pr-checks-required)|$(lease_lines)" "no QA, CI wait or retained lease when flow excludes QA: $flow"
+done
+printf 1 > "$STUB_DIR/view-pr.12.rc"
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
+assert_contains "$OUT" "stop reason=state-unavailable" "unreadable labels cannot waive conditional QA"
 
 finish

@@ -176,7 +176,7 @@ for r in claude pi codex gemini antigravity; do
   set_cfg "{\"agents\": {\"runner\": \"$r\"}}"
   stage
   assert_eq "0" "$RC" "no chain ($r): exit 0"
-  assert_eq "talos:runner role=developer runner=$r
+  assert_eq "talos:runner role=developer runner=$r timeout_s=21600
 talos:usage runner=$r tokens=null input=null output=null cache_write=null cache_read=null" "$(errtxt)" "no chain ($r): stderr is the runner and usage markers only (#420)"
   assert_contains "$OUT" "-stub-ok" "no chain ($r): stdout is the runner's"
   [ ! -e "$PROV" ] && pass "no chain ($r): providers.json never written" || fail "no chain ($r): providers.json never written"
@@ -193,6 +193,11 @@ assert_eq "0" "$(event_count failover)" "no chain: no failover event"
 assert_eq "claude" "$(event_field stage_complete runner)" "no chain: stage_complete event runner stays agents.runner"
 
 # ═══ 4. Failover on a provider exit ═════════════════════════════════════════
+reset
+set_cfg '{"agents":{"runner":"claude","fallback":["codex"]}}'
+TALOS_DETACHED=1 STUB_CLAUDE_EXIT=75 stage
+assert_eq "69" "$RC" "detached provider failure is reported without substitution"
+assert_eq "0" "$(runner_calls CODEX)" "a detached job cannot switch to a different provider"
 reset
 set_cfg '{"agents": {"runner": "claude", "model": "sonnet", "runner_args": ["--primary-only"], "fallback": ["codex", "gemini"]}}'
 export TALOS_ISSUE=5
@@ -350,6 +355,83 @@ STUB_CLAUDE_EXIT=75 stage
 assert_eq "69" "$RC" "write guard: a provider exit after git push exits 69"
 assert_eq "0" "$(runner_calls CODEX)" "write guard: no rerun after a push"
 assert_contains "$(errtxt)" "reason=wrote:push" "write guard: names the push"
+
+# #1691: a sibling worktree shares refs/remotes. Its fetch of someone else's work
+# is no push of this stage; anything not proven to be that still is.
+git worktree add -q --detach "$SANDBOX/sibling"
+git clone -q "$SANDBOX/origin.git" "$SANDBOX/other" 2>/dev/null
+git -C "$SANDBOX/other" checkout -q -b theirs origin/work
+FETCH="git -C '$SANDBOX/sibling' fetch -q origin"
+guard_case() {  # <label> <failover rc> <codex calls> <hook>
+  git -C "$SANDBOX/other" commit -q --allow-empty -m theirs
+  git -C "$SANDBOX/other" push -q origin theirs
+  reset
+  set_cfg '{"agents": {"fallback": ["codex"]}}'
+  export STUB_CLAUDE_HOOK="$4"
+  STUB_CLAUDE_EXIT=75 stage
+  assert_eq "$2 $3" "$RC $(runner_calls CODEX)" "write guard: $1" "$(errtxt)"
+  [ "$2" = 0 ] || assert_contains "$(errtxt)" "reason=wrote:push" "write guard: $1: the reason"
+}
+guard_case "a sibling's fetch of a new branch does not block the failover" 0 1 "$FETCH"
+guard_case "a sibling's fetch that moves a known branch does not either" 0 1 "$FETCH"
+# A git that fails proves nothing. proof <failing subcommand or empty> <its rc>
+# <snapshot|check>: the proof script alone, its answer as the exit status.
+REAL_GIT="$(command -v git)"
+mkdir -p "$SANDBOX/gitshim"
+cat > "$SANDBOX/gitshim/git" <<EOF
+#!/bin/sh
+[ "\$1" != "\${FAIL_GIT:-}" ] || exit "\$FAIL_RC"
+exec '$REAL_GIT' "\$@"
+EOF
+chmod +x "$SANDBOX/gitshim/git"
+proof() {
+  PATH="$SANDBOX/gitshim:$PATH" FAIL_GIT="$1" FAIL_RC="$2" python3 -I "$INST/scripts/pipeline-push-proof.py" "$3"
+}
+git init -q "$SANDBOX/norefs"
+for _case in "|0|0" "for-each-ref|1|1" "for-each-ref|128|1"; do
+  IFS='|' read -r _cmd _frc _want <<<"$_case"
+  (cd "$SANDBOX/norefs" && printf '1\n' | proof "$_cmd" "$_frc" check)
+  assert_eq "$_want" "$?" "push proof: no refs before, ${_cmd:-nothing} fails (rc $_frc)"
+done
+SNAP="$(proof "" 0 snapshot)"
+git -C "$SANDBOX/other" commit -q --allow-empty -m theirs
+git -C "$SANDBOX/other" push -q origin theirs
+git -C "$SANDBOX/sibling" fetch -q origin
+for _case in "|0|0" "symbolic-ref|1|1" "symbolic-ref|128|1"; do
+  IFS='|' read -r _cmd _frc _want <<<"$_case"
+  proof "$_cmd" "$_frc" check <<<"$SNAP"
+  assert_eq "$_want" "$?" "push proof: on a branch, a sibling's fetch, ${_cmd:-nothing} fails (rc $_frc)"
+done
+_branch="$(git symbolic-ref --short HEAD)"
+git checkout -q --detach
+proof "" 0 check <<<"$SNAP"
+assert_eq "0" "$?" "push proof: a detached HEAD has no branch, and is no failure"
+proof rev-parse 128 check <<<"$SNAP"
+assert_eq "1" "$?" "push proof: a detached HEAD that cannot be confirmed is refused"
+git checkout -q "$_branch"
+# The snapshot itself fails: no rerun, with a chain and without one.
+for _cfg in '{"agents": {"fallback": ["codex"]}}' '{"agents": {"runner": "claude"}}'; do
+  reset
+  unset STUB_CLAUDE_HOOK
+  set_cfg "$_cfg"
+  PATH="$SANDBOX/gitshim:$PATH" FAIL_GIT=for-each-ref FAIL_RC=128 \
+    STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR='Credit balance is too low' stage
+  assert_eq "69 1 0" "$RC $(runner_calls CLAUDE) $(runner_calls CODEX)" "write guard: a failed snapshot is refused ($_cfg)" "$(errtxt)"
+  assert_contains "$(errtxt)" "reason=write-log-unreadable" "write guard: a failed snapshot counts as unknown ($_cfg)"
+done
+guard_case "a push beside a sibling's fetch is refused" 69 0 \
+  "$FETCH; git commit -q --allow-empty -m mine && git push -q origin HEAD:refs/heads/mine"
+guard_case "a push to a URL that a sibling's fetch reveals is refused" 69 0 \
+  "git commit -q --allow-empty -m mine && git push -q '$SANDBOX/origin.git' HEAD:refs/heads/by-url; $FETCH"
+guard_case "a push followed by a fetch of the same branch is refused" 69 0 \
+  "git push -q origin HEAD:refs/heads/again; git -C '$SANDBOX/other' push -qf origin theirs:again; $FETCH"
+guard_case "a moved ref with no reflog entry for a fetch is refused" 69 0 \
+  "git update-ref refs/remotes/origin/theirs HEAD"
+guard_case "a deleted ref is refused" 69 0 "git update-ref -d refs/remotes/origin/theirs"
+guard_case "a fetch that moves this checkout's own branch is refused" 69 0 \
+  "git -C '$SANDBOX/other' push -qf origin theirs:\$(git symbolic-ref --short HEAD); $FETCH"
+git worktree remove --force "$SANDBOX/sibling"
+unset STUB_CLAUDE_HOOK
 
 # A failing verb does not count as a write; a read verb does not either.
 reset
@@ -513,8 +595,8 @@ reset
 set_cfg '{"agents": {"fallback": ["gemini", "pi", "antigravity"]}}'
 STUB_CLAUDE_EXIT=75 STUB_GEMINI_EXIT=75 STUB_PI_EXIT=75 stage
 assert_eq "0" "$RC" "argv shapes: the chain walks claude, gemini, pi, antigravity"
-assert_contains "$(grep '^GEMINI ARGS' "$RUNNER_LOG")" "[-p]" "argv shapes: gemini keeps -p <prompt>"
-assert_contains "$(grep '^PI ARGS' "$RUNNER_LOG")" "[-p]" "argv shapes: pi keeps -p <prompt>"
+assert_eq "GEMINI ARGS:" "$(grep '^GEMINI ARGS' "$RUNNER_LOG")" "argv shapes: gemini uses redirected stdin"
+assert_eq "PI ARGS: [-p]" "$(grep '^PI ARGS' "$RUNNER_LOG")" "argv shapes: pi keeps print mode with stdin"
 assert_contains "$(grep '^CLAUDE ARGS' "$RUNNER_LOG")" "[--setting-sources] [project]" "argv shapes: claude keeps --setting-sources project"
 for r in gemini pi agy; do
   cmp -s "$STUB_PROMPT_DIR/claude.prompt" "$STUB_PROMPT_DIR/$r.prompt" && pass "prompt identical across the chain ($r)" || fail "prompt identical across the chain ($r)"

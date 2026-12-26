@@ -180,6 +180,9 @@ collect_as alice
 assert_eq '[]' "$(J "d['held']")" "A: bob's needs-owner issue is not held for A"
 assert_eq '[]' "$(J "d['owners']")" "A: bob's owner question is not A's to answer"
 assert_eq '[2]' "$(J "d['queued']")" "A: only A's own issue is queued"
+printf '%s' '[{"n":1,"kind":"pr","answered":"no","question":"PR?"},{"n":1,"kind":"issue","answered":"no","question":"issue?"}]' > "$FX/owners.json"
+collect_as alice
+assert_eq '["pr"]' "$(J "[o['kind'] for o in d['owners']]")" "A: bob's issue #1 does not hide the question on a PR numbered 1 (#1689)"
 
 # ═════ next: A never routes B's work ═══════════════════════════════════════
 cfg_p; reset_repo

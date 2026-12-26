@@ -49,30 +49,36 @@ def read_events(path, *, since=None, issue=None, kinds=None, stats=None):
         stats.setdefault("skipped", 0)
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                rec = parse_line(line)
-                if rec is None:
-                    if stats is not None:
-                        stats["skipped"] += 1
-                    continue
-                if since is not None:
-                    ts = rec.get("ts")
-                    if not isinstance(ts, str) or ts < since:
-                        continue
-                if issue is not None and str(rec.get("issue")) != str(issue):
-                    continue
-                if kinds is not None and rec.get("event") not in kinds:
-                    continue
-                yield rec
+            yield from iter_events(f, since=since, issue=issue, kinds=kinds, stats=stats)
     except OSError:
         return
 
 
-# Events that are not a stage run: a dispatch marker (#550), a run's stop line, a
-# hand intervention, how a review finding ended, and a scorer's advisory grade.
-NOT_STAGE_RUNS = ("stage_start", "run_end", "hand_note", "finding_outcome", "scorer")
+def iter_events(lines, *, since=None, issue=None, kinds=None, stats=None):
+    """The same reader for an already open text stream or snapshot."""
+    for line in lines:
+        if not line.strip():
+            continue
+        rec = parse_line(line)
+        if rec is None:
+            if stats is not None:
+                stats["skipped"] = stats.get("skipped", 0) + 1
+            continue
+        if since is not None:
+            ts = rec.get("ts")
+            if not isinstance(ts, str) or ts < since:
+                continue
+        if issue is not None and str(rec.get("issue")) != str(issue):
+            continue
+        if kinds is not None and rec.get("event") not in kinds:
+            continue
+        yield rec
+
+
+# Dispatch and write markers, run stops, hand interventions, finding outcomes,
+# scorer grades and engineering handoffs are not additional stage runs.
+NOT_STAGE_RUNS = ("stage_start", "stage_effect", "run_end", "hand_note", "finding_outcome", "scorer",
+                  "engineering_handoff", "stage_interrupted")
 
 
 def text_key(v):
@@ -105,6 +111,33 @@ def developer_runs(records):
 def fix_rounds(runs, pr):
     """The developer runs on `pr` after its first one."""
     return max(runs.get(pr, 0) - 1, 0)
+
+
+# A judgment's marker rows: nothing to report, or findings that could not be read.
+NOT_FINDINGS = ("reviewed", "unreadable")
+
+
+def finding_views(records):
+    """The finding_outcome records as readers count them. A record naming a
+    `finding` is itself an outcome. A head-bound one (#1722) is one state of a
+    `task`: the latest per stage counts, and a marker row is no finding."""
+    latest = {}
+    for rec in records:
+        if rec.get("event") != "finding_outcome":
+            continue
+        if "task" not in rec:
+            yield rec
+        elif rec.get("outcome") not in NOT_FINDINGS:
+            latest[tuple(text_key(rec.get(k)) for k in ("repo", "issue", "pr", "stage", "task"))] = rec
+    yield from latest.values()
+
+
+def finding_state(rec):
+    """The reviewer's verified outcome wins; until then the developer's word."""
+    outcome, reply = rec.get("outcome"), rec.get("reply")
+    if outcome not in ("fixed", "rejected") and reply in ("wrong", "intentional", "not-worth-it"):
+        return reply
+    return outcome
 
 
 def merged_runs(records, keep):

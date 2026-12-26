@@ -35,7 +35,7 @@ count_model() { printf '%s\n' "$ARGV" | grep -o '\[--model[^]]*\]' | wc -l | tr 
 # model_before_prompt <model> <label>
 model_before_prompt() {
   case "$ARGV" in
-    *"[--model] [$1]"*"[--] ["*) pass "$2" ;;
+    *"[--model] [$1]"*"[--]") pass "$2" ;;
     *) fail "$2" "${ARGV%%\[--allowedTools\]*}" ;;
   esac
 }

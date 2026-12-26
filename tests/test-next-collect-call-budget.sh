@@ -120,7 +120,7 @@ prs, comments = [], {}
 for n in range(101, 111):
     sha = '%040x' % n
     labels = [ROLES[i][1] for i in range(HELD.get(n, 0))]
-    prs.append({'number': n, 'title': 'PR %d' % n, 'draft': n == 106,
+    prs.append({'number': n, 'title': 'PR %d' % n, 'draft': n == 106, 'mergeable': True,
                 'head': {'ref': 'fix/issue-%d-x' % (n - 100), 'sha': sha, 'repo': {'full_name': 'acme/widget'}},
                 'base': {'ref': 'main', 'repo': {'full_name': 'acme/widget'}},
                 'labels': [{'name': l} for l in labels], 'body': 'Closes #%d' % (n - 100)})
@@ -132,6 +132,17 @@ issues = [{'number': k, 'title': 'issue %d' % k, 'body': 'b', 'labels': [], 'use
 json.dump({'prs': prs, 'list': prs, 'issues': issues, 'comments': comments}, open(sys.argv[1], 'w'))
 TALOS_fxbuildBn5Rw2Kd
 
+# A head is recorded as handed off only with a trusted stamp of the current spec
+# (#1727). PR 105 carries the one `done developer` leaves, its key taken by the
+# real parser from the spec the provider answers with.
+SPEC_KEY="$(bash "$SCR/pipeline-vcs-real.sh" view-issue 5 --spec 2>/dev/null | python3 -I "$SCR/pipeline-next.py" spec-key 2>/dev/null)"
+assert_contains "$SPEC_KEY" "spec-" "AC1 the fixture's stamp names a real spec key"
+python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+d["comments"]["105"].append({"id": 1059, "body": "spec: key=%s\n\n<!-- talos:spec -->" % sys.argv[2],
+                             "user": {"login": "tester"}, "created_at": "2026-11-01T00:00:00Z"})
+json.dump(d, open(sys.argv[1], "w"))' "$GH_FX" "$SPEC_KEY"
+
 TALOS="$SCR/talos.sh"
 reset_calls() { : > "$GH_CALLS"; : > "$VERB_LOG"; reset_leases; }
 # dup_max <regex>: the most times one REST path matching <regex> was read in a pass.
@@ -142,8 +153,18 @@ reset_calls
 OUT="$(bash "$TALOS" next 2>"$SANDBOX/err")"
 printf '  info  one next over 10 open PRs made %s REST calls\n' "$(wc -l < "$GH_CALLS" | tr -d ' ')"
 assert_eq "action=dispatch stage=qa pr=101 issue=1" "$OUT" "AC1 the unscoped next answers" "$(cat "$SANDBOX/err")"
+# The pass that first records a head's handoff (#1727; PR 105) asks its
+# mergeability and then its head afresh. A recorded head costs nothing more.
+assert_eq "3" "$(grep -c '^GET repos/acme/widget/pulls/105$' "$GH_CALLS")" "AC1 the recording pass reads PR 105 twice more"
+reset_calls
+bash "$TALOS" next >/dev/null 2>&1
 assert_eq "1" "$(dup_max '^GET repos/acme/widget/pulls/[0-9]+$')" "AC1 each pulls/<n> is read at most once in one next over 10 PRs"
 assert_eq "1" "$(dup_max '^GET user$')" "AC1 /user is read at most once in one next"
+HANDED="$(python3 -I -c 'import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print(" ".join("%s:%s" % (r["pr"], r["sha"]) for r in rows if r["event"] == "engineering_handoff"))' \
+  "$SANDBOX/.git/talos/events.jsonl" 2>/dev/null)"
+assert_eq "105:$(printf '%040x' 105)" "$HANDED" "AC1 PR 105's head is recorded as handed off, once over both passes"
 reset_calls
 OUT="$(bash "$TALOS" next --issue 3 2>"$SANDBOX/err")"
 printf '  info  one next --issue over 10 open PRs made %s REST calls\n' "$(wc -l < "$GH_CALLS" | tr -d ' ')"

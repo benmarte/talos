@@ -9,6 +9,8 @@
 #   AC2  a remote that does not parse (an SSH alias) makes the one lookup
 #   AC3  a collect pass (the reads `next` routes on) makes at most one lookup
 #   AC4  vcs.repo in config and PIPELINE_REPO in the environment beat the remote
+#   AC5  inside a pinned run the derived repo is not exported: nested config
+#        reads keep the run's binding, and a really changed env is still refused
 #
 # The `gh` stub (tests/stubs/gh) logs every call; a lookup is the line
 # `api repos/{owner}/{repo} --jq .full_name`. No network, no sleeps.
@@ -84,6 +86,39 @@ assert_eq "env/repo" "$(PIPELINE_REPO=env/repo bash "$VCS" resolve-repo 2>/dev/n
 assert_eq "0" "$(lookups)" "AC4 PIPELINE_REPO makes no repo lookup"
 write_cfg ', "repo": "cfg/repo"'
 assert_eq "env/repo" "$(PIPELINE_REPO=env/repo bash "$VCS" resolve-repo 2>/dev/null)" "AC4 PIPELINE_REPO is the highest layer, over vcs.repo in config"
+
+# ── AC5: a pinned run keeps its binding ──────────────────────────────────────
+CFG="$TALOS_ROOT/scripts/pipeline-config.sh"
+write_cfg ""
+in_run() {
+  env TALOS_RUN_PID="$$" TALOS_RUN_STARTED=2026-01-01T00:00:00Z PIPELINE_RUN_ID=fixture \
+    TALOS_RUN_PROJECT="$PIPELINE_CONFIG" "$@"
+}
+pinned() { in_run env TALOS_RUN_SEAL="${PIN%% *}" TALOS_RUN_POLICY="${PIN#* }" "$@"; }
+for url in 'git@gh-work:widget' 'git@github.com:acme/widget.git'; do
+  git remote set-url origin "$url"
+  PIN="$(in_run bash "$CFG" --pin-run main)"; RC=$?
+  assert_eq "0" "$RC" "AC5 a run on $url is pinned"
+  OUT="$(pinned bash "$SF" collect 2>"$SANDBOX/collect.err")"; RC=$?
+  assert_eq "0" "$RC" "AC5 a pinned collect on $url exits 0"
+  assert_contains "$OUT" '"n": 13' "AC5 a pinned collect on $url read all three PRs"
+  # required-roles reads --stage-policy below pipeline-vcs.sh itself.
+  want="$(bash "$VCS" required-roles 11 2>/dev/null)"
+  OUT="$(pinned bash "$VCS" required-roles 11 2>/dev/null)"; RC=$?
+  assert_eq "0" "$RC" "AC5 a pinned required-roles on $url exits 0"
+  assert_eq "$want" "$OUT" "AC5 a pinned required-roles on $url answers as standalone"
+done
+# Even the value Talos would derive is a change when the run did not start with it.
+for repo in acme/widget other/repo; do
+  OUT="$(pinned env PIPELINE_REPO="$repo" bash "$CFG" --stage-policy 2>&1)"; RC=$?
+  assert_eq "3" "$RC" "AC5 PIPELINE_REPO=$repo set after the pin is refused"
+  assert_contains "$OUT" "reason=project-binding-lost" "AC5 PIPELINE_REPO=$repo after the pin names the lost binding"
+done
+# An operator's own PIPELINE_REPO is part of the binding: kept, and required.
+PIN="$(PIPELINE_REPO=env/repo in_run bash "$CFG" --pin-run main)"
+assert_eq "env/repo" "$(PIPELINE_REPO=env/repo pinned bash "$VCS" resolve-repo 2>/dev/null)" "AC5 a PIPELINE_REPO set before the pin still wins"
+OUT="$(pinned bash "$CFG" --stage-policy 2>&1)"; RC=$?
+assert_eq "3" "$RC" "AC5 a PIPELINE_REPO dropped after the pin is refused"
 
 echo "test-repo-derive-no-api.sh: $_PASS passed, $_FAIL failed"
 [ "$_FAIL" -eq 0 ]

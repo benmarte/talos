@@ -14,6 +14,10 @@
 #                                           `untrusted:<d>` refused by the trust
 #                                           check, `noslug:<d>` no slug; a
 #                                           failed read exits non-zero (#1348)
+#          pipeline-config.sh --vcs-policy  typed adapter selections for pipeline-vcs.sh
+#          pipeline-config.sh --stage-policy
+#                                           typed flow and role switches for
+#                                           pipeline-next.py, in one snapshot
 #          pipeline-config.sh --show [--origin-only] [--profiles] [KEY-PREFIX]
 #                                           every key with its value and the
 #                                           layer that decided it (see below)
@@ -138,27 +142,14 @@ else
 fi
 
 # ── Shared config loader (#336) ───────────────────────────────────────────────
-# One place that finds the config files and one that parses + merges them,
-# used by --dump, the single-key lookup and --has.
-#
-# Four file/env layers, the higher one wins per leaf key (#441, #1209):
+# Shared by --dump, --has and single-key reads. Higher layers win per leaf:
 #   1. user-level  ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json
-#                  Every key is read except the repo-only ones (the table's
-#                  scope column: keys that describe one repository -- board,
-#                  verify commands, merge file lists, ...). A repo-only key
-#                  found here is dropped and prints ONE stderr line that names
-#                  the key and never its value. Untrusted input: parsed as data
-#                  only (JSON), never sourced or evaluated; missing,
-#                  unreadable, empty, malformed or non-mapping content
-#                  behaves as absent (malformed/empty/non-mapping/unreadable
-#                  prints one stderr warning; the lookup and its exit status
-#                  are unaffected).
-#                  The file must also be trusted (#443): a regular file (or a
-#                  symlink you own to one), owned by the current user, not group-
-#                  or world-writable, since hooks.* and notifications.cmd run
-#                  commands. Otherwise ONE stderr line names it and the fix, and
-#                  the layer is read as absent. The check is the shared one in
-#                  pipeline-secrets.sh (the same stat helper as ~/.talos/.env),
+#                  JSON data only. Ignore malformed or untrusted files;
+#                  drop repo-only keys with a warning that never prints values.
+#                  A global file may supply commands. Require user ownership
+#                  and no group/world writes, including through symlinks.
+#                  The trust check is shared with the .env reader in
+#                  pipeline-secrets.sh,
 #                  run inside the loader's python3 process: no extra spawn.
 #   2. project     $PIPELINE_CONFIG (an explicit pointer; must be a .json file,
 #                  a .yml/.yaml pointer is refused like any other legacy file),
@@ -229,6 +220,11 @@ _cfg_project_dir() {
 
 # Prints the project config path, or nothing when there is none.
 _locate_project_cfg() {
+  if [ -n "${TALOS_RUN_BASE_BLOB:-}" ]; then printf 'git:%s' "$TALOS_RUN_BASE_BLOB"; return; fi
+  if [ -n "${TALOS_RUN_PROJECT:-}" ]; then
+    [ ! -f "$TALOS_RUN_PROJECT" ] || printf '%s' "$TALOS_RUN_PROJECT"
+    return 0
+  fi
   if [ -n "${PIPELINE_CONFIG:-}" ]; then
     if [ -f "$PIPELINE_CONFIG" ]; then printf '%s' "$PIPELINE_CONFIG"; fi
   else
@@ -285,6 +281,7 @@ _locate_user_cfg() {
 _cfg_safe_path() { printf '%s' "$1" | tr '\001-\037\177' '?'; }
 
 _cfg_project_problem() {
+  [ -z "${TALOS_RUN_BASE_BLOB:-}" ] || return 0
   local _strays="" _n _winner="$_CFG_PROJECT_NAME.json" _sep="" _cv_dir _cv_path
   if [ -n "${PIPELINE_CONFIG:-}" ]; then
     case "$PIPELINE_CONFIG" in
@@ -379,12 +376,68 @@ _cfg_gate() {
 read -r -d '' _CFG_LOADER_PY <<'PYLOADER' || true
 import os
 import re
-import shutil
 import sys
 
 # Which file layers failed to parse ("project" / "user"): --has reads it so a
 # parse error is not mistaken for "the key is absent" (#440).
 _LOAD_ERRORS = []
+_VCS_KEYS = ("provider", "source", "tracker", "review", "ci")
+_VCS_DROPPED = False
+
+def _vcs_policy(cfg, runners=None):
+    # Keep the types until validation; a list or control character cannot
+    # become a valid provider through the ordinary shell dump flattening.
+    vcs = cfg.get("vcs", {})
+    if "project" in _LOAD_ERRORS:
+        return "malformed"
+    if (_VCS_DROPPED or not isinstance(vcs, dict)
+            or any("vcs." + k in cfg for k in _VCS_KEYS)):
+        return "unreadable"
+    providers = ("github", "github-api", "gitlab", "azure", "file")
+    host = vcs.get("provider", "github")
+    review = vcs.get("review", host)
+    values = (host, vcs.get("source", "git"), vcs.get("tracker", host),
+              review, vcs.get("ci", review))
+    safe = [v if v in (("git",) if k == "source" else providers) else "invalid"
+            for k, v in zip(_VCS_KEYS, values)]
+    checks = cfg.get("merge", {})
+    checks = checks.get("required_checks") if isinstance(checks, dict) else None
+    has_checks = isinstance(checks, list) and checks and all(
+        isinstance(c, str) and c.strip() and not re.search(r"[\x00-\x1f]", c) for c in checks)
+    if runners is None:
+        return " ".join(safe + ["checks" if has_checks else "none"])
+    agents = cfg.get("agents", {})
+    runner = agents.get("runner", "claude")
+    if runner not in runners:
+        runner = "invalid"
+    model = ("configured" if agents.get("model") else
+             "inherited" if agents.get("model_from") else "runner-default")
+    return " ".join(safe + ["checks" if has_checks else "none", runner, model])
+
+def _risk_areas(pipeline):
+    # [] when risk_areas is missing or holds an entry that no text could match.
+    areas = pipeline.get("risk_areas")
+    ok = isinstance(areas, list) and all(
+        isinstance(a, str) and re.fullmatch(r"[\w ./:@+-]+", a) and re.search(r"[^\W\d_]", a)
+        and a.strip().lower() not in ("none", "null", "true", "false") for a in areas)
+    return [a.strip().casefold() for a in areas] if ok else []
+
+def _risk_policy(cfg):
+    # The complete risk policy that turns an unset pipeline.consolidate_roles on.
+    pipeline, roles = cfg.get("pipeline"), cfg.get("roles")
+    if _LOAD_ERRORS or not isinstance(pipeline, dict) or not isinstance(roles, dict) or roles.get("independent_risk") is not True:
+        return False
+    stages, when, globs = pipeline.get("stages", []), pipeline.get("stage_when", {}), roles.get("required_when")
+    vcs = _vcs_policy(cfg).split()
+    return (len(vcs) > 4 and all(vcs[i] in ("github", "github-api") for i in (0, 2, 3))
+            and all(roles.get(r) is None or roles[r] is True for r in ("reviewer", "qa"))
+            and isinstance(stages, list) and (not stages or "reviewer" in stages and "qa" in stages)
+            and isinstance(when, dict) and "reviewer" not in when and "qa" not in when and _risk_areas(pipeline)
+            and isinstance(globs, dict) and globs != {} and all(
+                r in ("reviewer", "security", "adversarial") and isinstance(gs, list) and gs != [] and all(
+                    isinstance(g, str) and g == g.strip() and g.isprintable() and "\\" not in g
+                    and g.count("**/") <= 6 and {"", ".", ".."}.isdisjoint(g.split("/")) for g in gs)
+                for r, gs in globs.items()))
 
 def _is_note(leaf):
     # Prose, never config: a leaf named _note or _note_<key> (#853), or exactly
@@ -393,6 +446,8 @@ def _is_note(leaf):
     return leaf in ("_note", "$schema") or leaf.startswith("_note_")
 
 def _warn(msg):
+    if _running:
+        _reject()
     sys.stderr.write("pipeline-config: [warn] %s\n" % msg)
 
 def _partial(msg):
@@ -407,6 +462,8 @@ def _parse_cfg_file(path):
     # json before any read verb spawns python3, and an explicit PIPELINE_CONFIG
     # pointer at a legacy YAML file is refused the same way.
     import json
+    if _running:
+        return _run_parse(path)
     with open(path) as f:
         return json.load(f)
 
@@ -502,6 +559,9 @@ def _drop_secret_shaped(obj, what):
     memo = {}
     active = set()
     def drop(where, why):
+        global _VCS_DROPPED
+        if where == "vcs" or where in ("vcs." + k for k in _VCS_KEYS):
+            _VCS_DROPPED = True
         _warn("%s: key %s %s -- ignoring it" % (what, repr(where)[:80], why))
         return _GONE, 0
     def walk(node, where, depth):
@@ -565,7 +625,7 @@ def _drop_secret_shaped(obj, what):
 #             a non-empty runner_cmd). The candidates [profile, ...fallback
 #             entries that name a profile] are walked in order and the first
 #             usable one is active; each one passed over is listed with one
-#             reason. A profile whose runner is marked down in providers.json
+#             reason. A profile whose connection or whole runner is marked down
 #             (until its down_until) is passed over too: `provider-down
 #             until=<ts> reason=<class:detail>`. None usable, or an unknown name, stops the load: one
 #             stderr reason line and exit 4 (not 3, so cfg() can tell a profile
@@ -647,6 +707,7 @@ def _profile_state(eff):
     if runner == "custom":
         cli = bool(str(eff.get("runner_cmd") or "").strip())
     else:
+        import shutil  # only a config with profiles pays for it
         cli = bool(_RUNNER_CLI.get(runner) and shutil.which(_RUNNER_CLI[runner]))
     safe = re.sub(r"[^A-Za-z0-9._-]", "?", runner)[:20]
     modes = _harness_modes()
@@ -657,8 +718,8 @@ def _profile_state(eff):
         reason = "runner-custom-has-no-runner_cmd" if runner == "custom" else "runner-%s-not-on-path" % safe
     return mode, runner, cli, reason
 
-def _down_runners():
-    # {runner: (down_until, reason)} for the runners currently marked down. The
+def _down_connections():
+    # {runner or profile:<name>:<runner>: (down_until, reason)}. The
     # one providers.json reader is pipeline-agent.sh's (--down-rows, the failover
     # chain's own), so no second parser lives here: an unreadable or corrupt file
     # reads as nothing down, with that reader's one warning on stderr.
@@ -666,7 +727,7 @@ def _down_runners():
     if not _AGENT_SH or not os.path.isfile(_AGENT_SH):
         return {}
     try:
-        res = subprocess.run(["bash", _AGENT_SH, "--down-rows"], stdout=subprocess.PIPE,
+        res = subprocess.run(["bash", _AGENT_SH, "--down-rows", "--profiles"], stdout=subprocess.PIPE,
                              stdin=subprocess.DEVNULL, timeout=20)
     except Exception:
         res = None
@@ -681,6 +742,8 @@ def _down_runners():
     return down
 
 def _profile_fail(line):
+    if _running:
+        _reject()
     sys.stderr.write("pipeline-config: %s\n" % line)
     sys.exit(4)
 
@@ -701,6 +764,28 @@ def _role_profile_refs(entries):
                 if isinstance(p, str) and p.strip():
                     refs[str(rn)] = p.strip()
     return refs
+
+def _connections(agents, profiles):
+    # Include inherited references and every role fallback, not just the
+    # connection currently healthy. A fallback runner can also name a profile.
+    pending = [(os.environ.get("TALOS_PROFILE") or "").strip() or agents.get("profile")]
+    used = {}
+    def add(owner):
+        roles = owner.get("roles")
+        pending.extend(_role_profile_refs(roles).values())
+        for item in [owner] + (list(roles.values()) if isinstance(roles, dict) else []):
+            if isinstance(item, dict) and isinstance(item.get("fallback"), list):
+                pending.extend(item["fallback"])
+    add(agents)
+    while pending:
+        name = pending.pop()
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if name in profiles and name not in used:
+            used[name] = profiles[name]
+            add(used[name])
+    return used
 
 def _role_profile_validate(agents, profs, names, active):
     """#1214: every agents.roles.<role>.profile -- the base one and every
@@ -853,18 +938,22 @@ def _apply_profile(merged):
                            if isinstance(e, str) and e in resolved and e != requested]
     skipped = []
     active = ""
-    # A runner marked down in .talos/providers.json (#418) makes its profile
-    # unusable while the mark lasts. Only worth asking when there is another
+    # A profile failure affects just its connection; explicit runner marks
+    # apply to every profile. Only worth asking when there is another
     # candidate to fall to; if every harness-usable candidate is down the first
     # one is used anyway (the mark is advisory, and a stopped run is worse).
-    down = _down_runners() if len(cands) > 1 else {}
+    if _running and not _creating:
+        cands = [_pin["active"]]
+    down = _down_connections() if len(cands) > 1 else {}
     held = []
     for c in cands:
+        runner = states[c][1]
+        mark = down.get(runner) or down.get("profile:%s:%s" % (c, runner))
         if states[c][3]:
             skipped.append((c, states[c][3]))
-        elif states[c][1] in down:
+        elif mark:
             held.append(c)
-            skipped.append((c, "provider-down until=%s reason=%s" % down[states[c][1]]))
+            skipped.append((c, "provider-down until=%s reason=%s" % mark))
         else:
             active = c
             break
@@ -875,7 +964,7 @@ def _apply_profile(merged):
     # verbs that draw the map dispatch nothing, so when the only thing wrong is a
     # runner CLI missing from PATH they carry on with the requested profile. A
     # harness-mode or custom-runner fault still fails.
-    if not active and os.environ.get("TALOS_PROFILE_RUNNER_OPTIONAL") == "1" and skipped \
+    if not _running and not active and os.environ.get("TALOS_PROFILE_RUNNER_OPTIONAL") == "1" and skipped \
             and all(re.match(r"runner-.*-not-on-path$", s[1]) for s in skipped):
         active = requested
     if not active:
@@ -929,13 +1018,13 @@ def _git_out(*args):
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
-def _checkout_slug(user_path):
+def _checkout_slug(user_path, top=None, common=None):
     # The registry's `owner/repo` key for the current checkout, or "". The same
     # root-to-slug mapping the settings page uses (talos_settings_projects): the
     # entry whose `root` is this checkout, a linked worktree counted as the
     # checkout it was cut from. Best effort: no registry, an unreadable one, no
     # git and no matching entry all mean "no such layer", never an error.
-    top = _git_out("rev-parse", "--show-toplevel")
+    top = top or _git_out("rev-parse", "--show-toplevel")
     if not top:
         return ""
     main = os.path.realpath(top)
@@ -948,25 +1037,40 @@ def _checkout_slug(user_path):
         # print a path relative to the cwd, so it is absolutized in python
         # (realpath against the cwd, the same rule as _talos_state_dir in
         # pipeline-paths.sh).
-        common = _git_out("rev-parse", "--git-common-dir")
+        common = common or _git_out("rev-parse", "--git-common-dir")
         if common:
             common = os.path.realpath(common)
             if os.path.basename(common) == ".git":
                 main = os.path.dirname(common)
     import json
     try:
-        with open(os.path.join(os.path.dirname(user_path), "maps", "index.json")) as f:
-            reg = json.load(f)
+        index = os.path.join(os.path.dirname(user_path), "maps", "index.json")
+        if _running and os.path.lexists(index):
+            reg = json.loads(_read_trusted(index)[0], object_pairs_hook=_unique)
+        else:
+            with open(index) as f:
+                reg = json.load(f)
+    except FileNotFoundError:
+        return ""
     except Exception:
+        if _running:
+            _reject("project-binding-unverified")
         return ""
     if not isinstance(reg, dict):
+        if _running:
+            _reject("project-binding-unverified")
         return ""
-    for slug in sorted(reg):  # sorted: two entries naming one root pick the same one
+    found = ""
+    for slug in sorted(reg):  # outside a run, two entries pick the same one
         entry = reg[slug]
         root = entry.get("root") if isinstance(entry, dict) else None
         if isinstance(root, str) and root and os.path.realpath(root) == main:
-            return slug
-    return ""
+            if not _running:
+                return slug
+            if found or not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+", slug):
+                _reject("project-binding-unverified")
+            found = slug
+    return found
 
 def _take_projects_section(user, user_path, shown):
     # Consume the user file's top-level `projects` key and keep, in
@@ -986,7 +1090,7 @@ def _take_projects_section(user, user_path, shown):
         _warn("user-level config %s: projects must be a mapping of \"owner/repo\" "
               "slugs -- ignoring it" % shown)
         return
-    slug = _checkout_slug(user_path)
+    slug = _run_slug if _running else _checkout_slug(user_path)
     if not slug or slug not in section:
         return
     body = section[slug]
@@ -1165,10 +1269,14 @@ def load_layers(project_path, user_path, env=True):
     # env=False: the file layers only (--has asks whether a config FILE sets a key).
     global _USER_PROJECT, _USER_PROJECT_KEY
     _USER_PROJECT, _USER_PROJECT_KEY = {}, ""
+    if _running:
+        project_path = _run_begin(project_path, user_path)
     project = {}
     if project_path:
         try:
-            project = _parse_cfg_file(project_path) or {}
+            project = _parse_cfg_file(project_path)
+            if not isinstance(project, dict):
+                _LOAD_ERRORS.append("project")
         except Exception:
             # Unparseable project config: treated as absent (the warning is
             # emitted once in-process by pipeline-vcs.sh at startup). Every
@@ -1191,15 +1299,27 @@ def load_layers(project_path, user_path, env=True):
     # section for this checkout sits above the repo file, and _apply_env below
     # still sits above everything.
     merged = _deep_merge(_deep_merge(user, project), _USER_PROJECT)
+    if _running:
+        merged = _run_merge(merged)
     if not env:
         return project, user, merged
     _model_from_validate(merged, _deep_merge(user, _USER_PROJECT))
     merged = _apply_env(_apply_profile(merged))
+    if _running:
+        availability = {n: not state[3] for n, state in _PROFILE.get("states", {}).items()}
+        if _creating:
+            _pin["available"] = availability
+        elif availability != _pin["available"]:
+            _reject("run-profile-unavailable")
+        else:
+            merged["base_branch"] = _pin["base"]
     # After env, so the cap is the last word on concurrency: no env override of
     # issues.max_parallel exists, and a profile that caps is a deliberate limit.
     merged = _apply_profile_max_parallel(merged)
     if _PROFILE.get("active"):
         merged["agents"]["profile"] = _PROFILE["active"]
+    if _risk_policy(merged) and merged["pipeline"].get("consolidate_roles") is None:
+        merged["pipeline"] = dict(merged["pipeline"], consolidate_roles=True)
     return project, user, merged
 PYLOADER
 
@@ -1255,6 +1375,10 @@ EOF
   case "$_as" in *$'\n'*) _as="" ;; esac
   _as="${_as//\\/\\\\}"; _as="${_as//\"/\\\"}"
   printf '_CFG_TABLE = %s\n_HARNESS = ("%s", "%s")\n_AGENT_SH = "%s"\n%s\n%s\n%s' "$(_talos_scope_env_json)" "$_hn" "$_ho" "$_as" "${_TALOS_TRUST_LIB:-}" "$_CFG_SHAPES_PY" "$_CFG_LOADER_PY"
+  printf '\n_running = %s\n_creating = %s\n' "$_CFG_RUNNING" "$_CFG_CREATING"
+  if [ "$_CFG_RUNNING" = True ]; then
+    printf '%s\n' "$_CFG_RUN_LIB"
+  fi
 }
 
 # ── Runner-failover validators (#418) ────────────────────────────────────────
@@ -1273,6 +1397,8 @@ import re
 _FALLBACK_RUNNERS = ("claude", "pi", "codex", "gemini", "antigravity", "custom")
 
 def _fb_reject(key, want, value):
+    if _running:
+        _reject()
     shown = repr(value)
     if len(shown) > 80:
         shown = shown[:77] + "..."
@@ -1342,6 +1468,7 @@ _INT_KEYS = {
     "notifications.buzz_timeout_s": ("seconds", 1, 3600),
     "limits.max_fix_attempts": ("attempts", 1, 100),
     "limits.max_total_dispatches": ("dispatches", 1, 1000),
+    "limits.max_conflict_rounds": ("rounds", 1, 100),
     "limits.same_area_rounds": ("rounds", 1, 100),
     "execution.worktree_warn_threshold": ("worktrees", 0, 10000),
     "execution.context_budget_tokens": ("tokens", 0, 100000000),
@@ -1353,6 +1480,7 @@ _INT_KEYS = {
     "verify.walk.max_mb": ("megabytes", 1, 10240),
     "dashboard.port": ("port", 1024, 65535),
     "run.max_lanes": ("lanes", 1, 1000),
+    "admission.verify_slots": ("slots", 0, 64),
     "retro.every_merges": ("merges", 1, 100000),
 }
 
@@ -1382,8 +1510,16 @@ def _validate_int_key(key, value):
             iv = int(value)
     elif isinstance(value, str) and re.fullmatch(r"\s*[0-9]{1,18}\s*", value):
         iv = int(value)
+    if iv == 0 and key.endswith(".stage_timeout_s"):
+        return 0
     if iv is not None and lo <= iv <= hi:
         return iv
+    if _running:
+        # Lane admission already applied the table default before the pin.
+        # Keep that choice; never relax invalid stage or spending limits.
+        if key == "run.max_lanes":
+            return None
+        _reject()
     what = "a positive integer" if lo >= 1 else "a non-negative integer"
     if iv is not None and iv > hi:
         sys.stderr.write(
@@ -1406,171 +1542,6 @@ def _int_apply(flat):
                 flat[_int_key] = _validated
 PYINT
 
-# ── --show (#442, part of #437) ───────────────────────────────────────────────
-# One line per key, `key<TAB>value<TAB>layer`: every key of the table (a "*" row
-# only for the keys that are present) and any unknown key present, with the layer
-# that decided it. One python3 spawn does the loading and the layering; the shell
-# only decides whether an `env:NAME` reference resolves (the lookup a webhook
-# send makes, from pipeline-secrets.sh) and never holds, or prints, the value.
-# Handed to python3 as argv, like the loader and the validators above.
-read -r -d '' _CFG_SHOW_PY <<'PYSHOW' || true
-import os
-import re
-import sys
-exec(sys.argv[4])
-_prefix = sys.argv[5]
-_origin_only = sys.argv[6] == "1"
-_with_profiles = sys.argv[7] == "1"
-
-# The table rows: key, type, default, derived, env, scope.
-_rows = [f for f in (ln.split("\t") for ln in sys.argv[3].split("\n"))
-         if len(f) == 6 and f[0]]
-_project, _user, _merged = load_layers(sys.argv[1], sys.argv[2])
-_env_keys = set(k for k, _scope, var in _CFG_TABLE
-                if var != "-" and "*" not in k and os.environ.get(var))
-
-# Every leaf the merged config holds. A mapping with no leaf (an `{}` left by
-# the repo-only drop, or written empty) has nothing in it, so it is not "set".
-_present = {}
-def _leaves(obj, path):
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            _leaves(v, path + (k,))
-    elif obj is not None:
-        _present[".".join(str(p) for p in path)] = (path, obj)
-_leaves(_merged, ())
-_parents = set()
-for _d in _present:
-    _parts = _d.split(".")
-    for _i in range(1, len(_parts)):
-        _parents.add(".".join(_parts[:_i]))
-
-def _matches(tmpl, parts):
-    return len(tmpl) == len(parts) and all(t == "*" or t == p for t, p in zip(tmpl, parts))
-
-# Listing order: the table's, a "*" row expanded to the present keys under it,
-# then the unknown keys. A key that is the parent of a present key (the bare
-# `verify` row of a verify: mapping) is not listed as a value of its own.
-_order = []   # (dotted key, table row or None)
-_seen = set()
-for _row in _rows:
-    _key = _row[0]
-    if "*" in _key:
-        for _d in sorted(_present):
-            if _d not in _seen and _matches(_key.split("."), _d.split(".")):
-                _seen.add(_d)
-                _order.append((_d, _row))
-    elif _key not in _seen and _key not in _parents:
-        _seen.add(_key)
-        _order.append((_key, _row))
-for _d in sorted(_present):
-    if _d not in _seen and not _is_note(_d.split(".")[-1]):
-        _order.append((_d, None))
-
-def _walk(obj, path):
-    for p in path:
-        if isinstance(obj, dict) and p in obj:
-            obj = obj[p]
-        else:
-            return None
-    return obj
-
-def _layer(dotted, path):
-    if dotted in _env_keys:
-        return "env"
-    # An issues.max_parallel the active profile lowered (#1316) is credited to
-    # that profile, in the layer that holds its cap key. The settings page reads
-    # these three names and labels them "global / project / user file (profile
-    # <name>)"; the key has no env override, so env can never compete with it.
-    if dotted == "issues.max_parallel" and _PROFILE.get("max_parallel_capped"):
-        _cappath = ("agents", "profiles", _PROFILE["active"], "max_parallel")
-        if _walk(_USER_PROJECT, _cappath) is not None:
-            return "user-project-profile:%s" % _PROFILE["active"]
-        if _walk(_project, _cappath) is not None:
-            return "project-profile:%s" % _PROFILE["active"]
-        if _walk(_user, _cappath) is not None:
-            return "profile:%s" % _PROFILE["active"]
-    # A key decided by the active profile (#539) is in the layer that defines
-    # the profile (the per-project section over project over user-level), ahead
-    # of the base key it replaced.
-    if _PROFILE.get("active") and path[:1] == ("agents",) and dotted != "agents.profile":
-        _ppath = ("agents", "profiles", _PROFILE["active"]) + tuple(path[1:])
-        if _walk(_USER_PROJECT, _ppath) is not None:
-            return "user-project"
-        if _walk(_project, _ppath) is not None:
-            return "repo"
-        if _walk(_user, _ppath) is not None:
-            return "global"
-    # The user file's section for this checkout (#1209) sits above the repo
-    # file, so it is asked before it.
-    if _walk(_USER_PROJECT, path) is not None:
-        return "user-project"
-    if _walk(_project, path) is not None:
-        return "repo"
-    if _walk(_user, path) is not None:
-        return "global"
-    return "default"
-
-_CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
-_ESC = {"\t": "\\t", "\n": "\\n", "\r": "\\r"}
-def _esc(text):
-    # Config text is untrusted: a control character cannot forge a row or drive
-    # the terminal, and a Unicode bidi override (U+202A-202E, U+2066-2069) cannot
-    # reorder what a person reads. (A backslash is left alone, so a list's `\n`
-    # joiner and a newline inside an item read the same; the output is for people.)
-    return _CTRL.sub(lambda m: _ESC.get(m.group(0), ("\\x%02x" if ord(m.group(0)) < 256 else "\\u%04x") % ord(m.group(0))), text)
-
-def _scalar(v):
-    return ("true" if v else "false") if isinstance(v, bool) else str(v)
-
-_REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*\Z")
-_SECRETISH = re.compile(r"token|secret|passw|webhook|api_?key|bot_?key|credential|private", re.I)
-def _nested_secretish(x):
-    if isinstance(x, dict):
-        return any(_SECRETISH.search(str(k)) or _nested_secretish(v) for k, v in x.items())
-    if isinstance(x, list):
-        return any(_nested_secretish(v) for v in x)
-    return False
-
-def _shown(typ, dotted, value):
-    # The one place a value becomes text. A secret-typed key, an unknown key whose
-    # name reads like a secret, and anything starting `env:` never print a value:
-    # a well-formed reference prints as itself (the shell adds set|unset),
-    # everything else as <masked>. A literal pasted in place of a reference lands
-    # here, which is why the check is on the key's type, not on the value's shape.
-    items = value if isinstance(value, list) else [value]
-    texts = [_scalar(x) for x in items]
-    secret = typ == "secret" or (typ is None and _SECRETISH.search(dotted))
-    # A mapping inside a list is printed by str(): its own keys decide, so a
-    # `token:` item under a harmless-sounding key cannot print in full.
-    secret = secret or any(_nested_secretish(x) for x in items)
-    if secret or any(t.startswith("env:") for t in texts):
-        if isinstance(value, str) and _REF.match(value):
-            return value
-        return "<masked>"
-    return "\\n".join(_esc(t) for t in texts)
-
-out = sys.stdout.buffer
-for _dotted, _row in _order:
-    if not _dotted.startswith(_prefix):
-        continue
-    if _dotted in _present:
-        _path, _value = _present[_dotted]
-        _lay = _layer(_dotted, _path)
-        _text = _shown(_row[1] if _row else None, _dotted, _value)
-    else:
-        _lay = "default"
-        _text = _esc(_row[2])
-    _line = _esc(_dotted) + "\t" + (_lay if _origin_only else _text + "\t" + _lay) + "\n"
-    out.write(_line.encode("utf-8", "replace"))
-# --profiles: the loader's own merged profile names, as one sources.* row, so a
-# caller that needs both the map and the names makes one call, not two (#1339).
-# Only the unfiltered call carries it, and an empty list prints no row.
-if _with_profiles and not _prefix and _PROFILE.get("names"):
-    _names = _esc(",".join(_PROFILE["names"]))
-    _line = "sources.profiles\t" + ("profile" if _origin_only else _names + "\tprofile") + "\n"
-    out.write(_line.encode("utf-8", "replace"))
-PYSHOW
 
 # ── SOURCES helpers (#526) ─────────────────────────────────────────────────
 # What one --dump answers about "where is talos configured": sources.project,
@@ -1626,12 +1597,14 @@ def walk(obj, parts):
 # Merged project-over-user-level config (see the shared loader above). An
 # unparseable project file is treated as absent: every key falls back to the
 # user-level layer or its caller-supplied default.
-_project_cfg, _user_cfg, cfg = load_layers(sys.argv[2], sys.argv[3])
+if mode == "save":
+    cfg = _save_policy(sys.argv[2], sys.argv[3])
+else:
+    _project_cfg, _user_cfg, cfg = load_layers(sys.argv[2], sys.argv[3])
 
 # ── Unknown-key warning (#176) ──────────────────────────────────────────────
 # Runs against the config exactly as parsed, before any derived key is
 # synthesized, so only keys the user actually wrote are flagged.
-import difflib
 import json
 import os
 
@@ -1669,6 +1642,7 @@ def _warn_unknown(display, parts, templates):
     # `display` is the path as the user wrote it, `parts` the key to suggest a
     # correction for: a key inside projects.<slug> is named by its whole path
     # but is a plain config key, so it is matched against the plain names.
+    import difflib  # only a config with an unknown key pays for it
     candidates = []
     for t in templates:
         if len(t) == len(parts):
@@ -1742,9 +1716,13 @@ except Exception as _e:
 def _qa_mode(value):
     required_checks = walk(cfg, ["merge", "required_checks"])
     has_required_checks = isinstance(required_checks, list) and len(required_checks) > 0
+    if _running and value not in (None, "ci", "local"):
+        _reject()
     if value is None:
         value = "ci" if has_required_checks else "local"
     if value == "ci" and not has_required_checks:
+        if _running:
+            _reject()
         sys.stderr.write(
             "pipeline-config: verify.qa_mode=ci with empty/absent "
             "merge.required_checks -- resolving to 'local' (ci mode would "
@@ -1757,7 +1735,8 @@ def _qa_mode(value):
 # per-issue spend guard. Same fail-closed-to-absent shape as _validate_int_key
 # (an invalid value warns once and returns None, so the caller's default
 # applies), but none fits it: 0 is the silent "guard off" value for
-# tokens_per_issue, warn_at is a decimal in (0, 1], spend.comment a strict bool.
+# tokens_per_issue, warn_at is a decimal in (0, 1], spend.comment a strict bool,
+# as is pipeline.consolidate_roles: the string "true" or [true] never turns it on.
 def _validate_spend_key(key, value):
     if value is None:
         return value
@@ -1772,6 +1751,8 @@ def _validate_spend_key(key, value):
                 raise ValueError
             return iv
         except (TypeError, ValueError, OverflowError):
+            if _running:
+                _reject()
             sys.stderr.write(
                 "pipeline-config: %s must be a positive integer (tokens) -- "
                 "got: %r -- treating the guard as off\n" % (key, value)
@@ -1786,13 +1767,17 @@ def _validate_spend_key(key, value):
                 raise ValueError
             return fv
         except (TypeError, ValueError, OverflowError):
+            if _running:
+                _reject()
             sys.stderr.write(
                 "pipeline-config: %s must be a number greater than 0 and at "
                 "most 1 -- got: %r -- using default\n" % (key, value)
             )
             return None
-    if key == "spend.comment":
+    if key in ("spend.comment", "pipeline.consolidate_roles"):
         if not isinstance(value, bool):
+            if _running:
+                _reject()
             sys.stderr.write(
                 "pipeline-config: %s must be true or false -- got: %r -- "
                 "using default\n" % (key, value)
@@ -1822,6 +1807,8 @@ def _valid_effort(effort_key, effort_value):
     if effort_value is None or effort_value == "":
         return None
     if effort_value not in _EFFORT_VALUES:
+        if _running:
+            _reject()
         sys.stderr.write(
             "pipeline-config: %s must be one of low, medium, high, max -- "
             "got: %r -- using default\n" % (effort_key, effort_value)
@@ -1850,6 +1837,8 @@ def _validate_dev_tests(key, value):
         return value
     if isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value):
         return value
+    if _running:
+        _reject()
     sys.stderr.write(
         "pipeline-config: verify.dev_tests must be a list of non-empty command "
         "strings -- got: %r -- reading it as empty\n" % (value,)
@@ -1867,9 +1856,27 @@ def _validate_journeys(key, value):
             isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_./()\[\]-]+", v)
             and not v.startswith("/") and ".." not in v.split("/") for v in value):
         return value
+    if _running:
+        _reject()
     sys.stderr.write(
         "pipeline-config: tests.e2e_journeys must be a list of repo-relative spec "
         "paths -- got: %r -- reading it as unset\n" % (value,)
+    )
+    return None
+
+# pipeline.role_pilot_issues: distinct issue numbers, named one by one. No
+# wildcard, range or string: a malformed list is refused whole, never in part.
+def _validate_pilot_issues(key, value):
+    if key != "pipeline.role_pilot_issues" or value is None:
+        return value
+    if (isinstance(value, list) and all(type(v) is int and v > 0 for v in value)
+            and len(set(value)) == len(value)):
+        return value
+    if _running:
+        _reject()
+    sys.stderr.write(
+        "pipeline-config: pipeline.role_pilot_issues must be a list of distinct "
+        "positive issue numbers -- got: %r -- reading it as unset\n" % (value,)
     )
     return None
 
@@ -1879,14 +1886,11 @@ def _validate_budget(key, value):
     if not key.startswith("tests.budget.") or value is None:
         return value
     name = key.rsplit(".", 1)[-1]
-    if name == "max_test_to_prod_ratio":
+    if name in ("max_test_to_prod_ratio", "free_test_lines"):
         ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
               and 0 <= value < float("inf"))
-        want = "a number (0 turns the ratio rule off)"
-    elif name == "free_test_lines":
-        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
-              and 0 <= value < float("inf"))
-        want = "a number of lines (0 judges from the first test line)"
+        want = ("a number (0 turns the ratio rule off)" if name == "max_test_to_prod_ratio"
+                else "a number of lines (0 judges from the first test line)")
     elif name == "override_label":
         ok = (isinstance(value, str) and value != "" and value.strip() == value
               and "," not in value and "\n" not in value)
@@ -1896,6 +1900,8 @@ def _validate_budget(key, value):
         want = "true or false"
     if ok:
         return value
+    if _running:
+        _reject()
     sys.stderr.write("pipeline-config: %s must be %s -- got: %r -- reading it as unset\n"
                      % (key, want, value))
     return None
@@ -1961,6 +1967,7 @@ def _validate_observers(key, value):
 def _lookup(key, default, no_default):
     value = _validate_dev_tests(key, walk(cfg, key.split(".")))
     value = _validate_journeys(key, value)
+    value = _validate_pilot_issues(key, value)
     value = _validate_budget(key, value)
     value = _validate_observers(key, value)
     # "verify" is historically a flat list of shell commands; the dict form
@@ -1994,25 +2001,15 @@ def _lookup(key, default, no_default):
                 "security-relevant key\n" % key)
             sys.exit(3)
         print(default, end="")
-    elif key == "roles.required_when":
-        # The whole map as JSON (#835): `required-roles` judges its shape itself.
-        import json
-        print(json.dumps(value, separators=(",", ":")), end="")
-    elif key == "pipeline.stage_when":
-        # The whole map as JSON (#1354): the flow resolver judges its shape itself.
-        import json
+    elif key in ("roles.required_when", "roles.independent_risk", "pipeline.stage_when"):
+        # As JSON (#835, #1354): the resolvers judge the shape, and can tell true from "true".
         print(json.dumps(value, separators=(",", ":")), end="")
     elif isinstance(value, bool):
         # Python True/False to "true"/"false", so callers can do
         # [ "$(pipeline-config.sh board.enabled true)" = "true" ]
         print(str(value).lower(), end="")
-    elif key == "verify.targeted_commands" and isinstance(value, list):
-        # A list of objects (#716): JSON, never a Python repr, for the shell to parse.
-        import json
-        print(json.dumps(value), end="")
-    elif key == "observers" and isinstance(value, list):
-        # A list of objects (#1341): JSON, for pipeline-observers.sh to parse.
-        import json
+    elif key in ("verify.targeted_commands", "observers") and isinstance(value, list):
+        # Lists of objects (#716, #1341): JSON, never a Python repr, for the shell to parse.
         print(json.dumps(value), end="")
     elif isinstance(value, list):
         # Lists come back newline-separated for easy shell iteration.
@@ -2037,21 +2034,27 @@ def _dump(env_keys, secrets_path):
         flat["verify"] = _raw_verify.get("commands", [])
     flat["verify.qa_mode"] = _qa_mode(walk(cfg, ["verify", "qa_mode"]))
     if isinstance(flat.get("verify.targeted_commands"), list):
-        import json
         flat["verify.targeted_commands"] = json.dumps(flat["verify.targeted_commands"])
     if "observers" in flat:
-        import json
-        flat["observers"] = json.dumps(_validate_observers("observers", flat["observers"]) or [])
+        validated = _validate_observers("observers", flat["observers"]) or []
+        if _running and validated != flat["observers"]:
+            _reject()
+        flat["observers"] = json.dumps(validated)
 
     if "verify.dev_tests" in flat and _validate_dev_tests("verify.dev_tests", flat["verify.dev_tests"]) is None:
         del flat["verify.dev_tests"]
 
     # Judged on the unflattened value: a refused mapping was flattened into
-    # tests.e2e_journeys.<k> pairs, and those go too.
-    _journeys = walk(cfg, ["tests", "e2e_journeys"])
-    if _journeys is not None and _validate_journeys("tests.e2e_journeys", _journeys) is None:
-        for _jkey in [k for k in flat if (k + ".").startswith("tests.e2e_journeys.")]:
-            del flat[_jkey]
+    # <key>.<k> pairs, and those go too. So does a literal "a.b" top-level key,
+    # which neither the scope check nor a single-key read sees as this key.
+    for _lkey, _lcheck in (("tests.e2e_journeys", _validate_journeys),
+                           ("pipeline.consolidate_roles", _validate_spend_key),
+                           ("pipeline.role_pilot_issues", _validate_pilot_issues)):
+        _listed = _lcheck(_lkey, walk(cfg, _lkey.split(".")))
+        for _gone in [k for k in flat if (k + ".").startswith(_lkey + ".")]:
+            del flat[_gone]
+        if _listed is not None:
+            flat[_lkey] = _listed
 
     for _bname in ("max_test_to_prod_ratio", "free_test_lines", "forbid_ticket_named_files",
                    "forbid_ticket_named_funcs", "browser_specs_only_for_journeys",
@@ -2121,6 +2124,10 @@ def _dump(env_keys, secrets_path):
         return str(v)
 
     def _dump_pair(k, v):
+        if _running and (not k.isprintable() or "\x00" in _dump_text(v) or "\x1f" in _dump_text(v)):
+            _reject()
+        if mode == "pin":
+            return
         out.write(k.encode("utf-8", "surrogateescape"))
         out.write(b"\x00")
         out.write(_dump_text(v).encode("utf-8", "surrogateescape"))
@@ -2130,6 +2137,8 @@ def _dump(env_keys, secrets_path):
     _dump_pair("sources.global", sys.argv[3])
     _dump_pair("sources.env_keys", env_keys)
     _dump_pair("sources.secrets_path", secrets_path)
+    if os.environ.get("_TALOS_VCS_POLICY") == "1":
+        _dump_pair("sources.vcs_policy", _vcs_policy(cfg))
 
     # Profile-aware runs only (#539; see the profile block in the shared loader):
     # the harness, the active profile and where it came from, the profiles passed
@@ -2174,7 +2183,17 @@ def _dump(env_keys, secrets_path):
     for k, v in flat.items():
         _dump_pair(k, v)
 
-if mode == "dump":
+if mode == "pin":
+    _dump("", "")
+    _resolved_base = sys.argv[8]
+    configured = cfg.get("base_branch")
+    if not configured and _blob:
+        remote = _git_out("symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+        configured = remote[len("refs/remotes/origin/"):] if remote else "main"
+    if not _resolved_base or (_creating and configured and configured != _resolved_base):
+        sys.exit(5)
+    _publish()
+elif mode in ("dump", "save"):
     _dump(sys.argv[8], sys.argv[9])
 else:
     _lookup(sys.argv[8], sys.argv[9], sys.argv[10] == "1")
@@ -2186,8 +2205,8 @@ PYREAD
 # can be held at its pre-stage state, and prints `<ok|untrusted|noslug>:<digest>`
 # of what load_layers resolves from it and USER_FILE: trust check, drops, the slug
 # this checkout resolves from the map registry, the projects.<slug> section,
-# every profile. Environment, profile selection and providers.json are left out:
-# they change without a config file being edited. The slug is digested with the
+# the requested profile and any reachable role or fallback connection. Changing
+# health marks does not change that set. The slug is digested with the
 # config, not only used to pick the section (#1320): a registry write that
 # repoints the checkout at another existing entry, even one resolving the same
 # settings, or at a slug with no entry, is a change to what it resolves. The
@@ -2198,6 +2217,26 @@ PYREAD
 # judges one (pipeline-paths.sh _guard_view): only `ok` and `untrusted` are
 # final. Both reads come before the gate: a project file that is gone is the
 # guard's to judge, not a read error.
+_CFG_RUNNING=False _CFG_CREATING=False _CFG_RUN_LIB=""
+case "${1:-}" in
+  --pin-run)
+    [ -z "${TALOS_RUN_POLICY+x}${TALOS_RUN_SEAL+x}" ] || exit 3
+    _CFG_CREATING=True; _CFG_RUNNING=True ;;
+  --seal-run | --run-check | --move-run) _CFG_RUNNING=True ;;
+esac
+if [ -n "${TALOS_RUN_POLICY+x}${TALOS_RUN_SEAL+x}${TALOS_RUN_BASE_BLOB+x}${TALOS_RUN_PROJECT+x}${TALOS_RUN_DRAFT+x}" ] \
+   || { [ -n "${TALOS_RUN_STARTED:-}" ] && [ -n "${TALOS_RUN_PID:-}" ]; }; then
+  _CFG_RUNNING=True
+fi
+if [ "$_CFG_RUNNING" = True ]; then
+  [ -s "$_CFG_SELF_DIR/pipeline-run-policy.py" ] && [ -n "$_TALOS_DEFAULTS_TSV" ] || exit 3
+  IFS= read -r -d '' _CFG_RUN_LIB < "$_CFG_SELF_DIR/pipeline-run-policy.py" || :
+  export _TALOS_POLICY_TABLE="$_TALOS_DEFAULTS_TSV"
+  if [ "$_CFG_CREATING" != True ]; then
+    [ -n "${TALOS_RUN_POLICY:-}" ] && [ -n "${TALOS_RUN_SEAL:-}" ] || exit 3
+  fi
+fi
+
 if [ "${1:-}" = "--project-layer" ]; then
   _GPROJ="$(_locate_project_cfg)"
   [ -z "$_GPROJ" ] || cat -- "$_GPROJ"
@@ -2210,6 +2249,22 @@ exec(sys.argv[2])
 import hashlib, json
 user = sys.argv[1]
 merged = load_layers("/dev/stdin", user, env=False)[2]
+# Follow connection names, not the winner of this instant: a borrowed role or
+# a fallback can be needed later in the same dispatch. Include inherited base
+# references too. Adding a profile with the name of a fallback runner changes
+# its meaning, so consider each referenced name in both snapshots.
+agents = merged.get("agents")
+if isinstance(agents, dict):
+    profiles = agents.pop("profiles", {})
+    if profiles:
+        names = list(profiles)
+        _role_profile_validate(agents, profiles, names, "")
+        _profile_max_parallel_validate(profiles, names)
+        used = _connections(agents, profiles)
+        if used:
+            agents["profiles"] = used
+    if not agents:
+        merged.pop("agents")
 slug = _checkout_slug(user)
 # Three states, so the guard can tell a refused file from an unresolved one and
 # from a read that cannot be taken at all (#1348).
@@ -2237,6 +2292,65 @@ fi
 # Every read verb below (KEY, --show, --dump, --has) refuses a dirty config
 # set: one stderr line per layer problem, exit 3, before any value resolves.
 _cfg_gate || exit 3
+
+case "${1:-}" in
+  --pin-run | --seal-run)
+    python3 -I -c "$_CFG_READ_PY" pin "$(_locate_project_cfg)" "$(_locate_user_cfg)" \
+      "$(_talos_known_keys_json)" "$(_cfg_loader_src)" "$_CFG_FALLBACK_PY" "$_CFG_INT_PY" "${2:-}"
+    exit $? ;;
+  --run-check | --move-run)
+    python3 -I -c 'import sys
+exec(sys.argv[3])
+if "decisions" not in _pin: _reject()
+load_layers(sys.argv[1], sys.argv[2])
+if sys.argv[4] == "--move-run": _move_checkout(sys.argv[5])' \
+      "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_loader_src)" "$1" "${2:-}"
+    exit $? ;;
+esac
+
+if [ "${1:-}" = "--vcs-policy" ]; then
+  . "$_CFG_SELF_DIR/pipeline-contract.sh" || exit 3
+  python3 -I -c '
+import sys
+exec(sys.argv[3])
+_, _, cfg = load_layers(sys.argv[1], sys.argv[2])
+print(_vcs_policy(cfg, sys.argv[4:]))
+' "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_loader_src)" "${TALOS_RUNNERS[@]%%|*}"
+  exit $?
+fi
+
+# The ordinary dump flattens maps and lists for shell consumers. The stage
+# resolver must distinguish an absent declaration from a malformed one, and
+# must see the role defaults from the same table as cfg().
+if [ "${1:-}" = "--stage-policy" ]; then
+  python3 -I -c '
+import json, re, sys
+exec(sys.argv[4])
+_, _, cfg = load_layers(sys.argv[1], sys.argv[2])
+if _LOAD_ERRORS or not sys.argv[3]:
+    sys.exit(3)
+pipeline = cfg.get("pipeline", {})
+roles = cfg.get("roles", {})
+if not isinstance(pipeline, dict) or not isinstance(roles, dict):
+    sys.exit(3)
+switches = {}
+for row in sys.argv[3].splitlines():
+    cols = row.split("\t")
+    if len(cols) == 6 and cols[0].startswith("roles.") and cols[1] == "bool":
+        role = cols[0][6:]
+        value = roles.get(role)
+        switches[role] = cols[2] == "true" if value is None else value
+# Automatic selection, judged once for issues and PRs (load_layers set an unset key):
+# null is off, [] is on with no usable policy. Under independent_risk only false is off.
+auto = pipeline.get("consolidate_roles")
+off = auto is not True and (auto is False or roles.get("independent_risk") is not True)
+print(json.dumps({"stages": pipeline.get("stages", []), "when": pipeline.get("stage_when", {}),
+                  "auto_areas": None if off else _risk_areas(pipeline) if auto is True and _risk_policy(cfg) else [],
+                  "roles": switches,
+                  "required_when": roles.get("required_when") not in (None, {})}))
+' "$(_locate_project_cfg)" "$(_locate_user_cfg)" "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)"
+  exit $?
+fi
 
 if [ "${1:-}" = "--show" ]; then
   shift
@@ -2266,7 +2380,7 @@ if [ "${1:-}" = "--show" ]; then
     fi
     _TS_VAL=""
   }
-  python3 -I -c "$_CFG_SHOW_PY" "$(_locate_project_cfg)" "$(_locate_user_cfg)" \
+  python3 -I "$_CFG_SELF_DIR/pipeline-config-show.py" "$(_locate_project_cfg)" "$(_locate_user_cfg)" \
       "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)" "$_SHOW_PREFIX" "$_SHOW_ORIGIN" "$_SHOW_PROFILES" \
     | while IFS= read -r _SL || [ -n "$_SL" ]; do
         _SR="${_SL#*$'\t'}"
@@ -2286,40 +2400,37 @@ if [ "${1:-}" = "--dump" ]; then
   _DUSER="$(_locate_user_cfg)"
   _DENV_KEYS="$(_cfg_env_keys_set)"
   _DSECRETS="$(_cfg_secrets_path)"
-  # No config present (or unreadable) — nothing to dump; every lookup falls
-  # back to its caller's default, same as "no config found" below.
-  # Env overrides still apply (pure shell, no python3 spawn). The SOURCES
-  # header still answers "where is talos configured": both file paths empty,
-  # the set env-override variables named, the secrets store named even when
-  # absent.
-  if [ -z "$_DCFG" ] && [ -z "$_DUSER" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
+  # No config present: every lookup falls back to its caller's default. Env
+  # overrides and the SOURCES header still apply (pure shell, no python3 spawn).
+  if [ "$_CFG_RUNNING" = False ] && [ -z "$_DCFG" ] && [ -z "$_DUSER" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
     printf 'sources.project\0%s\0' ""
     printf 'sources.global\0%s\0' ""
     printf 'sources.env_keys\0%s\0' "$_DENV_KEYS"
     printf 'sources.secrets_path\0%s\0' "$_DSECRETS"
+    if [ "${_TALOS_VCS_POLICY:-}" = 1 ]; then
+      printf 'sources.vcs_policy\0%s\0' "github git github github github none"
+    fi
     _talos_env_dump
     exit 0
   fi
-  python3 -I -c "$_CFG_READ_PY" dump "$_DCFG" "$_DUSER" "$(_talos_known_keys_json)" \
+  _DMODE=dump
+  if [ "$_CFG_RUNNING" = True ] && [ "${3:-}" = "--local-save" ]; then _DMODE=save; fi
+  python3 -I -c "$_CFG_READ_PY" "$_DMODE" "$_DCFG" "$_DUSER" "$(_talos_known_keys_json)" \
       "$(_cfg_loader_src)" "$_CFG_FALLBACK_PY" "$_CFG_INT_PY" "$_DENV_KEYS" "$_DSECRETS"
   _DRC=$?
   if [ "$_DRC" -eq 4 ]; then exit 4; fi
   [ "$_DRC" -eq 0 ] || echo "pipeline-config: [warn] reason=partial-read the config loader did not finish (exit $_DRC)" >&2
   # --dump --strict (#1147): a loader that crashed or was killed shows in the
   # exit status, for a caller that must know the whole config was checked.
-  if [ "${2:-}" = "--strict" ]; then exit "$_DRC"; fi
+  if [ "$_CFG_RUNNING" = True ] || [ "${2:-}" = "--strict" ]; then exit "$_DRC"; fi
   exit 0
 fi
 
 # ── --has KEY (#439, #440) ────────────────────────────────────────────────────
 # Exit 0 when KEY is set (a non-null value, a subtree counts) in any file layer,
-# exit 1 when it is absent -- for the "is it configured at all" probes that used
-# to pass a sentinel default (`unset` as the default argument). Never
-# consults the table: a key that only has a table default is NOT set. No config
-# file means exit 1 with no python3 spawn. Exit 3 when KEY was not found AND a
-# config file could not be parsed (malformed), or when the config set is dirty
-# (the #526 gate: reason=config-shadowed / config-legacy-file prints the
-# specific line and every read verb exits 3 before python3 runs):
+# exit 1 when it is absent. A table default or an inferred value is NOT set. No
+# config file means exit 1 with no python3 spawn. Exit 3 when KEY was not found AND
+# a config file could not be parsed, or when the config set is dirty (#526 gate):
 # the answer is unknown, and "absent" would send a caller to write a block over
 # a config it could not read. A key found in the layer that did parse is still 0.
 if [ "${1:-}" = "--has" ]; then
@@ -2327,7 +2438,7 @@ if [ "${1:-}" = "--has" ]; then
   [ -n "$_HKEY" ] || exit 1
   _HPROJ="$(_locate_project_cfg)"
   _HUSER="$(_locate_user_cfg)"
-  if [ -z "$_HPROJ" ] && [ -z "$_HUSER" ]; then exit 1; fi
+  if [ "$_CFG_RUNNING" = False ] && [ -z "$_HPROJ" ] && [ -z "$_HUSER" ]; then exit 1; fi
   python3 -I - "$_HPROJ" "$_HKEY" "$_HUSER" "$(_cfg_loader_src)" <<'PYEOF'
 import sys
 exec(sys.argv[4])
@@ -2371,7 +2482,7 @@ CFG="$(_locate_project_cfg)"
 USER_CFG="$(_locate_user_cfg)"
 
 # No config present — return default
-if [ -z "$CFG" ] && [ -z "$USER_CFG" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
+if [ "$_CFG_RUNNING" = False ] && [ -z "$CFG" ] && [ -z "$USER_CFG" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
   # The key's env override (#441) still applies: pure shell, no python3 spawn.
   if _ENVV="$(_talos_env_value "$KEY")"; then printf '%s' "$_ENVV"; else
     [ -z "$_NODEFAULT" ] || _cfg_fail_closed

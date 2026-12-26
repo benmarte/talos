@@ -124,6 +124,7 @@ STUB_BODY='#!/usr/bin/env bash
 d="${STUB_DIR:?}"
 n="$(basename "$0" .sh)"; n="${n#pipeline-}"
 printf "%s %s\n" "$n" "$*" >> "$d/journal"
+[ "$1" != pr-head ] || printf "%040d\n" 77
 exit 0
 '
 for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh pipeline-events.sh; do
@@ -161,7 +162,7 @@ render_old() {  # ARGS...: the same in the tree before the change
   [ -n "$PF" ] && [ -f "$PF" ] || PF="$SANDBOX/no-prompt"
   # The prompt names its install's absolute dirs (#814): the old tree's become the new tree's.
   if [ "$PF" != "$SANDBOX/no-prompt" ]; then
-    sed "s|$(cd "$OLD/scripts" && pwd)|$(cd "$GS" && pwd)|g; s|$(cd "$OLD/templates" && pwd)|$(cd "$SANDBOX/templates" && pwd)|g" "$PF" > "$PF.n" && mv "$PF.n" "$PF"
+    normalize_dispatch_id "$PF" | sed "s|$(cd "$OLD/scripts" && pwd)|$(cd "$GS" && pwd)|g; s|$(cd "$OLD/templates" && pwd)|$(cd "$SANDBOX/templates" && pwd)|g" > "$PF.n" && mv "$PF.n" "$PF"
   fi
 }
 token() { sed -n 's/^----- BEGIN GUIDE \([A-Za-z0-9]*\) -----$/\1/p' "$1" | head -n 1; }
@@ -219,7 +220,7 @@ cfg_with github ', "review": {"guide": "missing/NOPE.md"}, "verify": {"guide": "
 for role in reviewer security adversarial qa; do
   render "$role" --issue 9 --pr 77
   no_guide "AC4 $role, guide file absent"
-  cp "$PF" "$SANDBOX/new.out"
+  normalize_dispatch_id "$PF" > "$SANDBOX/new.out"
   render_old "$role" --issue 9 --pr 77
   if cmp -s "$PF" "$SANDBOX/new.out"; then pass "AC4 $role, guide file absent: byte-identical to the prompt before the change"
   else fail "AC4 $role, guide file absent: byte-identical to the prompt before the change"; fi
@@ -228,7 +229,7 @@ cfg_with github ', "review": {"guide": ""}, "verify": {"guide": "", "timeout_ms"
 for role in reviewer security adversarial qa; do
   render "$role" --issue 9 --pr 77
   no_guide "AC4 $role, key set to an empty string"
-  cp "$PF" "$SANDBOX/new.out"
+  normalize_dispatch_id "$PF" > "$SANDBOX/new.out"
   render_old "$role" --issue 9 --pr 77
   if cmp -s "$PF" "$SANDBOX/new.out"; then pass "AC4 $role, key set to an empty string: byte-identical to the prompt before the change"
   else fail "AC4 $role, key set to an empty string: byte-identical to the prompt before the change"; fi
@@ -325,17 +326,24 @@ cfg_with github ', "review": {"guide": ""}'
 render reviewer --issue 9 --pr 77
 assert_not_contains "$(cat "$PF")" "Guide rules applied:" "AC9 the reviewer prompt does not ask without a guide"
 
-# ── AC11: the same on github, gitlab and azure, with no provider call ─────────
+# ── AC11: the same on github, gitlab and azure; guides stay local ────────────
 for p in github gitlab azure; do
   rm -f "$STUB_DIR/journal"
   cfg_with "$p"
   for role in reviewer qa; do
     render "$role" --issue 9 --pr 77
-    sed -E -e 's/^----- (BEGIN|END) GUIDE [A-Za-z0-9]+ -----$/----- \1 GUIDE T -----/' -e "s/^VCS provider: $p\$/VCS provider: P/" "$PF" > "$SANDBOX/norm.$p.$role"
+    normalize_dispatch_id "$PF" | sed -E -e 's/^----- (BEGIN|END) GUIDE [A-Za-z0-9]+ -----$/----- \1 GUIDE T -----/' -e "s/^VCS provider: $p\$/VCS provider: P/" > "$SANDBOX/norm.$p.$role"
     if fenced "$PF" "base-$([ "$role" = qa ] && echo verify || echo review)-needle"; then pass "AC11 $p $role: the guide is in the prompt"
     else fail "AC11 $p $role: the guide is in the prompt"; fi
   done
-  assert_eq "0" "$(journal | grep -c '^vcs ')" "AC11 $p: no provider call was made for the read"
+  guided_calls="$(journal | grep '^vcs ')"
+  rm -f "$STUB_DIR/journal"
+  cfg_with "$p" ', "review": {"guide": ""}, "verify": {"guide": "", "timeout_ms": 600000, "ci_wait_s": 900}'
+  for role in reviewer qa; do
+    render "$role" --issue 9 --pr 77
+    no_guide "AC11 $p $role control"
+  done
+  assert_eq "$(journal | grep '^vcs ')" "$guided_calls" "AC11 $p: enabling local guides adds no provider reads"
 done
 for role in reviewer qa; do
   if cmp -s "$SANDBOX/norm.github.$role" "$SANDBOX/norm.gitlab.$role" && cmp -s "$SANDBOX/norm.github.$role" "$SANDBOX/norm.azure.$role"; then

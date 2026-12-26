@@ -70,12 +70,9 @@ has "Edit(/$SCRIPTS/**)" "validator: Edit denied under the install dir (// absol
 has "Write(/$SCRIPTS/**)" "validator: Write denied under the install dir"
 hasnt "--permission-mode" "validator: no permission mode when unset"
 assert_not_contains "$ARGV" "--dangerously-skip-permissions" "validator: never skips permissions"
-# `--allowedTools` is variadic: the prompt must follow `--` or it is eaten as a rule.
-assert_contains "$ARGV" "[--] [" "validator: the prompt follows --"
-case "$LOG_ALL" in
-  *"the task text]") pass "validator: the prompt is the last argument" ;;
-  *) fail "validator: the prompt is the last argument" "$(printf '%s' "$LOG_ALL" | tail -c 100)" ;;
-esac
+# `--allowedTools` is variadic; stdin must never be parsed as a rule.
+assert_eq "[--]" "${ARGV##* }" "validator: -- terminates the option list"
+assert_contains "$LOG_ALL" "the task text" "validator: task reaches the runner"
 
 # ── per role ─────────────────────────────────────────────────────────────────
 run_role developer
@@ -327,6 +324,69 @@ set_cfg '{"agents": {"runner": "codex"}}'
 : > "$RUNNER_LOG"
 bash "$AGENT" developer "x" >/dev/null 2>&1 </dev/null
 assert_not_contains "$(cat "$RUNNER_LOG")" "--allowedTools" "codex: no claude flags"
+
+# ── TALOS_PARALLEL_CHILD: read-only direct Claude, or nothing is launched ────
+# parallel <agent args...>, after optional VAR=value words: status in $PRC.
+PCTX="$(printf '%040d:spec-%016d:%064d:%064d' 1 2 3 4)"
+parallel() {
+  local _env=()
+  while [[ "$1" == *=* ]]; do _env+=("$1"); shift; done
+  : > "$RUNNER_LOG"
+  printf 'the task text' | env TALOS_PARALLEL_CHILD=1 TALOS_RESULT_READONLY=1 TALOS_RESULT_CONTEXT="$PCTX" \
+    ANTHROPIC_BASE_URL= TALOS_ROLE_PROFILE="$TALOS_ROOT/agents/reviewer.md" ${_env[@]+"${_env[@]}"} \
+    bash "$AGENT" "$@" >/dev/null 2>"$ERR"
+  PRC=$?
+  STDERR="$(cat "$ERR")"
+}
+refused() {  # <detail> <label>
+  assert_eq "4" "$PRC" "parallel: $2 exits 4"
+  assert_contains "$STDERR" "reason=parallel-ineligible detail=$1" "parallel: $2 names $1"
+  assert_eq "" "$(cat "$RUNNER_LOG")" "parallel: $2 launches no runner"
+}
+set_cfg '{"agents": {"model": "opus"}}'
+for r in reviewer security adversarial; do
+  parallel "$r" -
+  assert_eq "0" "$PRC" "parallel: $r runs"
+  assert_eq "CLAUDE ARGS: [-p] [--setting-sources] [] [--model] [opus] [--output-format] [json] [--restricted] [--safe-mode] [--disable-slash-commands] [--strict-mcp-config] [--no-session-persistence] [--tools] [Read,Grep,Glob] [--allowedTools] [Read] [Grep] [Glob] [--]" \
+    "$(grep '^CLAUDE ARGS' "$RUNNER_LOG")" "parallel: $r gets exactly the restricted argv"
+done
+parallel --availability reviewer
+assert_eq "0" "$PRC" "parallel: an eligible preflight passes"
+assert_eq "" "$(cat "$RUNNER_LOG")" "parallel: the preflight launches no runner"
+
+parallel developer -;                                       refused role "a writing role"
+parallel TALOS_PARALLEL_CHILD=yes reviewer -;               refused flag "a value other than 1"
+parallel TALOS_RESULT_READONLY= reviewer -;                 refused readonly "a writable result"
+parallel TALOS_RESULT_CONTEXT=structured reviewer -;        refused result-context "a malformed context"
+parallel TALOS_ROLE_PROFILE= reviewer -;                    refused role-profile "an unpinned profile"
+parallel ANTHROPIC_BASE_URL=http://127.0.0.1:9 reviewer -;  refused gateway "a gateway endpoint"
+parallel CLAUDE_CODE_USE_BEDROCK=1 reviewer -;              refused gateway "a provider override"
+parallel ANTHROPIC_API_KEY=test reviewer -;                 refused gateway "API billing"
+
+while IFS='|' read -r detail json; do
+  set_cfg "$json"
+  parallel reviewer -
+  refused "$detail" "config $json"
+  parallel --availability reviewer
+  refused "$detail" "preflight of $json"
+done <<'CASES'
+model|{}
+runner|{"agents": {"model": "opus", "runner": "codex"}}
+runner|{"agents": {"model": "opus", "roles": {"reviewer": {"runner": "custom", "runner_cmd": "claude -p"}}}}
+runner-args|{"agents": {"model": "opus", "runner_args": ["--dangerously-skip-permissions"]}}
+fallback|{"agents": {"model": "opus", "fallback": ["codex"]}}
+api-credits|{"agents": {"model": "opus", "claude_api_credits": true}}
+accounting|{"agents": {"model": "opus", "capture_usage": false}}
+permission-mode|{"agents": {"model": "opus", "claude_permission_mode": "bypassPermissions"}}
+allowed-tools|{"agents": {"model": "opus", "roles": {"reviewer": {"claude_allowed_tools": ["Bash(x:*)"]}}}}
+observers|{"agents": {"model": "opus"}, "observers": [{"name": "x", "stages": ["reviewer"], "collect": "true"}]}
+CASES
+
+# A refusal comes before the owner's commands run, not only before the runner.
+set_cfg "{\"agents\": {\"model\": \"opus\"}, \"vcs\": {\"token_command\": \"touch $SANDBOX/ran\"}, \"hooks\": {\"pre_dispatch\": \"touch $SANDBOX/ran\", \"post_stage\": \"touch $SANDBOX/ran\"}}"
+parallel reviewer -
+refused hooks "a configured hook"
+assert_file_absent "$SANDBOX/ran" "parallel: no token command or hook ran"
 
 # ── cwd inside the scripts dir (Talos developing itself): no --add-dir ───────
 set_cfg '{}'

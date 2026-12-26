@@ -10,10 +10,8 @@ what it is doing now, four numbers, its provider and profile, links to its map
 page and its settings page -- and a Needs-you column of every project's blocked
 issues, oldest first; it also holds the add, forget and link controls. It reads
 only what `talos.sh map` wrote into maps/index.json, plus each project file's
-agents.profile. The add card does not make anyone type a path to find a
-checkout: `GET /folders` lists one directory's folders (#1298), and the card
-suggests the checkouts a bounded scan finds under the home directory. Stdlib
-only.
+agents.profile. The add card can ask the local desktop to choose a checkout
+or suggest checkouts from a bounded scan under the home directory.
 """
 
 import collections
@@ -420,12 +418,51 @@ def unlinked_html(scope, global_path, entries):
             % ("".join(items) or "<li>None.</li>"))
 
 
-# ── the folder browser (#1298) ───────────────────────────────────────────────
-# "Which checkout?" answered by pointing instead of typing. The dashboard
-# already runs on 127.0.0.1 for this user alone, behind the cookie every other
-# path needs, so a listing is only ever of this user's own folders -- and even
-# that stays inside their home directory, folders only, never a file or its
-# contents.
+# ── local folder chooser and checkout suggestions ───────────────────────────
+# GLib's log prefix, e.g. "(zenity:12): Gtk-WARNING **: 10:00:00.000: ...".
+GTK_NOTE = re.compile(r"(?:\([^()]+:[0-9]+\): )?(?:Gtk|Gdk|GLib|GObject|GIO)(?:-[\w-]+)?-(?:WARNING|Message|INFO|DEBUG)(?: \*\*)?: ")
+# The warnings GTK gives when no dialog could be shown at all.
+GTK_FAILED = re.compile(r"\bopen (?:display|portal)\b", re.IGNORECASE)
+
+
+def cancelled(result):
+    """Whether a Linux chooser was dismissed. An error can exit 1 as well: only
+    GTK's own harmless warnings may come with a cancel, anything else is one."""
+    notes = [line for line in result.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+    return (result.returncode == 1 and not result.stdout.strip()
+            and all(GTK_NOTE.match(line) and not GTK_FAILED.search(line) for line in notes))
+
+
+def choose_folder():
+    """Return the absolute directory chosen on the dashboard host, or None
+    on cancel. Browser handles do not expose the path needed by git. Never
+    interpolate a request into a command or read the contents of a selection."""
+    if sys.platform == "darwin":
+        command = ["/usr/bin/osascript", "-e", '''try
+    return POSIX path of (choose folder with prompt "Choose a Git checkout for Talos")
+on error number -128
+    return ""
+end try''']
+    elif sys.platform.startswith("linux") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        if os.access("/usr/bin/zenity", os.X_OK):
+            command = ["/usr/bin/zenity", "--file-selection", "--directory", "--title=Choose a Git checkout for Talos"]
+        else:
+            command = ["/usr/bin/kdialog", "--getexistingdirectory", home_dir()]
+    else:
+        raise OSError("no desktop folder chooser")
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=120)
+    if sys.platform.startswith("linux") and cancelled(result):
+        return None
+    result.check_returncode()
+    path = result.stdout.decode("utf-8")
+    if path.endswith("\n"):
+        path = path[:-1]
+    if path:
+        if not os.path.isabs(path) or any(c in path for c in "\0\r\n"):
+            raise ValueError("invalid folder")
+        return os.path.normpath(path)
+    return None
 
 # The scan never enters these: a dependency tree, a build output or a cache
 # holds no checkout anyone means to add and is far too large to walk. Names
@@ -441,58 +478,8 @@ SCAN_LIMIT = 12      # suggestions the card lists
 
 
 def home_dir():
-    """The user's home directory, symlinks resolved: the browser's whole world."""
+    """The user's home directory, symlinks resolved."""
     return os.path.realpath(os.path.expanduser("~"))
-
-
-def inside(path, home):
-    """Whether an already-resolved path is home itself or below it."""
-    return path == home or path.startswith(home + os.sep)
-
-
-def folder_listing(raw_path):
-    """(status, payload) of GET /folders?path=<dir>: the non-hidden folders one
-    directory holds -- each with the .git and talos.pipeline.json it contains --
-    and its parent while that is still inside home. A path that resolves outside
-    home, through a symlink included, is refused 403; a path that is missing or
-    unreadable answers a JSON error. Nothing here raises to the socket."""
-    home = home_dir()
-    target = raw_path.strip() if isinstance(raw_path, str) else ""
-    if "\x00" in target:
-        # No syscall takes a NUL: os.path.realpath would raise ValueError, which
-        # is not an OSError and so slips past the guards below. Answer it here.
-        return 400, {"ok": False, "error": "that path is not valid"}
-    real = os.path.realpath(os.path.expanduser(target) if target else home)
-    if not inside(real, home):
-        return 403, {"ok": False, "error": "only folders inside %s can be listed" % home}
-    try:
-        names = sorted(os.listdir(real))
-    except FileNotFoundError:
-        return 404, {"ok": False, "error": "no such folder"}
-    except NotADirectoryError:
-        return 400, {"ok": False, "error": "that path is not a folder"}
-    except PermissionError:
-        return 400, {"ok": False, "error": "that folder cannot be read"}
-    except OSError:
-        return 400, {"ok": False, "error": "that folder cannot be listed"}
-    folders = []
-    for name in names:
-        if name.startswith("."):
-            continue
-        full = os.path.join(real, name)
-        try:
-            # A folder whose own contents the guard above would still list: a
-            # symlink out of home is never offered, only refused.
-            if not os.path.isdir(full) or not inside(os.path.realpath(full), home):
-                continue
-        except OSError:
-            continue
-        folders.append({"name": name, "path": full,
-                        "git": os.path.exists(os.path.join(full, ".git")),
-                        "talos": os.path.isfile(os.path.join(full, "talos.pipeline.json"))})
-    return 200, {"ok": True, "path": real,
-                 "parent": None if real == home else os.path.dirname(real),
-                 "folders": folders}
 
 
 def find_checkouts(home, max_depth=SCAN_DEPTH, time_limit=SCAN_SECONDS):
@@ -535,7 +522,7 @@ def suggestions(global_path, limit=SCAN_LIMIT):
 
 def suggestions_html(global_path):
     """The add card's suggestions list (#1298), each row with its own Add
-    button. Nothing at all when the scan found none: Browse… and the typed path
+    button. Nothing at all when the scan found none: Choose folder and the typed path
     still work, and an empty list would only say "slow disk"."""
     hits = suggestions(global_path)
     if not hits:
@@ -554,12 +541,10 @@ def flags_html(checkout):
     return '<span class="tags">%s</span>' % esc(" ".join(tags)) if tags else ""
 
 
-def browser_html():
-    """The browse panel, hidden until Browse… is clicked (#1298) and filled by
-    app.js from /folders. Serving it empty keeps the card the shape it was."""
-    return ('<div id="browse" hidden><div class="brow"><button type="button" class="btn mini" id="browse-up" '
-            'disabled>Up</button><code id="browse-path">%s</code></div><ul id="folder-list"></ul>'
-            '<p class="note" id="browse-note"></p></div>' % esc(home_dir()))
+def add_row():
+    return ('<div class="addrow"><input name="path" placeholder="/absolute/path/to/a/checkout" '
+            'aria-label="Checkout path" required><button type="button" class="btn" id="browse-btn">'
+            'Choose folder…</button><button class="btn primary">Add</button></div>')
 
 
 def fleet_body(scope, global_path, controls=True):
@@ -567,7 +552,7 @@ def fleet_body(scope, global_path, controls=True):
     tiles, one card per registered project, newest first, the Needs-you
     column beside them, and the three controls that change the list. The
     header's switcher searches the same registry. With `controls` false the
-    add card and its folder browser are left out: the Mission Control deck
+    add card and its controls are left out: the Mission Control deck
     above renders them and the unlinked files, and an id must exist once on
     the page."""
     entries, problem = registry(global_path)
@@ -580,14 +565,9 @@ def fleet_body(scope, global_path, controls=True):
     controls_html = ""
     if controls:
         controls_html = (
-            '<form id="add" class="card"><h2>Add a project…</h2><div class="addrow"><input name="path" '
-            'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path">'
-            '<button type="button" class="btn" id="browse-btn" aria-expanded="false" aria-controls="browse">'
-            'Browse…</button><button class="btn">Add</button></div>%s'
-            "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline. Browse… lists the "
-            "folders of your home directory and never leaves it.</small>%s"
-            '<p class="error" role="alert"></p></form>'
-            % (browser_html(), suggestions_html(global_path)))
+            '<form id="add" class="card"><h2>Add a project…</h2>%s'
+            '<small>Choose a Git checkout or enter its absolute path.</small>%s'
+            '<p class="error" role="alert"></p></form>' % (add_row(), suggestions_html(global_path)))
     # Without its controls it is a section of another page, which has its own main.
     top, end = ("<main><h1>Fleet</h1>", "</main>") if controls else ("<div><h2>Fleet</h2>", "</div>")
     body = ('<div class="layout">%s<p class="meta">%s</p>%s'

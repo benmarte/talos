@@ -36,7 +36,7 @@ _attempt_notes() {
 _mr() {
   local _l _out=""
   for _l in "$@"; do _out="$_out${_out:+,}\"$_l\""; done
-  printf '{"iid":9,"state":"opened","sha":"%s","target_branch":"main","labels":[%s]}' "$HEAD_SHA" "$_out"
+  printf '{"iid":9,"state":"opened","sha":"%s","source_branch":"feature/x","target_branch":"main","labels":[%s]}' "$HEAD_SHA" "$_out"
 }
 # _marker_notes <author> <sha> <role> -- one MR note carrying an approval marker.
 _marker_notes() {

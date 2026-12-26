@@ -137,7 +137,9 @@ thread "$SPEC"
 printf '%s\n' "$DESIGN" | bash "$VCS" post-design 22 --body-file - > /dev/null 2>"$ERR"; RC=$?
 assert_eq_ctx "0" "$RC" "AC5 post-design exits 0" "$(cat "$ERR")"
 assert_eq "2" "$(comment_count)" "AC5 post-design posts a new comment"
-assert_eq "$SPEC_DESIGNED" "$(last_comment)" "AC5 it is the previous spec unchanged, from **PM spec:**, then the ## Design section"
+assert_eq "${SPEC_DESIGNED/kind: flow/$'kind: flow\n\nDesign v1'}" "$(last_comment)" "AC5 the first numbered proposal preserves the previous spec"
+printf '%s\n' "$DESIGN" | bash "$VCS" post-design 22 --body-file - >/dev/null || exit 1
+assert_eq "2" "$(comment_count)" "AC5 retrying a successful proposal does not consume a version"
 thread "A note, not a spec."
 printf '%s\n' "$DESIGN" | bash "$VCS" post-design 22 --body-file - > /dev/null 2>"$ERR"; RC=$?
 assert_eq "1:1" "$RC:$(comment_count)" "AC5 with no PM spec comment it exits non-zero and posts nothing"
@@ -261,13 +263,18 @@ az_design "$AZ_DESIGN"
 assert_eq_ctx "0:$((N0 + 1))" "$RC:$(az_posts)" "AC10 a clean read-back promotes the draft in place" "$(cat "$ERR")"
 assert_eq "**PM spec:** s" "$(spec22 | head -n 1)" "AC10 the promoted comment starts with the PM spec line"
 assert_contains "$(spec22)" "## Design" "AC10 the promoted comment holds the design"
+assert_contains "$(spec22)" "Design v2" "AC10 only the successful AC9 proposal preceded this one, even after a new spec"
 
 # The write journal: a comment may remain once the draft is posted, so a failover
 # does not rerun the designer. Every path that posts it writes `comment-issue`.
 export TALOS_WRITE_LOG="$SANDBOX/write.log"
 : > "$TALOS_WRITE_LOG"
-az_design "$AZ_DESIGN"
+az_design "${AZ_DESIGN/Drawn./Third proposal.}"
 assert_eq "comment-issue" "$(cat "$TALOS_WRITE_LOG")" "AC10 post-design on Azure journals comment-issue"
+assert_contains "$(spec22)" "Design v3" "AC10 the next distinct proposal increments the work-item version"
+: > "$TALOS_WRITE_LOG"
+az_design "${AZ_DESIGN/Drawn./Third proposal.}"
+assert_eq "0:" "$RC:$(cat "$TALOS_WRITE_LOG")" "AC10 Azure paragraph normalization does not turn a replay into another write"
 : > "$TALOS_WRITE_LOG"
 STUB_AZURE_WI_DELETE_FAIL=1 STUB_AZURE_WI_MANGLE_FROM="Drawn." STUB_AZURE_WI_MANGLE_TO="Drawn!" az_design "$AZ_DESIGN"
 assert_eq "comment-issue" "$(cat "$TALOS_WRITE_LOG")" "AC10 a refusal whose draft could not be deleted is journalled too"

@@ -11,8 +11,8 @@
 # suite there instead, so macOS drift is caught the next night (#970).
 #
 # Layout: the suite runs as 8 time-balanced shards (`run-tests.sh --shard i/n`,
-# weights in tests/timings.txt) in parallel, plus a tiny `count` job for the
-# base-ref test-file count check (once, not per shard), plus `workflow-lint`
+# weights in tests/timings.txt) in parallel. `count` checks the base-ref
+# test-file count and plans the shards once per checkout. `workflow-lint`
 # (actionlint on every workflow file and CI template, #1006). The final job `test`
 # needs all of them and is the ONLY required status: its check name stays
 # "test (ubuntu-latest)", exactly what talos.pipeline.json merge.required_checks
@@ -49,6 +49,8 @@ jobs:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.selection.outputs.plan }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -72,14 +74,24 @@ jobs:
         env:
           BASE: ${{ github.base_ref || 'main' }}
         run: bash tests/run-tests.sh --count-only --base-ref "origin/${BASE}"
+      # A PR may select a subset. The queue candidate and main always run
+      # every file; on push this plan only determines checkout depth.
+      - name: Plan test coverage
+        id: selection
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            args=(--changed HEAD^1)
+          fi
+          plan=$(bash tests/run-tests.sh --ci-plan 8 "${args[@]}")
+          printf 'plan=%s\n' "$plan" >> "$GITHUB_OUTPUT"
 
   # Lints every workflow file and CI template with a pinned actionlint (#1006). GitHub
   # refuses to start a workflow with a syntax error (0 jobs, the required check never
   # appears), so QA only saw a timeout; nothing else validates these files in CI
   # (the YAML checks in test-ci-tests-workflow.sh need a library CI does not install).
-  # tests/test-workflow-lint.sh runs the same lint locally when actionlint is on PATH.
-  # Keep the -ignore regex in step with LINT_IGNORE there: SC2016 is shellcheck info,
-  # used on purpose by timings.yml.
+  # Run the same regression fixture and lint here as on a developer machine.
   workflow-lint:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -99,9 +111,10 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}" actionlint
           echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
       - name: Lint the workflow files and CI templates
-        run: actionlint -ignore 'SC2016' .github/workflows/*.yml templates/ci/*.yml
+        run: bash tests/test-workflow-lint.sh
 
   shard:
+    needs: [count, workflow-lint]
     if: github.event.pull_request.draft != true
     name: shard ${{ matrix.shard }} (${{ matrix.os }})
     strategy:
@@ -115,26 +128,14 @@ jobs:
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     env:
-      # Keep in step with the workflow-lint job: tests/test-workflow-lint.sh runs in a
-      # shard and, under CI, fails when actionlint is not on PATH (it must not skip there).
-      ACTIONLINT_VERSION: '1.7.12'
+      TALOS_WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
+      SLICE: ${{ fromJSON(needs.count.outputs.plan)[matrix.shard] }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # Full history: a PR's merge commit needs its first parent, HEAD^1, the
-          # base the PR is diffed against (#972), and test-shard-weights.sh W1 reads
-          # the history of tests/timings.txt (`git log -S`) to tell a new test file
-          # from one whose line the table lost (#1679); a shallow clone has none.
-          fetch-depth: 0
-      - name: Install actionlint (pinned version, checksum verified)
-        run: |
-          base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
-          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "${RUNNER_TEMP}/${tarball}" "${base}/${tarball}"
-          curl -fsSL -o "${RUNNER_TEMP}/checksums.txt" "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
-          (cd "${RUNNER_TEMP}" && grep " ${tarball}\$" checksums.txt | sha256sum -c -)
-          tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}" actionlint
-          echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
+          # Only the W1 guard reads history (git log -S tests/timings.txt).
+          fetch-depth: ${{ contains(env.SLICE, ' test-shard-weights.sh') && '0' || '1' }}
+          persist-credentials: false
       # --timings: each shard log carries a TIMINGS block, the input for refitting tests/timings.txt.
       # A PR runs only the tests its changes select. That is safe here because nothing
       # merges without a full run: the Talos merge queue (docs/reference.md) runs the whole
@@ -142,7 +143,7 @@ jobs:
       # test a PR run missed fails at the candidate and the queue ejects the PR (#972).
       - name: "Run test shard (PR: the tests the changes select)"
         if: github.event_name == 'pull_request'
-        run: bash tests/run-tests.sh --no-cache --quiet --timings --changed HEAD^1 --shard ${{ matrix.shard }}
+        run: bash tests/run-tests.sh --no-cache --quiet --timings --ci-slice "$SLICE" --shard ${{ matrix.shard }}
       - name: Run test shard (full suite)
         if: github.event_name != 'pull_request'
         run: bash tests/run-tests.sh --no-cache --quiet --timings --shard ${{ matrix.shard }}
