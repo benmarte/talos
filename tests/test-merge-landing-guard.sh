@@ -63,6 +63,61 @@ assert_eq_ctx 0 "$rc" 'matching independent sets can land through mixed transpor
 assert_contains "$(grep '/issues/5' "$CURL_LOG")" 'Authorization: Bearer' 'tracker read uses token transport'
 assert_not_contains "$(grep '/pulls/9' "$CURL_LOG")" 'Authorization: Bearer' 'review transport still makes the conditional write'
 
+# Credential setup fails before any request, so a guarded merge is a known
+# nonwrite (5). The same failure without the landing snapshot keeps exit 1.
+vcs_cfg() { printf '{"vcs":{%s}}\n' "$1" > talos.pipeline.json; }
+unguarded() {
+  env -u TALOS_MERGE_ISSUE -u TALOS_MERGE_PR_LABELS -u TALOS_MERGE_ISSUE_LABELS -u TALOS_MERGE_BASE_SHA \
+    -u TALOS_MERGE_TREE bash "$VCS" merge-pr 9 --sha "$head" >out 2>err
+  rc=$?
+}
+preflight() {  # $1=label $2=diagnostic
+  local run want
+  for run in merge unguarded; do
+    want=5; [ "$run" = merge ] || want=1
+    reset_trace "$pr" "$issue" '{"merged":true}'
+    "$run"
+    assert_eq_ctx "$want 0" "$rc $(grep -c . "$CURL_LOG")" "$1: $run exits $want with no request" "$(cat err)"
+    assert_contains "$(cat err)" "$2" "$1: $run keeps the diagnostic"
+  done
+}
+# The stored gh login and GITHUB_TOKEN both work here: neither may be used.
+# The command's own exit code decides nothing.
+for command in 'exit 1' 'exit 5' 'exit 28' ':'; do
+  vcs_cfg '"provider":"github","repo":"acme/widget","token_command":"'"$command"'"'
+  preflight "token command '$command'" 'reason=token-command-failed'
+done
+bash "$VCS" pr-head 9 >out 2>err
+assert_eq 1 "$?" 'another verb ignores the landing snapshot and keeps its exit code'
+cp -R "$TALOS_ROOT/scripts" preflight-scripts && rm preflight-scripts/pipeline-token.sh || exit 1
+VCS="$PWD/preflight-scripts/pipeline-vcs.sh" preflight 'missing token helper' 'pipeline-token.sh missing'
+for provider in github github-api; do
+  vcs_cfg '"provider":"'"$provider"'","repo":"acme/widget"'
+  GITHUB_TOKEN='' GH_TOKEN='' STUB_GH_AUTH=0 preflight "$provider without credentials" 'GITHUB_TOKEN or GH_TOKEN required'
+done
+vcs_cfg '"provider":"github-api","repo":"acme/widget","token_env":"BAD-NAME"'
+reset_trace "$pr" "$issue" '{"merged":true}'
+GITHUB_TOKEN='' GH_TOKEN='' refused 'an unusable vcs.token_env name is a refusal before the write'
+vcs_cfg '"provider":"github","tracker":"github-api","repo":"acme/widget"'
+reset_trace "$pr" "$issue" '{"merged":true}'
+GITHUB_TOKEN='' GH_TOKEN='' refused 'a tracker without credentials is a refusal before the write'
+git remote remove origin
+vcs_cfg '"provider":"github-api"'
+preflight 'token transport without a repository' 'cannot determine the repository'
+git remote add origin git@github.com:acme/widget.git
+
+# Working credentials change nothing after the request: a lost or unclear
+# answer keeps the landing pending, whatever number curl exits with.
+vcs_cfg '"provider":"github-api","repo":"acme/widget","token_command":"echo offline-minted-token"'
+for raw in 5 7 28; do
+  reset_trace "$pr" "$issue"
+  STUB_CURL_FAIL_METHOD=PUT STUB_CURL_FAIL_RC="$raw" merge
+  assert_eq_ctx '1 1' "$rc $(grep -c '/pulls/9/merge' "$CURL_LOG")" "a lost GitHub reply (curl exit $raw) keeps the landing pending" "$(cat err)"
+done
+reset_trace "$pr" "$issue" '503:{"message":"HTTP 401 Bad credentials"}' '{"merged":true}'
+merge
+assert_eq_ctx '1 1' "$rc $(grep -c '/pulls/9/merge' "$CURL_LOG")" 'a server error is not a credential refusal and is not retried' "$(cat err)"
+
 # A competing landing while a label writer is inside the provider call must
 # time out, not proceed unlocked. Elide only the sleeps in this nested request.
 github_leg curl

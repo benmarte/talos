@@ -1505,15 +1505,16 @@ FILE_PATH="$(cfg vcs.file.source.path)"
 # GITHUB_TOKEN and the vcs.token_env variable carry the command's (cached)
 # token, so gh prefers it to its stored login; a command that fails stops the
 # verb here, never falling back to that login. --dry-run makes no call.
+# No provider write can precede this, so a guarded merge exits 5 (not merged).
 if [ "$DRY_RUN" != "true" ] && [ -n "$(cfg vcs.token_command)" ] && ! { [ "$_HOST" != file ] && [ "$PROVIDER" = file ]; }; then
   if [ ! -f "$SCRIPT_DIR/pipeline-token.sh" ]; then
     echo "talos: pipeline-token.sh missing; reinstall Talos" >&2
-    exit 1
+    exit $((_MERGE_GUARD ? 5 : 1))
   fi
   . "$SCRIPT_DIR/pipeline-token.sh"
   if ! _talos_token_export; then
     echo "pipeline-vcs: $VERB: reason=token-command-failed (vcs.token_command failed or printed no token)" >&2
-    exit 1
+    exit $((_MERGE_GUARD ? 5 : 1))
   fi
 fi
 
@@ -6188,7 +6189,8 @@ _GH_ERR_BODY=""  # the body of its last refusal (an HTTP status of 300 or more),
 
 # _gh_init -- set the repo path and, unless --dry-run (which makes no call),
 # pick the transport: once per process. Exits 1 when neither transport is
-# usable. Call it from the main shell, never from a command substitution (the
+# usable, or 5 in a guarded merge: it always runs before the merge request, so
+# nothing was written. Call it from the main shell, never from a command substitution (the
 # choice would not survive the subshell).
 _gh_init() {
   [ -n "$_GH_API" ] && return 0
@@ -6201,6 +6203,11 @@ _gh_init() {
   fi
   [ "$DRY_RUN" = "true" ] && return 0
   _env="$(cfg vcs.token_env)"
+  # Match _talos_token_export before the indirect lookup. An invalid name
+  # can terminate Bash before it reports that no merge request was sent.
+  if [ -n "${_MERGE_GUARD:-}" ]; then
+    case "$_env" in [0-9]* | *[!A-Za-z0-9_]*) echo 'github: invalid vcs.token_env name' >&2; exit 5 ;; esac
+  fi
   [ -n "$_env" ] && _tok="${!_env:-}"
   [ -z "$_tok" ] && _tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
   if [ "$PROVIDER" != "github-api" ] && command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
@@ -6210,11 +6217,11 @@ _gh_init() {
     _GH_TOKEN="$_tok"
   else
     echo "github: no authenticated gh CLI and GITHUB_TOKEN or GH_TOKEN required" >&2
-    exit 1
+    exit $((${_MERGE_GUARD:-0} ? 5 : 1))
   fi
   if [ "$_GH_XPORT" = curl ] && [ -z "$REPO" ]; then
     echo "github: cannot determine the repository (set vcs.repo)" >&2
-    exit 1
+    exit $((${_MERGE_GUARD:-0} ? 5 : 1))
   fi
 }
 
