@@ -3,13 +3,15 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+
+## [0.29.0] - 2026-12-26
 - feat(review): [combine routine work by default](docs/reference.md#automatic-selection-pipelineconsolidate_roles) in repositories with complete independent risk policies. Required reviews stay independent from round one. After two blocked revisions of a PR, all enabled specialists review subsequent revisions. Set `pipeline.consolidate_roles` to `false` to keep the previous routing.
 - fix(qa): a newer QA failure supersedes the earlier pass on the same commit, including after a spec correction. Retrying the failure no longer posts it twice.
 - fix(run): keep other lanes' live observers and registered checkouts intact. An untargeted run that encounters a live merge in progress can wait and recheck before merging.
 - fix(run): identify Linux lane owners by boot and process start ticks so a clock change cannot strand a new claim or make it look abandoned. A failed release now names the claim it kept.
 - perf(config): avoid scanning the full defaults string for each missing key and loading Python helpers that the current lookup does not need.
-- docs(upgrade): add [migration notes from v0.28.0](docs/reference.md#upgrading-from-v0280-unreleased) covering backup, install and rollback, review of a group-writable (`0664`) `maps/index.json`, old slugs after a repository rename, `checkout-in-use` recovery and the review flags. Read them before updating: `run` now refuses an untrusted project registry or two entries for the same checkout.
-- feat(review): opt-in, repo-only `roles.independent_risk` (default `false`) requires security and adversarial each only when a changed path matches that role's own `roles.required_when` globs. An enabled reviewer always runs, and unreadable or unknown data still requires every enabled role. Update every Talos install that works on the repo before setting it.
+- docs(upgrade): add [migration notes from v0.28.0](docs/reference.md#upgrading-from-v0280) covering backup, install and rollback, review of a group-writable (`0664`) `maps/index.json`, old slugs after a repository rename, `checkout-in-use` recovery and the review flags. Read them before updating: `run` now refuses an untrusted project registry or two entries for the same checkout.
+- feat(review): opt-in, repo-only `roles.independent_risk` (default `false`) judges security and adversarial against their own path rules. An enabled reviewer always runs. Missing risk information, high-risk changes and repeat findings keep all enabled reviews under automatic selection. Update every Talos install that works on the repo before setting it.
 - fix(qa): check the tested PR head before each evidence upload and comment. Refuse GitLab board moves that could remove a design hold (#1720, #1660).
 - fix(docs): carry a refused re-stamp into the next full docs review and clarify the verified no-change path for inline operators (#1735, #1744).
 - feat(run): `run --handoff` shows live and stopped lanes, unfinished work and where to continue. The clone keeps `talos-status.md` across worktree cleanup and reconciles interrupted drivers after restart.

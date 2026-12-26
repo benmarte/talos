@@ -517,7 +517,9 @@ The landing page at <https://benmarte.github.io/talos/> lives on the orphan `sit
 
 Release checks cover the site. Before a release is tagged, check its feature list and screenshots against the release: every user-visible feature in the release is described, and each image still matches the page it shows. Fix gaps on `site`, taking screenshots from a neutral sandbox, since the repository is public.
 
-### Trying the refactor before release
+<a id="trying-the-refactor-before-release"></a>
+
+### Rehearsing an upgrade and rollback
 
 Use a disposable repository with its own Git history, provider queue and user configuration. A linked worktree shares recovery refs and leases, and a separate `TALOS_HOME` alone does not isolate Claude's plugin or provider writes. Do not run two versions against the same queue. Stop active runs, save unfinished work and [resolve pending landings](#recovering-an-interrupted-merge) with the version that started them. Keep your prior installer, configuration and project instructions.
 
@@ -531,9 +533,11 @@ Keep issues awaiting owner design approval out of the old queue too. v0.28.0 doe
 
 Stop the candidate, resolve pending landings, and preserve the event history, unfinished work and any `refs/talos/wip/` and `refs/talos/kept/` recovery refs before retiring the trial repository. Run the previous installer with the original flags, restore the previous marketplace source if changed, verify the loaded plugin and restart sessions and the dashboard. Reinstalling software does not undo a provider write. Do not reset the base branch.
 
-### Upgrading from v0.28.0 (unreleased)
+### Upgrading from v0.28.0
 
-These notes cover the unreleased changes on this branch.
+v0.29.0 changes how runs keep their settings, how interrupted work is saved and when reviews are required. Read the [rollback precautions](#rehearsing-an-upgrade-and-rollback) before starting.
+
+If you enable `roles.independent_risk`, review the [automatic selection rules](#automatic-selection-pipelineconsolidate_roles) first. Complete risk policies combine routine work without issue nominations. Two earlier blocked revisions bring all enabled specialists back for later revisions. Set `pipeline.consolidate_roles` to `false` to use only the path rules. Repositories without independent risk continue to use the existing shared path rule.
 
 **1. Stop and back up.** Stop every run in every clone that uses this `TALOS_HOME` and confirm each has ended. Stop the dashboard with `talos.sh ui --stop`. Finish or save uncommitted work, and [resolve pending landings](#recovering-an-interrupted-merge) with the version that started them. Then copy the Talos home to a private directory outside every Git work tree. The copy can contain credentials.
 
@@ -604,7 +608,7 @@ On GitHub, also run `bash ~/.talos/scripts/bootstrap-labels.sh` once in each rep
 
 Do not delete the worktree, lane records or leases to get past the check. `run --wait-retry` waits instead.
 
-**Rolling back.** First follow the holds in [Trying the refactor before release](#trying-the-refactor-before-release): v0.28.0 can accept approvals this version invalidated, and it does not enforce owner design approval. If the repo sets `roles.independent_risk`, finish the PRs between review and merge first, then set it to `false` or remove it on the base branch while this version is still installed: v0.28.0 does not know the key, and changing it can block an open PR ([Migration](#independent-risk-roles-rolesindependent_risk)).
+**Rolling back.** First follow the holds in [Rehearsing an upgrade and rollback](#rehearsing-an-upgrade-and-rollback): v0.28.0 can accept approvals this version invalidated, and it does not enforce owner design approval. If the repo sets `roles.independent_risk`, finish the PRs between review and merge first, then set it to `false` or remove it on the base branch while this version is still installed: v0.28.0 does not know the key, and changing it can block an open PR ([Migration](#independent-risk-roles-rolesindependent_risk)).
 
 Stop all runs and the dashboard, resolve pending landings, and keep the event history and `refs/talos/wip/` and `refs/talos/kept/`. v0.28.0 does not restore those refs. In each clone, list them with `git for-each-ref refs/talos/wip/ refs/talos/kept/` and bring back what you need with `git checkout -b <new-branch> <ref>`. Review the diff before you push: a saved commit can include a config change Talos held back.
 
@@ -878,7 +882,7 @@ The section for the current checkout is the layer between the repo file and the 
 
 This is where a machine-specific value belongs — a proxy endpoint, a path that exists only on your box, the profile you route this project's stages to. It lives in your user file and never in the repo, so it is not committed and cannot reach a teammate. A `projects` key in the repo file names nothing and is dropped.
 
-The slug comes from the map registry, `${TALOS_HOME:-~/.talos}/maps/index.json` — the same list `talos.sh map` writes and the [settings page](#settings-page) reads: the entry whose `root` is this checkout, a linked worktree counted as the checkout it was cut from. The read is best effort: no registry, an unreadable registry, or a checkout no entry names simply means no such layer, with no warning and nothing written. That holds outside a run only, where the registry's owner and mode are not checked either. `talos.sh run` stops on a registry it cannot trust or read, and on a checkout no entry names when `projects` has any entry ([what it checks](#upgrading-from-v0280-unreleased)). A project Talos has never mapped therefore has no per-project user overrides until `talos.sh map` has run in it once.
+The slug comes from the map registry, `${TALOS_HOME:-~/.talos}/maps/index.json` — the same list `talos.sh map` writes and the [settings page](#settings-page) reads: the entry whose `root` is this checkout, a linked worktree counted as the checkout it was cut from. The read is best effort: no registry, an unreadable registry, or a checkout no entry names simply means no such layer, with no warning and nothing written. That holds outside a run only, where the registry's owner and mode are not checked either. `talos.sh run` stops on a registry it cannot trust or read, and on a checkout no entry names when `projects` has any entry ([what it checks](#upgrading-from-v0280)). A project Talos has never mapped therefore has no per-project user overrides until `talos.sh map` has run in it once.
 
 ### User-level file and repo-only keys
 
