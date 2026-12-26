@@ -9,9 +9,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/benmarte/talos/internal/azvcs"
-	"github.com/benmarte/talos/internal/ghvcs"
-	"github.com/benmarte/talos/internal/glvcs"
 	"github.com/benmarte/talos/internal/landing"
 )
 
@@ -21,21 +18,16 @@ func (c *Client) ProviderLocks() bool {
 	return c.plan.Compatible && (github(c.plan.Review) || c.plan.Review == "gitlab")
 }
 
-// Only the merge adapter sees the landing's snapshot. Keep explicit empty
-// values and remove all stale copies regardless of adapter lookup order.
-func mergeEnv(ctx context.Context, env []string) []string {
-	snapshot, ok := landing.SnapshotFrom(ctx)
-	if !ok {
-		return env
-	}
-	guard := snapshot.Environ()
-	scoped := make([]string, 0, len(env)+len(guard))
+// Keep explicit empty values and remove every stale copy regardless of the
+// adapter's lookup order. The original environment is shared between calls.
+func scopedEnv(env []string, prefix string, values ...string) []string {
+	scoped := make([]string, 0, len(env)+len(values))
 	for _, entry := range env {
-		if !strings.HasPrefix(entry, "TALOS_MERGE_") {
+		if !strings.HasPrefix(entry, prefix) {
 			scoped = append(scoped, entry)
 		}
 	}
-	return append(scoped, guard...)
+	return append(scoped, values...)
 }
 
 func (c *Client) guardedMerge(ctx context.Context) bool {
@@ -49,37 +41,6 @@ func (c *Client) guardedMerge(ctx context.Context) bool {
 		}
 	}
 	return false
-}
-
-// Forward only the adapters' redacted success notices, never stdout or
-// failed-call diagnostics. A direct caller keeps its own diagnostic sink.
-func dispatch(ctx context.Context, a adapter, verb string, args []string, stdin []byte) ([]byte, error) {
-	if verb != "merge-pr" {
-		return a.Do(ctx, verb, args, stdin)
-	}
-	if _, ok := landing.SnapshotFrom(ctx); !ok {
-		return a.Do(ctx, verb, args, stdin)
-	}
-	callCtx := ctx
-	switch a := a.(type) {
-	case *ghvcs.Adapter:
-		var notices strings.Builder
-		callCtx = ghvcs.WithDiagnostics(ctx, &notices)
-		defer func() {
-			for line := range strings.Lines(notices.String()) {
-				landing.ReportDiagnostic(ctx, strings.TrimSuffix(line, "\n"))
-			}
-		}()
-	case *azvcs.Adapter:
-		callCtx = azvcs.WithNotes(ctx, func(line string) { landing.ReportDiagnostic(ctx, line) })
-	case *glvcs.Adapter:
-		defer func() {
-			for _, line := range a.TakeNotices() {
-				landing.ReportDiagnostic(ctx, line)
-			}
-		}()
-	}
-	return a.Do(callCtx, verb, args, stdin)
 }
 
 // journal mirrors pipeline-vcs's non-idempotent writes. It never logs an

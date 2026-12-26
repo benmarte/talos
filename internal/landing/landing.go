@@ -1453,6 +1453,8 @@ func (s *Service) resume(ctx context.Context, lock *BaseLock, rec *Record, other
 type GitCLI struct {
 	// Dir is the checkout to run in.
 	Dir string
+	// Env is the checkout environment. Nil inherits the process environment.
+	Env []string
 	// Program is the git to run, "git" when empty.
 	Program string
 }
@@ -1466,7 +1468,11 @@ func (g GitCLI) run(ctx context.Context, args ...string) (string, int, error) {
 	}
 	cmd := exec.CommandContext(ctx, program, append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
 	cmd.Dir = g.Dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	env := g.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = append(env[:len(env):len(env)], "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	text := strings.TrimRight(string(out), "\n")
 	if err == nil {

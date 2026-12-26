@@ -25,6 +25,7 @@ import (
 	"github.com/benmarte/talos/internal/filevcs"
 	"github.com/benmarte/talos/internal/ghvcs"
 	"github.com/benmarte/talos/internal/glvcs"
+	"github.com/benmarte/talos/internal/landing"
 	"github.com/benmarte/talos/internal/lanes"
 )
 
@@ -327,7 +328,7 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 	if name == "azure" && verb == "pr-checks-required" && c.getenv("TALOS_RESULT_READONLY") == "1" && !slices.Contains(args, "--no-requeue") {
 		args = append(slices.Clip(args), "--no-requeue")
 	}
-	a, err := c.adapter(ctx, name, verb)
+	a, err := c.adapter(ctx, name, verb, args...)
 	if err != nil {
 		return nil, c.setupError(ctx, verb, args, err)
 	}
@@ -487,10 +488,22 @@ func hostedAzure(org string) bool {
 	return host == "dev.azure.com" || strings.HasSuffix(host, ".visualstudio.com")
 }
 
-func (c *Client) adapter(ctx context.Context, name, verb string) (adapter, error) {
+func (c *Client) adapter(ctx context.Context, name, verb string, args ...string) (adapter, error) {
 	o := c.opts
 	if verb == "merge-pr" {
-		o.Env = mergeEnv(ctx, o.Env)
+		if snapshot, ok := landing.SnapshotFrom(ctx); ok {
+			o.Env = scopedEnv(o.Env, "TALOS_MERGE_", snapshot.Environ()...)
+		}
+	}
+	if verb == "view-issue" && slices.Contains(args, "--spec") {
+		if mode, ok := ctx.Value(designReviewKey{}).(string); ok {
+			switch mode {
+			case "1", "owner", "0":
+				o.Env = scopedEnv(o.Env, "TALOS_DESIGN_REVIEW=", "TALOS_DESIGN_REVIEW="+mode)
+			default:
+				return nil, failure{2, "view-issue: invalid design review mode"}
+			}
+		}
 	}
 	if name == "file" {
 		return c.connect(name, o)

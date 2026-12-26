@@ -237,13 +237,14 @@ const valueCap = 8192
 // escapeValue is the output sanitiser of talos.sh: provider text can add no
 // line, hide no character and fake no cut marker.
 func escapeValue(s string) string {
-	runes := []rune(s)
-	cut := len(runes) > valueCap
-	if cut {
-		runes = runes[:valueCap]
-	}
 	var b strings.Builder
-	for _, r := range runes {
+	b.Grow(min(len(s), valueCap))
+	count := 0
+	for _, r := range s {
+		count++
+		if count > valueCap {
+			break
+		}
 		switch {
 		case r == '\\':
 			b.WriteString(`\\`)
@@ -258,7 +259,7 @@ func escapeValue(s string) string {
 		}
 	}
 	out := strings.ReplaceAll(b.String(), "[truncated]", `\x5btruncated]`)
-	if cut {
+	if count > valueCap {
 		out += "[truncated]"
 	}
 	return out
@@ -571,6 +572,18 @@ func (s *State) JSON() []byte {
 	}
 	b.WriteByte('}')
 	return b.Bytes()
+}
+
+// Line is the state command's escaped answer, including its warning when the
+// JSON exceeds the wire limit. JSON uses ensure_ascii, so bytes count as runes.
+func (s *State) Line() string {
+	raw := s.JSON()
+	// One extra byte is enough for escapeValue to detect truncation.
+	line := "state=" + escapeValue(string(raw[:min(len(raw), valueCap+1)]))
+	if len(raw) > valueCap {
+		line += "\nwarn reason=value-truncated key=state"
+	}
+	return line
 }
 
 // MarshalJSON has the content of JSON, without its spacing.

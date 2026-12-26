@@ -10,7 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/benmarte/talos/internal/engine"
 	"github.com/benmarte/talos/internal/provider"
+	"github.com/benmarte/talos/internal/review"
+	"github.com/benmarte/talos/internal/router"
 	"github.com/benmarte/talos/internal/runner"
 )
 
@@ -30,7 +33,28 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 		fmt.Fprintln(stderr, "vcs:", err)
 		return 1
 	}
-	client, err := provider.Open(ctx, dir, env, cfg)
+	notify := func(line string) { fmt.Fprintln(stderr, line) }
+	var client router.Client
+	host, _ := cfg.Text("vcs.provider")
+	if host != "file" && vcsReviewVerb(verb, rest) {
+		// These operations can break down into several provider calls. Never
+		// let their argument parser drop a dry-run or read-only restriction.
+		if slices.Contains(rest, "--dry-run") {
+			fmt.Fprintln(stderr, "vcs: dry run not supported")
+			return 2
+		}
+		if os.Getenv("TALOS_RESULT_READONLY") == "1" && (verb == "post-approval" || verb == "post-verdict" || verb == "label-pr") {
+			fmt.Fprintln(stderr, "vcs: provider: reason=result-readonly")
+			return 2
+		}
+		var e *engine.Engine
+		e, err = engine.Open(ctx, dir, env, cfg, notify)
+		if err == nil {
+			client = e.Gate
+		}
+	} else {
+		client, err = provider.Open(ctx, dir, env, cfg)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "vcs:", err)
 		return provider.ExitCode(err)
@@ -48,7 +72,7 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 			return 1
 		}
 	}
-	out, err := client.Do(ctx, verb, rest, input)
+	out, err := client.Do(provider.WithNotices(ctx, notify), verb, rest, input)
 	// Some verbs report a state on stdout even when the status is nonzero.
 	if len(out) != 0 {
 		if _, writeErr := stdout.Write(out); writeErr != nil {
@@ -63,6 +87,30 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 		return provider.ExitCode(err)
 	}
 	return 0
+}
+
+// Keep capabilities, ordinary reads and writes independent of checkout and
+// dispatch discovery. Approval labels need the gate even without a marker
+// requirement: it warns about labels the merge check would not accept.
+func vcsReviewVerb(verb string, args []string) bool {
+	switch verb {
+	case "check-approval-sha", "post-approval", "post-verdict", "required-roles", "previous-comment":
+		return true
+	case "label-pr":
+		for i, arg := range args {
+			if arg == "--require-marker" {
+				return true
+			}
+			if arg == "--add" && i+1 < len(args) {
+				for _, approval := range review.Approvals() {
+					if args[i+1] == approval.Label {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // A positional comment of "-" is not stdin. Neither are a dash in an
@@ -81,7 +129,7 @@ func vcsNeedsStdin(verb string, args []string) bool {
 			return false
 		}
 		i := slices.Index(args, "--body-file")
-		return i >= 0 && i+1 < len(args) && args[i+1] == "-"
+		return i >= 0 && i+1 < len(args) && (args[i+1] == "-" || verb != "upsert-pr-comment" && args[i+1] == "/dev/stdin")
 	}
 	return false
 }

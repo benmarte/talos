@@ -68,6 +68,19 @@ type GateRequest struct {
 	// waiting and redispatching; no value of them lets a draft through.
 	DraftFlow  bool
 	CIParallel bool
+	// QueueCINote is the resolved protection note, emitted at the draft step.
+	QueueCINote string
+	// AfterRecovery rechecks labels without repeating the evidence read or
+	// planning a second attempt at the same lost stamp.
+	AfterRecovery bool
+}
+
+// ValidHead reports whether head is a complete, lowercase gate pin.
+func ValidHead(head string) bool { return shaRE.MatchString(head) }
+
+// Valid checks the gate's arguments before resolving any provider policy.
+func (r GateRequest) Valid() bool {
+	return r.PR > 0 && r.Issue > 0 && (r.Head == "" || ValidHead(r.Head))
 }
 
 // WriteKind says how a planned write is made.
@@ -112,6 +125,8 @@ type GateResult struct {
 	Missing       []string
 	NeverApproved []string
 	Stale         []string
+	// Recovered names only stamps that were successfully reapplied.
+	Recovered []string
 	// Conflicts are the paths that conflict with the base, where they are known.
 	Conflicts []string
 	// Attempt is the number of the CI re-run that is due.
@@ -121,10 +136,14 @@ type GateResult struct {
 	RetryAfter time.Duration
 	// Queue is the effective queue of VerdictEnqueue: "talos" or "provider".
 	Queue string
+	// QueueAuthors is the resolved trust set for a Talos queue read. Empty
+	// means the author check is off; an unresolved required identity stops.
+	QueueAuthors []string
 	// Writes and Due are what the gate's answer calls for, in order.
 	Writes   []PlannedWrite
 	Due      []Due
 	Warnings []Warning
+	Notes    []string
 }
 
 // Grant is the authorization request of a merge verdict. The caller passes it
@@ -156,7 +175,7 @@ type gate struct {
 // Gate judges a pull request in the order of `talos.sh gate merge`, from fresh
 // reads and without a write. It returns a *StopError when it cannot judge.
 func (s *Service) Gate(ctx context.Context, req GateRequest) (GateResult, error) {
-	if req.PR <= 0 || req.Issue <= 0 || req.Head != "" && !shaRE.MatchString(req.Head) {
+	if !req.Valid() {
 		return GateResult{}, stop("usage")
 	}
 	g := &gate{s: s, req: req, pr: strconv.Itoa(req.PR), issue: strconv.Itoa(req.Issue)}
@@ -195,15 +214,25 @@ func (g *gate) plan(verb string, stdin string, args ...string) {
 
 func (g *gate) comment(body string) { g.plan("comment-pr", body+"\n", g.pr, "--body-file", "-") }
 
-// block is what a human clears: the label, a comment and a notice.
-func (g *gate) block(reason, comment, notice string) {
-	g.plan("label-pr", "", g.pr, "--add", labelBlocked)
-	g.comment(comment)
-	g.res.Due = append(g.res.Due, Due{
-		Kind: DueBlockedNotice, Issue: g.req.Issue, PR: g.req.PR, Event: "blocked",
-		Subject: "#" + g.issue, Message: notice,
-	})
-	g.end(VerdictBlock, reason)
+// PlanBlock replaces the pending action with the label, comment and notice
+// for a human to clear. Role disagreements and queue ejections use it too.
+func (r *GateResult) PlanBlock(reason, comment, notice string) {
+	pr := strconv.Itoa(r.PR)
+	r.Verdict, r.Reason = VerdictBlock, reason
+	r.Writes = []PlannedWrite{
+		{PR: r.PR, Verb: "label-pr", Args: []string{pr, "--add", labelBlocked}},
+		{PR: r.PR, Verb: "comment-pr", Args: []string{pr, "--body-file", "-"}, Stdin: []byte(comment + "\n")},
+	}
+	r.Due = []Due{{
+		Kind: DueBlockedNotice, Issue: r.Issue, PR: r.PR, Event: "blocked",
+		Subject: "#" + strconv.Itoa(r.Issue), Message: notice,
+	}}
+}
+
+// RateLimited returns the same wait for queue operations as for gate reads.
+func (r *GateResult) RateLimited(err error) {
+	r.Verdict, r.Reason = VerdictWait, "rate-limited"
+	r.RetryAfter = retryAfter(err.Error())
 }
 
 func (g *gate) judge(ctx context.Context) error {
@@ -233,7 +262,7 @@ func (g *gate) liveHead(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r.code != 0 || !shaRE.MatchString(r.out) {
+	if r.code != 0 || !ValidHead(r.out) {
 		return "", stop("head-unresolved")
 	}
 	return r.out, nil
@@ -252,7 +281,9 @@ func (g *gate) ready(ctx context.Context) error {
 	if !ok {
 		return stop("labels-unreadable")
 	}
-	g.res.PRLabels, _ = labelNames(view, false)
+	if g.res.PRLabels, ok = labelNames(view, true); !ok {
+		return stop("labels-unreadable")
+	}
 	g.res.Base = prBase(view)
 
 	if r, err = g.call(ctx, "view-issue", g.issue); err != nil {
@@ -264,7 +295,9 @@ func (g *gate) ready(ctx context.Context) error {
 	if view, ok = jsonObject([]byte(r.out)); !ok {
 		return stop("labels-unreadable")
 	}
-	g.res.IssueLabels, _ = labelNames(view, false)
+	if g.res.IssueLabels, ok = labelNames(view, true); !ok {
+		return stop("labels-unreadable")
+	}
 
 	if g.labelled(labelBlocked) {
 		g.end(VerdictWait, "blocked-label")
@@ -289,8 +322,10 @@ func (g *gate) ready(ctx context.Context) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	if err := g.evidence(ctx, missing); err != nil {
-		return err
+	if !g.req.AfterRecovery {
+		if err := g.evidence(ctx, missing); err != nil {
+			return err
+		}
 	}
 	// A draft that only lacks QA has not had its QA run yet, so a confirmed
 	// conflict must not park it here.
@@ -384,7 +419,7 @@ func (g *gate) files(ctx context.Context) error {
 	switch r.code {
 	case 0:
 	case 1:
-		g.block("forbidden-files", r.out+"\n"+r.text(), "forbidden files in PR #"+g.pr)
+		g.res.PlanBlock("forbidden-files", r.out+"\n"+r.text(), "forbidden files in PR #"+g.pr)
 	default:
 		return stop("unsupported-verb:check-pr-files")
 	}
@@ -428,7 +463,7 @@ func (g *gate) closes(ctx context.Context, issue string) error {
 		switch {
 		case r.code == 0 && r.out == "closes":
 		case r.code == 0 && r.out == "part-of":
-			g.block("closing-keyword",
+			g.res.PlanBlock("closing-keyword",
 				fmt.Sprintf("PR #%s has no closing keyword for #%s, a member of the batch led by #%s", g.pr, issue, g.issue),
 				fmt.Sprintf("no closing keyword for batch member #%s in PR #%s", issue, g.pr))
 			return nil
@@ -445,12 +480,12 @@ func (g *gate) closes(ctx context.Context, issue string) error {
 	case 0:
 		_, rest, unverified := strings.Cut(r.out, "talos:closing-keyword-unverified")
 		if unverified && strings.Contains(rest, "reason=siblings-capped") {
-			g.block("siblings-capped", r.out, "closing keyword unverified for PR #"+g.pr+": siblings capped")
+			g.res.PlanBlock("siblings-capped", r.out, "closing keyword unverified for PR #"+g.pr+": siblings capped")
 		} else if unverified {
 			g.end(VerdictWait, "closing-keyword-unverified")
 		}
 	case 1:
-		g.block("closing-keyword", r.text(), "closing keyword in PR #"+g.pr+" with sibling PRs open")
+		g.res.PlanBlock("closing-keyword", r.text(), "closing keyword in PR #"+g.pr+" with sibling PRs open")
 	default:
 		return stop("unsupported-verb:check-closing-keyword")
 	}
@@ -469,7 +504,7 @@ func (g *gate) checklist(ctx context.Context) error {
 	switch r.code {
 	case 0:
 	case 1:
-		g.block("pr-body-checklist", r.text(), "PR #"+g.pr+" body lacks a required section")
+		g.res.PlanBlock("pr-body-checklist", r.text(), "PR #"+g.pr+" body lacks a required section")
 	default:
 		return stop("unsupported-verb:check-pr-body")
 	}
@@ -523,6 +558,9 @@ func (g *gate) sync(fallback bool) {
 
 // 5. A draft never passes.
 func (g *gate) draft(ctx context.Context) error {
+	if g.req.QueueCINote != "" && g.s.queueMode() == queueTalos {
+		g.res.Notes = append(g.res.Notes, g.req.QueueCINote)
+	}
 	r, err := g.call(ctx, "pr-is-draft", g.pr)
 	if err != nil {
 		return err
@@ -657,6 +695,18 @@ func (g *gate) handoff(ctx context.Context) error {
 		g.end(VerdictBlock, "merge-queue-unsupported")
 		return nil
 	default:
+		if !validBranch(g.res.Base) {
+			g.end(VerdictWait, "queue-state-unverified")
+			return nil
+		}
+		if mode == queueTalos {
+			trust, limited, err := g.s.trust(ctx, false)
+			if err != nil {
+				g.res.RetryAfter = limited
+				return err
+			}
+			g.res.QueueAuthors = trust.logins
+		}
 		g.res.Queue = mode
 		g.end(VerdictEnqueue, "")
 		return nil
@@ -689,6 +739,8 @@ func (s *Service) queueMode() string {
 	provider := s.cfg.str("vcs.provider")
 	github := provider == "" || s.cfg.github()
 	switch s.cfg.str("merge.queue") {
+	case "off":
+		return queueOff
 	case "talos":
 		return queueTalos
 	case "github":
@@ -702,7 +754,7 @@ func (s *Service) queueMode() string {
 		}
 		return queueTalos
 	}
-	return queueOff
+	return queueUnsupported
 }
 
 // WriteResult is the outcome of one planned write.

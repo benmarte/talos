@@ -579,7 +579,9 @@ func TestApprovalSurvivesOnlyWaivedChanges(t *testing.T) {
 	merged := git("rev-parse", "HEAD")
 	changed := commit("code.go", "package b\n")
 
-	runner, err := OpenGit(context.Background(), filepath.Join(dir, "docs"))
+	env := os.Environ()
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "unrelated"))
+	runner, err := OpenGit(context.Background(), filepath.Join(dir, "docs"), env)
 	if err != nil {
 		t.Fatal(err)
 	}

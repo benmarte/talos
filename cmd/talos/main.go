@@ -36,6 +36,14 @@ Usage:
   talos config validate
   talos agents --resolve ROLE
   talos vcs VERB [ARGS...]
+  talos state [--summary]
+  talos prompt ROLE --issue N [--pr M] [--shape first|fix-round|restamp|design-review|spec-repair]
+               [--draft] [--embed-change] [--worktree DIR] [--preamble-file FILE]
+               [--restamp-file FILE] [--spec-source SOURCE] [--prior-file FILE]
+               [--title-file FILE] [--body-file FILE] [--ci-failure-file FILE]
+               [--docs-paths-file FILE] [--saved-work-file FILE] [--driver-checkout]
+               [--qa-run-rc N] [--ci-sha SHA]
+  talos gate merge PR ISSUE [--head SHA]
   talos events summary FILE
   talos ui [--events FILE] [--port N]
 
@@ -47,6 +55,11 @@ for redacted output. agents --resolve does not run an agent.
 
 vcs sends the verb to the configured provider. Pipe a comment body with
 --body-file - (for example: talos vcs comment-issue 42 --body-file -).
+
+state prints state=<JSON> or, with --summary, where= lines for the hosted
+pipeline. prompt writes the stage instructions and prints prompt_file=<path>.
+gate merge checks the bound head and reports a verdict. It may update the
+PR or enqueue it, but does not run merge-pr.
 
 The UI listens on 127.0.0.1 only. Without --events, run inside a Git
 checkout to use events.path in the Git common directory. The port defaults
@@ -66,7 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch args[0] {
-	case "version", "--version", "config", "agents", "vcs", "events", "ui":
+	case "version", "--version", "config", "agents", "vcs", "state", "prompt", "gate", "events", "ui":
 	default:
 		fmt.Fprintf(stderr, "talos: unknown command %q\n", args[0])
 		fmt.Fprint(stderr, usage)
@@ -88,6 +101,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runAgents(ctx, args[1:], stdout, stderr)
 	case "vcs":
 		return runVCS(ctx, args[1:], os.Stdin, stdout, stderr)
+	case "state", "prompt", "gate":
+		return runPipeline(ctx, args, stdout, stderr)
 	case "events":
 		if len(args) == 3 && args[1] == "summary" && args[2] != "" && !strings.HasPrefix(args[2], "-") {
 			if err := summarize(args[2], stdout); err != nil {

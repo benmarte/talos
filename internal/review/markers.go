@@ -878,46 +878,57 @@ const (
 	queueUntrusted
 )
 
+// NewestQueueMarker returns the newest trusted marker's lines above the
+// first code fence, or nil when no marker counts. A tie goes to the later
+// comment; a missing timestamp puts the entire thread in read order.
+func NewestQueueMarker(comments []Comment, trust Trust) []string {
+	lines, _ := newestQueueMarker(comments, trust)
+	return lines
+}
+
+func newestQueueMarker(comments []Comment, trust Trust) ([]string, bool) {
+	enforced := trust.Enforced()
+	var newest []string
+	var best int64
+	dated := true
+	for _, c := range comments {
+		lines := commentLines(c.Body)
+		if strip(lines[len(lines)-1]) != queueMarker {
+			continue
+		}
+		if enforced && !trust.trusted(c.Author) {
+			if trust.empty() {
+				return nil, true
+			}
+			continue
+		}
+		if dated {
+			at, ok := writtenAt(c.Written)
+			if ok && newest != nil && at < best {
+				continue
+			}
+			best, dated = at, ok
+		}
+		newest = lines
+	}
+	for i, line := range newest {
+		if strings.HasPrefix(line, "```") {
+			return newest[:i], false
+		}
+	}
+	return newest, false
+}
+
 // queueEjection reads the merge queue's marker comment, the one written last,
 // and says whether the queue ejected this head.
 func queueEjection(comments []Comment, sha string, trust Trust) queueState {
-	enforced := trust.Enforced()
-	var marks []Comment
-	any := false
-	for _, c := range comments {
-		if lastLine(c.Body) != queueMarker {
-			continue
-		}
-		any = true
-		if !enforced || trust.trusted(c.Author) {
-			marks = append(marks, c)
-		}
-	}
-	if any && enforced && trust.empty() {
+	above, untrusted := newestQueueMarker(comments, trust)
+	if untrusted {
 		return queueUntrusted
 	}
-	if len(marks) == 0 {
-		return queueClear
-	}
-	newest, best, dated := len(marks)-1, int64(0), true
-	for i, c := range marks {
-		at, ok := writtenAt(c.Written)
-		if !ok {
-			dated = false
-			break
-		}
-		if i == 0 || at >= best {
-			newest, best = i, at
-		}
-	}
-	if !dated {
-		newest = len(marks) - 1
-	}
-	text := strings.Join(commentLines(marks[newest].Body), "\n")
-	above, _, _ := strings.Cut(text, "\n```")
 	var data []string
 	held := false
-	for _, line := range strings.Split(above, "\n") {
+	for _, line := range above {
 		line = strip(line)
 		if strings.HasPrefix(line, "queue:") {
 			data = append(data, line)

@@ -29,13 +29,17 @@ type GitRunner interface {
 // one from OpenGit.
 type LocalGit struct {
 	root    string
+	env     []string
 	timeout time.Duration
 }
 
 // OpenGit finds the repository root of dir. The approval check compares paths
 // from there.
-func OpenGit(ctx context.Context, dir string) (*LocalGit, error) {
-	g := &LocalGit{root: dir, timeout: 30 * time.Second}
+func OpenGit(ctx context.Context, dir string, env []string) (*LocalGit, error) {
+	if env == nil {
+		env = os.Environ()
+	}
+	g := &LocalGit{root: dir, env: append(env[:len(env):len(env)], "GIT_TERMINAL_PROMPT=0"), timeout: 30 * time.Second}
 	out, exit, err := g.Git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
@@ -54,7 +58,7 @@ func (g *LocalGit) Git(ctx context.Context, args ...string) ([]byte, int, error)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = g.root
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = g.env
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if ctx.Err() != nil {

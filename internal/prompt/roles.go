@@ -204,7 +204,17 @@ func (j *job) guards() (string, error) {
 		j.warn("talos: warn: the tracked files could not be listed: guard tests not discovered")
 		return "", nil
 	}
-	return strings.Join(GuardTests(os.DirFS(dir), tracked), "\n"), nil
+	if len(tracked) == 0 {
+		return "", nil
+	}
+	// A tracked test or any of its parent directories can be a symlink.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		j.warn("talos: warn: the checkout could not be opened: guard tests not discovered")
+		return "", nil
+	}
+	defer root.Close()
+	return strings.Join(GuardTests(root.FS(), tracked), "\n"), nil
 }
 
 // guardLineRE finds a line that walks the repository or parses its source.
