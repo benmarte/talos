@@ -212,4 +212,18 @@ target='https://dev.azure.com/acme/Team%20Project/_apis/git/repositories/Source%
 assert_eq_ctx '0 1' "$rc $(az_writes)" 'a spaced Azure repository can land once' "$(cat err)"
 assert_contains "$(cat "$GH_LOG")" "$target/labels?" 'the final label check targets the encoded repository'
 assert_contains "$(cat "$CURL_LOG")" "$target?api-version=7.1" 'the completion PATCH targets that same repository'
+
+printf '%s\n' '{"vcs":{"provider":"azure","azure":{"org_url":"https://dev.azure.com/acme","project":"Team Project"}}}' > talos.pipeline.json
+for origin in 'https://dev.azure.com/acme/Team%20Project/_git' 'git@ssh.dev.azure.com:v3/acme/Team%20Project'; do
+  git config remote.origin.url "$origin/Source%20Repo"
+  reset_trace '{"pullRequestId":9,"status":"completed"}'
+  merge
+  assert_eq_ctx '0 1' "$rc $(az_writes)" "$origin: one guarded completion" "$(cat err)"
+  assert_contains "$(cat "$GH_LOG")" "$target/labels?" "$origin: guard the correct repository"
+  assert_contains "$(cat "$CURL_LOG")" "$target?api-version=7.1" "$origin: complete in the same repository"
+done
+git config remote.origin.url "$origin/Other%2FRepo"
+reset_trace
+merge
+assert_eq '5 0' "$rc $(az_writes)" 'an encoded path separator cannot change the target repository'
 finish

@@ -1549,7 +1549,13 @@ _repo_from_remote() {
 # run (_CFG_MEMORY, pipeline-cfg-cache.sh): its binding covers PIPELINE_REPO, so
 # a nested config read would refuse the derived value as a changed environment.
 if [ -z "$REPO" ] && [ "$PROVIDER" != "file" ]; then
-  if [ "$PROVIDER" = "github-api" ]; then
+  if [ "$PROVIDER" = azure ]; then
+    # Never substitute the gh CLI's selected repository for an Azure origin.
+    _REPO_UNPARSED=1
+    REPO="$(git remote get-url origin 2>/dev/null)" || REPO=""
+    REPO="${REPO%/}"
+    REPO="${REPO%.git}"
+  elif [ "$PROVIDER" = "github-api" ]; then
     REPO="$(git remote get-url origin 2>/dev/null \
       | sed 's|.*github\.com[:/]||; s|\.git$||' || echo "")"
   else
@@ -1576,6 +1582,19 @@ fi
 # ADO wants the repository name alone: vcs.repo "project/name" (the shape the
 # git remote gives) is reduced to its last path segment. Empty stays empty (#705).
 AZURE_REPO="${REPO##*/}"
+# HTTPS and scp-style SSH origins both carry escaped names. The CLI and
+# linked PR comparisons need the literal name; config already supplies it.
+if [ "$PROVIDER" = azure ] && [ -n "${_REPO_UNPARSED:-}" ] && [[ "$AZURE_REPO" = *%* ]]; then
+  AZURE_REPO="$(python3 -I -c '
+import sys, urllib.parse
+name = urllib.parse.unquote(sys.argv[1], errors="strict")
+if name in (".", "..") or any(c in "/\\" or ord(c) < 32 or ord(c) == 127 for c in name):
+    sys.exit(1)
+print(name)' "$AZURE_REPO" 2>/dev/null)" || {
+    echo "pipeline-vcs: invalid Azure repository segment; set vcs.repo" >&2
+    exit $((_MERGE_GUARD ? 5 : 1))
+  }
+fi
 
 # ── Dry-run wrapper ───────────────────────────────────────────────────────────
 _run() {
@@ -10613,15 +10632,12 @@ _azure_org() {
 # Returns non-zero if org/project/repo can't be resolved. Used by the PR verbs
 # that az has no command for (labels, comment threads) — reached via `az rest`.
 _azure_git_base() {
-  local base_org proj repo="$AZURE_REPO" safe=""
+  local base_org proj repo="$AZURE_REPO" LC_ALL=C
   [ -n "$repo" ] || return 1
   base_org="$(_azure_org)" || return 1
   proj="$(_azure_project_path)" || return 1
-  # Config and --repository use a literal name. Only an origin URL already
-  # carries percent escapes; preserve them when building the REST path.
   if [[ "$repo" = *[!a-zA-Z0-9._~-]* ]]; then
-    if [ -n "${_REPO_UNPARSED:-}" ] && [[ "$REPO" = *://* ]]; then safe="%"; fi
-    repo="$(_gh_urlenc "$repo" "$safe")" || return 1
+    repo="$(_gh_urlenc "$repo")" || return 1
   fi
   echo "$base_org/$proj/_apis/git/repositories/$repo"
 }

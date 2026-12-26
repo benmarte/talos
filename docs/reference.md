@@ -588,7 +588,9 @@ Your user-level `talos.pipeline.json` needs the same review: it can run commands
 
 Use linked worktrees for parallel lanes, or give each clone its own `TALOS_HOME`, with its own user file, `.env` and registry. To move the entry on purpose, stop the runs in both clones, then run `talos.sh map` in the one you want registered.
 
-**4. Install.** From the Talos checkout at the revision you chose, run `bash install.sh --global` with your usual flags. It never writes `talos.pipeline.json` or `.env`, but it overwrites shipped files under `~/.talos` and role profiles that carry the Talos marker. [Check the plugin source](#developing-talos), restart sessions and the dashboard, and try one issue before starting more lanes. Update every machine that works on the same repository.
+**4. Install.** For Azure DevOps, make sure `curl` is available for guarded merges. For GitLab, use a `glab` version that accepts `api --include -R` (tested with 1.141.0).
+
+From the Talos checkout at the revision you chose, run `bash install.sh --global` with your usual flags. It never writes `talos.pipeline.json` or `.env`, but it overwrites shipped files under `~/.talos` and role profiles that carry the Talos marker. [Check the plugin source](#developing-talos), restart sessions and the dashboard, and try one issue before starting more lanes. Update every machine that works on the same repository.
 
 On GitHub, also run `bash ~/.talos/scripts/bootstrap-labels.sh` once in each repository. It creates the labels this version adds, including the `design:*` labels approvers need for [owner approval](#owner-approval). It also resets the color and description of Talos labels that already exist.
 
@@ -1977,7 +1979,7 @@ No board (`pipeline-status.sh` prints `board unsupported for gitlab`). `pr-check
 
 ### Azure DevOps
 
-PR lists require an explicit `vcs.repo` or a repository Talos can identify from the checkout. A failed lookup never expands the search to the whole project. Project and repository names may contain spaces. More than 10,000 matching PRs fails the read instead of returning an incomplete list.
+PR lists require an explicit `vcs.repo` or a repository Talos can identify from the checkout. A failed lookup never expands the search to the whole project. Project and repository names may contain spaces. Give `vcs.repo` the literal name, such as `Team Project/Source Repo`. When Talos gets the repository name from an HTTPS or SSH origin, it decodes URL escapes once. More than 10,000 matching PRs fails the read instead of returning an incomplete list.
 
 | Key | Meaning |
 |---|---|
