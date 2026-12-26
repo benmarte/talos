@@ -183,7 +183,7 @@
       <div>
         <div class="eyebrow">02 — How it works</div>
         <h2>From issue to merged PR, in code.</h2>
-        <p class="lead">Label an issue <code>pipeline:ready</code>. Code routes each stage, runs the gates and merges. Each stage is a fresh agent that posts its verdict on the issue or PR.</p>
+        <p class="lead">Label an issue <code>pipeline:ready</code>. Talos checks that the spec maps acceptance criteria to tests before the build. You can require the project owner to approve a design before implementation.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#the-stage-flow">The stage flow</a>
     </div>
@@ -202,11 +202,12 @@
     </div>
     <div class="flow-notes">
       <span class="flow-note"><b>threat model</b> · when risk areas match</span>
+      <a class="flow-note" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#owner-approval"><b>design</b> · optional owner approval</a>
       <span class="flow-note"><b>your flow</b> · <code>pipeline.stages</code> and <code>stage_when</code></span>
     </div>
     <div class="how-foot">
-      <p>Only a person queues work, clears a block, or merges when <code>merge.auto</code> is false. Every stage except the developer can be switched off.</p>
-      <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#gates-verify-qa-ci-and-merge">Gates: verify, QA, CI and merge</a>
+      <p>With a complete independent risk policy, routine issues can combine validation and specification. Required specialists review from the first revision. If two different revisions draw blocking findings, all enabled specialists review later revisions.</p>
+      <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#automatic-selection-pipelineconsolidate_roles">Review rules and opt-out</a>
     </div>
   </div>
 </section>
@@ -224,7 +225,7 @@
     <div class="safe-grid">
       <article class="safe-card" data-claim>
         <h3>Approvals bound to the head SHA</h3>
-        <p>An approval names the commit it reviewed. A new commit makes it stale.</p>
+        <p>Each required role approves the revision it reviewed. A corrected spec can invalidate approvals even when the code hasn't changed.</p>
         <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#approvals-bound-to-the-head-sha">Approvals</a>
       </article>
       <article class="safe-card" data-claim>
@@ -234,7 +235,7 @@
       </article>
       <article class="safe-card" data-claim>
         <h3>Adversarial review on a second model</h3>
-        <p>Turn on the adversarial stage and let that one role borrow another profile's model.</p>
+        <p>Give adversarial review its own model. Reviews can run in parallel. The developer sees related findings together, with the original reports intact.</p>
         <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#profiles">Role connections</a>
       </article>
       <article class="safe-card" data-claim>
@@ -305,14 +306,14 @@ set -g status-interval 5</pre>
       <div class="track" tabindex="0">
         <figure class="slide" data-claim>
           <div class="shot"><img src="img/dashboard-fleet.png" alt="Talos Fleet view: KPI tiles, live pipeline and lanes for example projects" width="1280" height="1635"></div>
-          <figcaption><h3>Fleet view</h3><p>Every project on one page, updated while you watch.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#the-fleet-view">Fleet view</a></figcaption>
+          <figcaption><h3>Fleet view</h3><p>Pick a project folder, start a detached run and stop a lane now or after its stage. See activity across participating local installations.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#the-fleet-view">Fleet view</a></figcaption>
         </figure>
         <figure class="slide" data-claim>
           <div class="shot"><img src="img/project-map-browser.png" alt="A project map in the browser showing what needs attention and work in flight" width="1280" height="1008" loading="lazy"></div>
           <figcaption><h3>Project map</h3><p>What needs you, what is in flight, what merged and what it cost.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#project-map">Project map</a></figcaption>
         </figure>
         <figure class="slide" data-claim>
-          <div class="shot"><img src="img/settings-page.png" alt="Settings page Stages panel with each stage's switch, model, runner and timeout" width="1159" height="877" loading="lazy"></div>
+          <div class="shot"><img src="img/settings-page.png" alt="Settings page Stages panel with each stage's switch, model, runner and timeout" width="1210" height="778" loading="lazy"></div>
           <figcaption><h3>Settings pages</h3><p>Set each stage's switch, model and runner, and see where values come from.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#settings-page">Settings page</a></figcaption>
         </figure>
         <figure class="slide" data-claim>
@@ -387,7 +388,7 @@ set -g status-interval 5</pre>
       <div>
         <div class="eyebrow">06 — Stop, switch, resume</div>
         <h2>Stop any time. Switch models. Pick up where you left off.</h2>
-        <p class="lead">Talos keeps no database and no status file. Your tracker and git hold the state, with a local events log beside them, so any session on any model carries on from the first missing stage.</p>
+        <p class="lead">A run keeps its starting settings. After a stop, use <code>talos.sh run --handoff</code> to see the last stage, saved work and next steps. To wait through a temporary usage limit instead, start with <code>--wait-retry</code>.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#resume">Resume</a>
     </div>
@@ -402,9 +403,9 @@ set -g status-interval 5</pre>
       <li class="state-card"><b>Issue labels</b><p>Which stage each issue is at: <code>pipeline:dev</code>, <code>pipeline:review</code>, <code>pipeline:blocked</code>.</p></li>
       <li class="state-card"><b>Issue and PR comments</b><p>The spec, every stage's verdict and each fix attempt, in plain sight.</p></li>
       <li class="state-card"><b>Approvals on the head SHA</b><p>Each approval names the commit it reviewed, so a resumed run knows what is still current.</p></li>
-      <li class="state-card"><b>Branches and commits</b><p>The developer's commits are pushed to the issue branch and its PR. On a provider failover, unfinished work is checkpointed there too.</p></li>
+      <li class="state-card"><b>Interrupted work</b><p>Check local recovery refs for unfinished edits. After an interrupted merge, Talos checks what landed before trying again.</p></li>
     </ul>
-    <p class="note">Nothing hides in a model's context window: a fresh session reads it all back from the tracker, git and the events log.</p>
+    <p class="note">Use recorded events to <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#replay-a-recorded-run">replay a run</a>, compare <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#throughput-trial">completed issues per hour</a> or inspect <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#quality-reviews">quality reports</a>.</p>
     <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#entry-points">Start and stop a run</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#profiles-runners-and-fallback">Profiles, runners and fallback</a></p>
   </div>
 </section>
@@ -448,7 +449,7 @@ where=unassigned: #60</pre>
     </ol>
     <ul class="state-grid">
       <li class="state-card"><b>One worktree per lane</b><p>The claim is created atomically, so two drivers started at once take two lanes. Your own checkout is left alone.</p></li>
-      <li class="state-card"><b>Created on demand</b><p>Up to <code>run.max_lanes</code> lanes, 4 by default, are made as needed, each a worktree at the tip of the base branch.</p></li>
+      <li class="state-card"><b>Keep lanes busy</b><p>Give a lane an ordered list of issues to work through. A clean checkout can be released while CI runs. Limit test concurrency separately from the number of lanes.</p></li>
       <li class="state-card"><b>Removed when done</b><p>A clean, fully pushed lane that Talos created is removed when its run ends. After a merge, the issue's worktrees and branches go too; one with unpushed work is kept.</p></li>
       <li class="state-card"><b>Less overlap</b><p><code>issues.max_parallel</code> caps the issues in flight: it defaults to 1, so raise it to your number of lanes. Issues whose expected files do not overlap work in flight are picked first.</p></li>
     </ul>
@@ -482,7 +483,7 @@ where=unassigned: #60</pre>
       <div>
         <div class="eyebrow">09 — Get started</div>
         <h2>Install, then queue an issue.</h2>
-        <p class="lead">Needs <code>bash</code>, <code>git</code>, <code>python3</code> and your tracker's CLI. Nothing stays resident between runs.</p>
+        <p class="lead">Needs <code>bash</code>, <code>git</code>, <code>python3</code> and your tracker's CLI. Check <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#providers-and-prerequisites">provider capabilities</a> before switching hosts. Already running Talos? Read the <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#upgrading-from-v0280">v0.29.0 upgrade and rollback guide</a> first.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#install-and-setup">Install and setup</a>
     </div>
