@@ -357,6 +357,19 @@ func (c *Config) Profile() Profile {
 	return p
 }
 
+// ProfileView returns a read-only agents.* view for Get, Text and Snapshot,
+// and the reason the connection is unusable (empty when usable). An unknown
+// name returns nil. Every profile overlays the same base, not the active one.
+func (c *Config) ProfileView(name string) (*Config, string) {
+	agents := c.profile.resolved[name]
+	if agents == nil {
+		return nil, "profile-unknown"
+	}
+	root := newObject()
+	root.set("agents", agents)
+	return &Config{merged: root, profile: c.profile, sealed: c.sealed}, c.profile.states[name].reason
+}
+
 // String keeps a Config that is printed by accident from showing its values.
 func (c *Config) String() string { return "config.Config{...}" }
 

@@ -30,13 +30,23 @@ Usage:
   talos version
   talos config show [--origin-only] [--profiles] [KEY-PREFIX]  (also: config --show)
   talos config explain KEY
+  talos config get KEY
+  talos config --dump
   talos config --has KEY
   talos config validate
+  talos agents --resolve ROLE
+  talos vcs VERB [ARGS...]
   talos events summary FILE
   talos ui [--events FILE] [--port N]
 
 --profiles appends profile names when no prefix is given. --has checks
 files only, without printing a value (0 present, 1 absent, 3 unreadable).
+get prints the resolved text without a trailing newline (empty if unset).
+--dump emits NUL-delimited key/value pairs. Both are unmasked; use show
+for redacted output. agents --resolve does not run an agent.
+
+vcs sends the verb to the configured provider. Pipe a comment body with
+--body-file - (for example: talos vcs comment-issue 42 --body-file -).
 
 The UI listens on 127.0.0.1 only. Without --events, run inside a Git
 checkout to use events.path in the Git common directory. The port defaults
@@ -56,7 +66,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch args[0] {
-	case "version", "--version", "config", "events", "ui":
+	case "version", "--version", "config", "agents", "vcs", "events", "ui":
 	default:
 		fmt.Fprintf(stderr, "talos: unknown command %q\n", args[0])
 		fmt.Fprint(stderr, usage)
@@ -74,6 +84,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	case "config":
 		return runConfig(ctx, args[1:], stdout, stderr)
+	case "agents":
+		return runAgents(ctx, args[1:], stdout, stderr)
+	case "vcs":
+		return runVCS(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "events":
 		if len(args) == 3 && args[1] == "summary" && args[2] != "" && !strings.HasPrefix(args[2], "-") {
 			if err := summarize(args[2], stdout); err != nil {
@@ -100,8 +114,8 @@ func configLoadError(stderr io.Writer, err error) int {
 	return config.ExitUnreadable
 }
 
-func loadConfig(ctx context.Context, stderr io.Writer, requireComplete bool) (*config.Config, int) {
-	cfg, err := config.Load(ctx, ".", os.Environ())
+func loadConfig(ctx context.Context, env []string, stderr io.Writer, requireComplete bool) (*config.Config, int) {
+	cfg, err := config.Load(ctx, ".", env)
 	if err != nil {
 		return nil, configLoadError(stderr, err)
 	}
@@ -137,15 +151,15 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				return 2
 			}
 		}
-	case "explain", "--has":
+	case "explain", "get", "--has":
 		if len(rest) != 1 || rest[0] == "" || strings.HasPrefix(rest[0], "-") {
 			fmt.Fprintf(stderr, "usage: talos config %s KEY\n", verb)
 			return 2
 		}
 		key = rest[0]
-	case "validate":
+	case "validate", "--dump":
 		if len(rest) != 0 {
-			fmt.Fprintln(stderr, "usage: talos config validate")
+			fmt.Fprintf(stderr, "usage: talos config %s\n", verb)
 			return 2
 		}
 	default:
@@ -168,7 +182,7 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 0
 	}
 
-	cfg, code := loadConfig(ctx, stderr, verb == "validate")
+	cfg, code := loadConfig(ctx, nil, stderr, verb == "validate")
 	if code != 0 {
 		return code
 	}
@@ -178,6 +192,11 @@ func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		_, err = fmt.Fprintln(stdout, "config: valid")
 	case verb == "explain":
 		err = explain(cfg, key, stdout)
+	case verb == "get":
+		text, _ := cfg.Text(key)
+		_, err = io.WriteString(stdout, text)
+	case verb == "--dump":
+		err = cfg.Dump(stdout)
 	case profiles && key == "":
 		err = cfg.ShowWithProfiles(stdout, originOnly)
 	default:
@@ -292,7 +311,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if path == "" || port == "" {
-		cfg, code := loadConfig(ctx, stderr, true)
+		cfg, code := loadConfig(ctx, nil, stderr, true)
 		if code != 0 {
 			return code
 		}
