@@ -1,0 +1,354 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/benmarte/talos/internal/config"
+	"github.com/benmarte/talos/internal/dashboard"
+	"github.com/benmarte/talos/internal/events"
+)
+
+const version = "Talos Go development build (reference: v0.29.0)"
+
+const usage = version + `
+
+Usage:
+  talos version
+  talos config show [--origin-only] [--profiles] [KEY-PREFIX]  (also: config --show)
+  talos config explain KEY
+  talos config --has KEY
+  talos config validate
+  talos events summary FILE
+  talos ui [--events FILE] [--port N]
+
+--profiles appends profile names when no prefix is given. --has checks
+files only, without printing a value (0 present, 1 absent, 3 unreadable).
+
+The UI listens on 127.0.0.1 only. Without --events, run inside a Git
+checkout to use events.path in the Git common directory. The port defaults
+to dashboard.port or a free port. Stop with Ctrl+C.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	switch args[0] {
+	case "version", "--version", "config", "events", "ui":
+	default:
+		fmt.Fprintf(stderr, "talos: unknown command %q\n", args[0])
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h") {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	switch args[0] {
+	case "version", "--version":
+		if len(args) == 1 {
+			fmt.Fprintln(stdout, version)
+			return 0
+		}
+	case "config":
+		return runConfig(ctx, args[1:], stdout, stderr)
+	case "events":
+		if len(args) == 3 && args[1] == "summary" && args[2] != "" && !strings.HasPrefix(args[2], "-") {
+			if err := summarize(args[2], stdout); err != nil {
+				fmt.Fprintln(stderr, "events:", err)
+				return 1
+			}
+			return 0
+		}
+	case "ui":
+		return runUI(ctx, args[1:], stdout, stderr)
+	}
+	fmt.Fprint(stderr, usage)
+	return 2
+}
+
+func configLoadError(stderr io.Writer, err error) int {
+	var refusal *config.Error
+	if errors.As(err, &refusal) {
+		// The detailed message can include profile names or invalid values.
+		fmt.Fprintln(stderr, "config:", refusal.Reason)
+		return refusal.ExitCode
+	}
+	fmt.Fprintln(stderr, "config:", err)
+	return config.ExitUnreadable
+}
+
+func loadConfig(ctx context.Context, stderr io.Writer, requireComplete bool) (*config.Config, int) {
+	cfg, err := config.Load(ctx, ".", os.Environ())
+	if err != nil {
+		return nil, configLoadError(stderr, err)
+	}
+	if layers := cfg.LoadErrors(); len(layers) != 0 {
+		fmt.Fprintf(stderr, "config: unreadable configuration: %s\n", strings.Join(layers, ", "))
+		if requireComplete {
+			return nil, config.ExitUnreadable
+		}
+	}
+	return cfg, 0
+}
+
+func runConfig(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	verb, rest := args[0], args[1:]
+	var key string
+	var originOnly, profiles bool
+	switch verb {
+	case "show", "--show":
+		for i, arg := range rest {
+			switch {
+			case arg == "--origin-only" && !originOnly:
+				originOnly = true
+			case arg == "--profiles" && !profiles:
+				profiles = true
+			case i == len(rest)-1 && !strings.HasPrefix(arg, "-"):
+				key = arg
+			default:
+				fmt.Fprintln(stderr, "usage: talos config show [--origin-only] [--profiles] [KEY-PREFIX]")
+				return 2
+			}
+		}
+	case "explain", "--has":
+		if len(rest) != 1 || rest[0] == "" || strings.HasPrefix(rest[0], "-") {
+			fmt.Fprintf(stderr, "usage: talos config %s KEY\n", verb)
+			return 2
+		}
+		key = rest[0]
+	case "validate":
+		if len(rest) != 0 {
+			fmt.Fprintln(stderr, "usage: talos config validate")
+			return 2
+		}
+	default:
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+
+	if verb == "--has" {
+		cfg, err := config.LoadFileLayers(ctx, ".", os.Environ())
+		if err != nil {
+			return configLoadError(stderr, err)
+		}
+		present, err := cfg.Has(key)
+		if err != nil {
+			return configLoadError(stderr, err)
+		}
+		if !present {
+			return 1
+		}
+		return 0
+	}
+
+	cfg, code := loadConfig(ctx, stderr, verb == "validate")
+	if code != 0 {
+		return code
+	}
+	var err error
+	switch {
+	case verb == "validate":
+		_, err = fmt.Fprintln(stdout, "config: valid")
+	case verb == "explain":
+		err = explain(cfg, key, stdout)
+	case profiles && key == "":
+		err = cfg.ShowWithProfiles(stdout, originOnly)
+	default:
+		err = cfg.Show(stdout, key, originOnly)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "config:", err)
+		return 1
+	}
+	return 0
+}
+
+func explain(cfg *config.Config, key string, out io.Writer) error {
+	// Show owns redaction and origin formatting. Its filter is a prefix,
+	// but an explanation must never include a sibling or a child key.
+	var rows bytes.Buffer
+	if err := cfg.Show(&rows, key, false); err != nil {
+		return err
+	}
+	for row := range bytes.Lines(rows.Bytes()) {
+		name, _, _ := bytes.Cut(row, []byte{'\t'})
+		if string(name) == key {
+			_, err := out.Write(row)
+			return err
+		}
+	}
+	return errors.New("unknown configuration key")
+}
+
+func count(value any) (uint64, bool) {
+	switch n := value.(type) {
+	case json.Number:
+		u, err := strconv.ParseUint(string(n), 10, 64)
+		return u, err == nil
+	case float64:
+		return uint64(n), n >= 0 && n < 1<<64 && float64(uint64(n)) == n
+	case int64:
+		return uint64(n), n >= 0
+	case int:
+		return uint64(n), n >= 0
+	default:
+		return 0, false
+	}
+}
+
+type tokenTotal struct {
+	sum      uint64
+	recorded int
+}
+
+func (t *tokenTotal) add(value any) error {
+	if n, ok := count(value); ok {
+		if n > ^uint64(0)-t.sum {
+			return errors.New("token total exceeds uint64")
+		}
+		t.sum += n
+		t.recorded++
+	}
+	return nil
+}
+
+func (t tokenTotal) String() string {
+	if t.recorded == 0 {
+		return "unrecorded"
+	}
+	return strconv.FormatUint(t.sum, 10)
+}
+
+func summarize(path string, out io.Writer) error {
+	rows, malformed, err := events.Read(path)
+	if err != nil {
+		return err
+	}
+	var tokens, cache tokenTotal
+	for _, row := range rows {
+		if err := tokens.add(row["tokens"]); err != nil {
+			return err
+		}
+		if err := cache.add(row["cache_read_tokens"]); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(out, "events=%d malformed=%d tokens=%s tokens_unrecorded=%d cache_read_tokens=%s cache_unrecorded=%d\n",
+		len(rows), malformed, tokens, len(rows)-tokens.recorded, cache, len(rows)-cache.recorded)
+	return err
+}
+
+func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var path, port string
+	flags.Func("events", "event log file", func(s string) error {
+		if s == "" || strings.HasPrefix(s, "-") {
+			return errors.New("expected a file path")
+		}
+		path = s
+		return nil
+	})
+	flags.Func("port", "loopback port (0-65535)", func(s string) error {
+		n, err := strconv.ParseUint(s, 10, 16)
+		if err != nil {
+			return errors.New("expected a port from 0 to 65535")
+		}
+		port = strconv.FormatUint(n, 10)
+		return nil
+	})
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: talos ui [--events FILE] [--port N]")
+		return 2
+	}
+	if path == "" || port == "" {
+		cfg, code := loadConfig(ctx, stderr, true)
+		if code != 0 {
+			return code
+		}
+		if port == "" {
+			port = "0"
+			value, ok := cfg.Get("dashboard.port")
+			if ok && (cfg.Origin("dashboard.port") != "default" || value != nil && value != "") {
+				n, valid := count(value)
+				if !valid || n < 1024 || n > 65535 {
+					fmt.Fprintln(stderr, "ui: dashboard.port must be an integer 1024-65535")
+					return 3
+				}
+				port = strconv.FormatUint(n, 10)
+			}
+		}
+		if path == "" {
+			value, _ := cfg.Get("events.path")
+			configured, _ := value.(string)
+			var err error
+			path, err = checkoutLog(ctx, configured)
+			if err != nil {
+				fmt.Fprintln(stderr, "ui:", err)
+				return 1
+			}
+		}
+	}
+	if err := dashboard.Serve(ctx, "127.0.0.1:"+port, path, stdout); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(stderr, "ui:", err)
+		return 1
+	}
+	return 0
+}
+
+func checkoutLog(ctx context.Context, path string) (string, error) {
+	// A bare repository also has a common directory, but is not a checkout.
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--is-inside-work-tree")
+	out, err := cmd.Output()
+	common, inside := strings.CutSuffix(string(out), "\ntrue\n")
+	if err != nil || !inside || !filepath.IsAbs(common) {
+		return "", errors.New("run inside a Git checkout or supply --events FILE")
+	}
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	path = filepath.Clean(path)
+	if !filepath.IsLocal(path) || path == "." {
+		return "", errors.New("invalid events.path: expected a file inside the Git common directory")
+	}
+	root, err := os.OpenRoot(common)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	// Do not follow an escaping symlink, but let Watch wait for a new log.
+	if _, err := root.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return filepath.Join(common, path), nil
+}
