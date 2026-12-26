@@ -10613,10 +10613,16 @@ _azure_org() {
 # Returns non-zero if org/project/repo can't be resolved. Used by the PR verbs
 # that az has no command for (labels, comment threads) — reached via `az rest`.
 _azure_git_base() {
-  local base_org proj repo="$AZURE_REPO"
-  [ -z "$repo" ] && return 1
+  local base_org proj repo="$AZURE_REPO" safe=""
+  [ -n "$repo" ] || return 1
   base_org="$(_azure_org)" || return 1
   proj="$(_azure_project_path)" || return 1
+  # Config and --repository use a literal name. Only an origin URL already
+  # carries percent escapes; preserve them when building the REST path.
+  if [[ "$repo" = *[!a-zA-Z0-9._~-]* ]]; then
+    if [ -n "${_REPO_UNPARSED:-}" ] && [[ "$REPO" = *://* ]]; then safe="%"; fi
+    repo="$(_gh_urlenc "$repo" "$safe")" || return 1
+  fi
   echo "$base_org/$proj/_apis/git/repositories/$repo"
 }
 ADO_RESOURCE="499b84ac-1321-427f-aa17-267ca6975798"  # Azure DevOps AAD app id (az rest --resource)

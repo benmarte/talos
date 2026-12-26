@@ -124,4 +124,16 @@ for cmd in list-prs 'find-pr 42' 'check-closing-keyword 9 42' list-regresses lis
   esac
 done
 
+# A literal percent in config and an already encoded remote are different inputs.
+write_cfg 'Source%20Repo' with-org
+: > "$GH_LOG"
+STUB_AZURE_PR_9="$PR" STUB_AZURE_PR_LABELS="$LABELS" bash "$VCS" view-pr 9 >/dev/null
+assert_contains "$(cat "$GH_LOG")" '/repositories/Source%2520Repo/pullRequests/9/labels?' 'a literal percent is data in a configured name'
+
+write_cfg '' with-org
+git config remote.origin.url 'https://dev.azure.com/acme/proj/_git/Source%20Repo'
+: > "$GH_LOG"
+STUB_REPO=$'\n' STUB_AZURE_PR_9="$PR" STUB_AZURE_PR_LABELS="$LABELS" bash "$VCS" view-pr 9 >/dev/null
+assert_contains "$(cat "$GH_LOG")" '/repositories/Source%20Repo/pullRequests/9/labels?' 'a URL-derived repository segment is not encoded twice'
+
 finish

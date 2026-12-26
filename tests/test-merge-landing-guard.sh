@@ -203,4 +203,13 @@ assert_eq 1 "$?" 'missing Azure organization prevents recovery'
 reset_trace
 STUB_AZURE_CONFIGURE_LIST='project = demo' merge
 assert_eq '5 0' "$rc $(az_writes)" 'an unresolved Azure repository is a refusal before the write'
+
+# The guard reads labels with az rest; the merge sends the same path to curl.
+printf '%s\n' '{"vcs":{"provider":"azure","repo":"Team Project/Source Repo","azure":{"org_url":"https://dev.azure.com/acme","project":"Team Project"}}}' > talos.pipeline.json
+reset_trace '{"pullRequestId":9,"status":"completed"}'
+merge
+target='https://dev.azure.com/acme/Team%20Project/_apis/git/repositories/Source%20Repo/pullRequests/9'
+assert_eq_ctx '0 1' "$rc $(az_writes)" 'a spaced Azure repository can land once' "$(cat err)"
+assert_contains "$(cat "$GH_LOG")" "$target/labels?" 'the final label check targets the encoded repository'
+assert_contains "$(cat "$CURL_LOG")" "$target?api-version=7.1" 'the completion PATCH targets that same repository'
 finish
