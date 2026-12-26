@@ -11,7 +11,7 @@
 #   pipeline-observers.sh finish <role> <issue> [--pr N] [--verdict V]
 #   pipeline-observers.sh post   <role> <issue> <section-file> [--pr N]
 #   pipeline-observers.sh stop   <role> <issue>
-#   pipeline-observers.sh sweep  [<issue>]
+#   pipeline-observers.sh sweep  [<issue>] [--stale]
 #
 # start   runs each attached observer's start, then a baseline collect, and
 #         records the baseline finding ids in
@@ -31,6 +31,8 @@
 # post    posts a finished section as the stage comment on the issue and, with
 #         a PR, as one upserted PR comment per issue and stage.
 # stop    stops one role's open observers; sweep stops every open observer.
+#         With --stale, always implied inside a run (TALOS_RUN_PID set), sweep
+#         spares an observer whose stage is another live process or unknown.
 #
 # A start failure under on_error=fail exits 10 (the stage is not dispatched).
 # Exit 2 is a usage error, 7 a rate limit carried from pipeline-vcs.sh.
@@ -60,7 +62,7 @@ _obs_usage() {
   echo "       pipeline-observers.sh finish <role> <issue> [--pr N] [--verdict V]" >&2
   echo "       pipeline-observers.sh post <role> <issue> <section-file> [--pr N]" >&2
   echo "       pipeline-observers.sh stop <role> <issue>" >&2
-  echo "       pipeline-observers.sh sweep [<issue>]" >&2
+  echo "       pipeline-observers.sh sweep [<issue>] [--stale]" >&2
 }
 
 _obs_is_role() {
@@ -627,19 +629,24 @@ _obs_stage_pid() {
 _obs_stage_alive() {
   kill -0 "$1" 2>/dev/null && return 0
   kill -0 -- "-$1" 2>/dev/null && return 0
-  return 1
+  # Another user's live process refuses the signal, but ps still lists it.
+  ps -p "$1" >/dev/null 2>&1
 }
 
-# _obs_sweep [<issue>] [--keep-alive <role>]: stop every open observer (of one
-# issue when given). --keep-alive is for a start: a new stage of <role> replaces
-# that role's abandoned observer, but another role's observer may be running in
-# parallel (the LLM loop dispatches reviewer and security together), so it is
-# stopped only when the stage process recorded at its start is gone.
+# _obs_sweep [<issue>] [--keep-alive <role>] [--stale]: stop every open observer
+# (of one issue when given). --keep-alive is for a start: a new stage of <role>
+# replaces that role's abandoned observer, but another role's observer may be
+# running in parallel (the LLM loop dispatches reviewer and security together),
+# so it is stopped only when the stage process recorded at its start is gone.
+# --stale is for an automatic sweep: the state root is shared by every lane, so
+# it stops only observers whose recorded stage process is gone or is the
+# caller's own (TALOS_RUN_PID, else TALOS_LEASE_PID).
 _obs_sweep() {
-  local _only="" _keep_role="" _root _sf _issue _wt _role _pid
+  local _only="" _keep_role="" _stale=0 _own="" _root _sf _issue _wt _role _pid
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-alive) _keep_role="${2:-}"; shift 2 ;;
+      --stale) _stale=1; _own="${TALOS_RUN_PID:-${TALOS_LEASE_PID:-}}"; shift ;;
       *) _only="$1"; shift ;;
     esac
   done
@@ -649,14 +656,14 @@ _obs_sweep() {
     _obs_state_open "$_sf" || continue
     _issue="$(_obs_state_get "$_sf" issue)"
     [ -z "$_only" ] || [ "$_issue" = "$_only" ] || continue
-    if [ -n "$_keep_role" ]; then
+    if [ "$_stale" -eq 1 ] || [ -n "$_keep_role" ]; then
       _role="$(_obs_state_get "$_sf" role)"
-      if [ "$_role" != "$_keep_role" ]; then
+      if [ "$_stale" -eq 1 ] || [ "$_role" != "$_keep_role" ]; then
         _pid="$(_obs_state_get "$_sf" stage_pid)"
         case "$_pid" in
           # Not readable: fail closed, never sweep it as stale.
           ''|*[!0-9]*) continue ;;
-          *) _obs_stage_alive "$_pid" && continue ;;
+          *) [ "$_pid" = "$_own" ] || ! _obs_stage_alive "$_pid" || continue ;;
         esac
       fi
     fi
@@ -1158,6 +1165,11 @@ case "$VERB" in
   post) shift; _obs_post "$@" ;;
   finish) shift; _obs_finish "$@" ;;
   stop) shift; _obs_stop "$@" ;;
-  sweep) shift; _obs_sweep "$@" ;;
+  sweep)
+    shift
+    # Inside a run (its exit hook, also on every re-exec) a sweep is automatic:
+    # it must never stop a live sibling lane's observer.
+    [ -z "${TALOS_RUN_PID:-}" ] || set -- "$@" --stale
+    _obs_sweep "$@" ;;
   *) _obs_usage; exit 2 ;;
 esac

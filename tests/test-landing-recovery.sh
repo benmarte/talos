@@ -300,6 +300,106 @@ assert_contains "$OUT" 'recovery=busy' 'the landing issue itself waits for the l
 assert_eq "$$:held" "$(cat "$queue_lock/pid")" 'the live lock is not taken'
 rm -rf "${queue_lock:?}"
 
+# Another lane is landing. An untargeted run sent nothing itself: it waits, a
+# bounded time, and its end is never reported as an unclear merge.
+hold() { mkdir -p "$queue_lock" && printf '%s:held\n' "$$" > "$queue_lock/pid"; }
+busy_sleeps() { sed -n 's/^wait-retry sleep=\([0-9]*\) reason=landing-busy .*/\1/p' "$ERR" | paste -sd' ' -; }
+# release_after_wait [record]: the holder is done once the run is seen waiting.
+release_after_wait() {
+  : > "$ERR"
+  (
+    wait_until 60 grep -q 'reason=landing-busy attempt=1 ' "$ERR"
+    [ "${1:-}" != record ] || rm -f "${record:?}"
+    rm -rf "${queue_lock:?}"
+  ) &
+  releaser=$!
+}
+run_gone() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in '' | Z*) return 0 ;; esac; return 1; }
+pending "$receipt"
+printf open > "$STUB_DIR/pr-state.12"
+printf '%s' "$idle" > "$STUB_DIR/collect.json"
+hold
+rn --max-iterations 1
+assert_eq '0 stop action=wait reason=landing-busy' "$RC $OUT" 'a live landing is a wait for an untargeted run' "$(cat "$ERR")"
+assert_eq '' "$(busy_sleeps)" 'without --wait-retry it does not sleep'
+assert_contains "$(handoff_ended)" 'reason landing-busy' 'the handoff names the wait'
+assert_not_contains "$(handoff_ended)" 'Merge not confirmed' 'the handoff claims no unclear merge'
+assert_contains "$(handoff_ended)" '- Resume' 'the handoff offers the resume command'
+TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1
+assert_eq '0 stop action=wait reason=landing-busy' "$RC $OUT" 'a landing that never ends does not hold the run for ever' "$(cat "$ERR")"
+assert_eq '30 60 120 240 480' "$(busy_sleeps)" 'five bounded sleeps, then the end'
+assert_eq "$$:held" "$(cat "$queue_lock/pid")" 'waiting leaves the live lock alone'
+assert_eq "$saved" "$(cat "$record")" 'waiting leaves the record alone'
+
+# A stop request and a signal both end the sleep.
+for how in stop term; do
+  TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --wait-retry > "$SANDBOX/busy.out" 2> "$SANDBOX/busy.err" & waiter=$!
+  wait_until 30 grep -q 'reason=landing-busy attempt=1 ' "$SANDBOX/busy.err"
+  assert_eq 0 "$?" "$how: the run reached its wait"
+  if [ "$how" = stop ]; then bash "$RUN" run --stop > /dev/null 2>&1; else kill -TERM "$waiter"; fi
+  wait_until 20 run_gone "$waiter"
+  assert_eq 0 "$?" "$how: the sleep is cut short"
+  run_gone "$waiter" || kill -KILL "$waiter" 2>/dev/null
+  wait "$waiter" 2>/dev/null
+  assert_eq 1 "$(grep -c '^wait-retry ' "$SANDBOX/busy.err")" "$how: no second sleep"
+  assert_not_contains "$(handoff_ended)" 'Merge not confirmed' "$how: no unclear merge"
+  [ "$how" != stop ] || assert_contains "$(cat "$SANDBOX/busy.out")" 'stop reason=stop-requested' 'stop: the end names the request'
+done
+assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'no wait sent a second merge'
+
+# The holder went away and left the landing unresolved: still the hard stop.
+release_after_wait
+TALOS_RETRY_SLEEP_SCALE=0.05 rn --wait-retry --max-iterations 1
+wait "$releaser"
+assert_eq 30 "$(busy_sleeps)" 'the run waited for the holder once'
+assert_contains "$OUT" 'recovery=unverified' 'an unresolved landing stops the run after the wait'
+assert_eq "1 $saved" "$RC $(cat "$record")" 'and stays on record'
+
+# Neither an unreadable record nor a lock without a proven holder is waited for.
+hold
+printf 'garbage\n' > "$record"
+TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1
+assert_eq '1 stop reason=merge-failed recovery=busy' "$RC $OUT" 'an unreadable record under a live lock is a hard stop'
+assert_eq '' "$(busy_sleeps)" 'an unreadable record is not slept on'
+printf '%s\n' "$saved" > "$record"
+rm "$queue_lock/pid"
+TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1
+assert_eq '1 stop reason=merge-failed recovery=busy' "$RC $OUT" 'a lock without a holder is a hard stop'
+assert_eq '' "$(busy_sleeps)" 'a lock without a holder is not slept on'
+
+# The other lane finishes its landing: the run goes on and merges its own PR.
+landing_fixture
+printf '%s 22 20 %s - - 20 %s -\n' "$receipt" "$receipt" "$$" > "$record"
+hold
+release_after_wait record
+TALOS_RETRY_SLEEP_SCALE=0.05 rn --wait-retry --max-iterations 1
+wait "$releaser"
+assert_eq 30 "$(busy_sleeps)" 'the run waited for the other landing once'
+assert_contains "$OUT" 'merged=pr=12' 'the run goes on once the landing is settled' "$(cat "$ERR")"
+assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'and merges once'
+
+# The lock is taken when this run comes to merge: nothing was sent, so it waits.
+landing_fixture
+hold
+rn --max-iterations 1
+assert_eq 0 "$RC" 'a lock held at the merge is a clean end' "$(cat "$ERR")"
+assert_contains "$OUT" 'stop action=wait reason=landing-busy pr=12 issue=9' 'the wait names the PR that was not merged'
+assert_not_contains "$OUT" 'merge-failed' 'no merge failed'
+assert_not_contains "$(handoff_ended)" 'Merge not confirmed' 'an unsent merge is not unclear'
+TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1
+assert_eq '30 60 120 240 480' "$(busy_sleeps)" 'the wait before a merge is bounded too'
+assert_contains "$OUT" 'stop action=wait reason=landing-busy pr=12 issue=9' 'and ends as a wait'
+run_merge
+assert_eq '1 stop reason=merge-failed recovery=busy' "$RC $OUT" 'a targeted merge stops as before'
+assert_not_contains "$(journal)" 'vcs merge-pr ' 'nothing merges beside a live landing'
+assert_file_absent "$record" 'and no intent is recorded'
+release_after_wait
+TALOS_RETRY_SLEEP_SCALE=0.05 rn --wait-retry --max-iterations 2
+wait "$releaser"
+assert_contains "$OUT" 'merged=pr=12' 'the merge is made after the wait' "$(cat "$ERR")"
+assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'the waiting merge is sent once'
+rm -rf "${queue_lock:?}"
+
 pending "$receipt"
 printf open > "$STUB_DIR/pr-state.12"
 for stub in view-pr.12 pr-head.12 pr-is-draft.12 pr-is-draft.12.rc pr-closes-issue.12; do

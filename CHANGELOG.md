@@ -3,6 +3,8 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(qa): a newer QA failure supersedes the earlier pass on the same commit, including after a spec correction. Retrying the failure no longer posts it twice.
+- fix(run): keep other lanes' live observers and registered checkouts intact. An untargeted run that encounters a live merge in progress can wait and recheck before merging.
 - fix(run): identify Linux lane owners by boot and process start ticks so a clock change cannot strand a new claim or make it look abandoned. A failed release now names the claim it kept.
 - perf(config): avoid scanning the full defaults string for each missing key and loading Python helpers that the current lookup does not need.
 - docs(upgrade): add [migration notes from v0.28.0](docs/reference.md#upgrading-from-v0280-unreleased) covering backup, install and rollback, review of a group-writable (`0664`) `maps/index.json`, old slugs after a repository rename, `checkout-in-use` recovery and the review flags. Read them before updating: `run` now refuses an untrusted project registry or two entries for the same checkout.

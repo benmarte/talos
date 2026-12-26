@@ -915,7 +915,9 @@
 #         draft-pr, conflict-check-unverified and verify-slot. Stale approvals go
 #         straight to another pass. Driver rate limits wait for reset; identity
 #         and state reads (including targeted unread checks) retry five times
-#         from 30 s, doubling. After two ci-pending QA failures the queue visits
+#         from 30 s, doubling. So does an untargeted run while another live run holds
+#         the landing lock: `action=wait reason=landing-busy`, exit 0, is its end then,
+#         and at once without --wait-retry. After two ci-pending QA failures the queue visits
 #         siblings instead of trying QA a third time. A pipeline:blocked
 #         that appears while a `run --issue <N>` sleeps or a developer stage works is
 #         a person's and holds: only one that was there before the first sleep or
@@ -6194,7 +6196,7 @@ _talos_sweep() {
   fi
   # observers (#1341): a stage that died before `done` leaves one open; sweep
   # stops it (best effort, it never changes the sweep's result).
-  [ ! -f "$SCRIPT_DIR/pipeline-observers.sh" ] || bash "$SCRIPT_DIR/pipeline-observers.sh" sweep >/dev/null 2>&1 || :
+  [ ! -f "$SCRIPT_DIR/pipeline-observers.sh" ] || bash "$SCRIPT_DIR/pipeline-observers.sh" sweep --stale >/dev/null 2>&1 || :
   _talos_emit sweep done
 
   # The scope "," acts on nothing: it only proves the list is a JSON array.
@@ -9576,7 +9578,7 @@ _talos_map() {
                      ${_refresh:+pipeline-status-file.sh pipeline-vcs.sh pipeline-meta.sh}
   [ -z "$_refresh" ] || _talos_map_refresh
   local _l
-  _l="$(_talos_map_shown _talos_map_render)" || _talos_stop map-failed
+  _l="$(_talos_map_shown _talos_map_render --rebind)" || _talos_stop map-failed
   _talos_emit map "$(sed -n 's/^map=//p' <<< "$_l")"
   _talos_flush
 }
@@ -11107,8 +11109,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   local _LAND_FILE="" _LAND_LOCK="" _LAND_RECOVERED="" _land_prl _land_isl
   if _landing_init "$(_talos_base_branch)" && { [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ]; }; then
     . "$SCRIPT_DIR/pipeline-lock.sh"
-    if ! _lock_acquire "$_LAND_LOCK" 0; then _landing_unrelated "$_issue" || _talos_stop "merge-failed recovery=busy"
-    else _landing_recover "$_issue" || { _talos_emit stop "reason=merge-failed recovery=unverified"; _talos_end 1; }
+    if _landing_lock "$_issue"; then
+      _landing_recover "$_issue" || { _talos_emit stop "reason=merge-failed recovery=unverified"; _talos_end 1; }
       _lock_release "$_LAND_LOCK"; fi
     if [ -n "$_LAND_RECOVERED" ]; then
       _talos_emit stop "merged pr=$_LAND_RECOVERED"
@@ -11383,7 +11385,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               _talos_warn batch-members-unreadable "issue=$_n"
               _talos_emit stop "reason=merge-failed recovery=unverified"; _talos_end 1
             }
-            [ -n "$_LAND_LOCK" ] && _lock_acquire "$_LAND_LOCK" 0 && _landing_begin "$_pr" "$_n" "$_head" - "$_RUN_CI" \
+            [ -n "$_LAND_LOCK" ] && _landing_lock "$_issue" "$_pr" "$_n" && _landing_begin "$_pr" "$_n" "$_head" - "$_RUN_CI" \
               || _talos_stop "merge-failed recovery=busy"
             _mrc=0
             TALOS_MERGE_ISSUE="$_n" TALOS_MERGE_PR_LABELS="$_land_prl" TALOS_MERGE_ISSUE_LABELS="$_land_isl" \

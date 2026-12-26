@@ -199,6 +199,120 @@ post post-approval 12 qa
 assert_eq 0 "$RC" 'AC82 fresh QA replay is idempotent' "$OUT"
 assert_not_contains "$(cat "$GH_LOG")" '/comments payload=' 'AC82 valid replay does not duplicate the verdict'
 
+# A QA FAIL under a spec generation is a current verdict, in today's layout and
+# in the one post-verdict wrote before (a blank line above the marker). The
+# receipt of the render above is still this shell's identity.
+spec_only() {  # the thread as the correction left it: the spec stamp alone
+  python3 -I - "$STUB_COMMENT_STORE" <<'TALOS_mW4sYb8Lq'
+import json, sys
+kept = json.load(open(sys.argv[1]))[:1]
+assert "<!-- talos:spec -->" in kept[0]["body"]
+json.dump(kept, open(sys.argv[1], "w"))
+TALOS_mW4sYb8Lq
+}
+recast() {  # $1 = gap | untrusted | generation: rewrite the newest comment
+  python3 -I - "$STUB_COMMENT_STORE" "$epoch" "$1" <<'TALOS_kD9xRe2Vn'
+import json, sys
+store, epoch, how = sys.argv[1:]
+cs = json.load(open(store))
+c = cs[-1]
+line = "spec: judged=" + epoch
+assert c["body"].count(line + "\n<!-- talos:") == 1, c["body"]
+if how == "gap":
+    c["body"] = c["body"].replace(line + "\n", line + "\n\n")
+elif how == "generation":
+    c["body"] = c["body"].replace(line, "spec: judged=" + "f" * 32)
+elif how == "untrusted":
+    c["user"] = {"login": "mallory"}
+else:
+    sys.exit("unknown recast")
+json.dump(cs, open(store, "w"))
+TALOS_kD9xRe2Vn
+  assert_eq 0 "$?" "fixture: $1"
+}
+qa_state() {  # $1 = PR labels: the state --evidence-list reports for QA
+  STUB_PR_LABELS_JSON="$1" bash "$VCS" check-approval-sha 12 --evidence-list 2>"$ERR" \
+    | sed -n 's/^evidence role=qa .*state=//p'
+}
+fails() { grep -o 'talos:qa-verdict sha=' "$STUB_COMMENT_STORE" | wc -l | tr -d ' '; }
+unblocked() { grep -c -- "-X DELETE .*issues/$1/labels/pipeline%3Ablocked" "$GH_LOG"; }
+qa_pass='[{"name":"qa:pass"}]'
+for layout in current old; do
+  # FAIL, the same FAIL again, then PASS.
+  spec_only
+  post post-verdict 12 qa --fail
+  assert_eq 0 "$RC" "$layout: the FAIL posts" "$OUT"
+  assert_contains "$(<"$STUB_COMMENT_STORE")" "spec: judged=$epoch\\n<!-- talos:qa-verdict sha=$B digest=" \
+    "$layout: post-verdict writes the marker directly under the judged line"
+  [ "$layout" = current ] || recast gap
+  post post-verdict 12 qa --fail
+  assert_eq 0 "$RC" "$layout: the repeated FAIL succeeds" "$OUT"
+  assert_contains "$OUT" 'already present' "$layout: the repeat is recognised by its digest"
+  assert_eq 1 "$(fails)" "$layout: the repeat posts no comment"
+  assert_eq missing "$(qa_state '[]')" "$layout: a FAIL alone is no approval"
+  post post-approval 12 qa
+  assert_eq 0 "$RC" "$layout: FAIL then PASS succeeds" "$OUT"
+  assert_eq 1 "$(unblocked 12)" "$layout: the PASS unblocks the PR"
+  assert_eq 1 "$(unblocked 9)" "$layout: the PASS unblocks the issue"
+  assert_eq lost "$(qa_state '[]')" "$layout: the newer PASS is recoverable"
+
+  # The same FAIL after that PASS is a new verdict, not a duplicate.
+  post post-verdict 12 qa --fail
+  assert_eq 0 "$RC" "$layout: PASS then FAIL succeeds" "$OUT"
+  assert_eq 2 "$(fails)" "$layout: a FAIL newer than the PASS is posted"
+  [ "$layout" = current ] || recast gap
+  assert_eq missing "$(qa_state '[]')" "$layout: the newer FAIL supersedes the PASS"
+  assert_eq missing "$(qa_state "$qa_pass")" "$layout: a leftover qa:pass label does not revive the PASS"
+  : > "$GH_LOG"
+  bash "$VCS" post-approval 12 qa --recover-only > /dev/null 2>"$ERR"
+  assert_eq 3 "$?" "$layout: the superseded PASS cannot be recovered" "$(cat "$ERR")"
+  assert_not_contains "$(cat "$GH_LOG")" '/labels payload=' "$layout: recovery applies no label"
+
+  # A FAIL from a stranger or another generation neither revokes nor unblocks.
+  for how in untrusted generation; do
+    spec_only
+    post post-approval 12 qa
+    assert_eq 0 "$RC" "$layout $how: the PASS posts" "$OUT"
+    post post-verdict 12 qa --fail
+    recast "$how"
+    if [ "$layout" = old ]; then
+      # recast looks for this generation's line, so the gap goes in by hand.
+      python3 -I - "$STUB_COMMENT_STORE" <<'TALOS_zP3hGc7Wt'
+import json, sys
+cs = json.load(open(sys.argv[1]))
+old = cs[-1]["body"]
+cs[-1]["body"] = old.replace("\n<!-- talos:qa-verdict ", "\n\n<!-- talos:qa-verdict ")
+assert cs[-1]["body"] != old
+json.dump(cs, open(sys.argv[1], "w"))
+TALOS_zP3hGc7Wt
+      assert_eq 0 "$?" "fixture: old $how"
+    fi
+    assert_eq lost "$(qa_state '[]')" "$layout $how: that FAIL does not revoke the PASS"
+    # Drop the PASS: the foreign FAIL alone must not let a PASS lift the block.
+    python3 -I -c 'import json, sys
+cs = json.load(open(sys.argv[1])); del cs[1]; json.dump(cs, open(sys.argv[1], "w"))' "$STUB_COMMENT_STORE"
+    post post-approval 12 qa
+    assert_eq 0 "$RC" "$layout $how: a PASS after that FAIL posts" "$OUT"
+    assert_eq 0 "$(unblocked 12)" "$layout $how: that FAIL is not QA's block to lift"
+  done
+done
+
+# The old layout is read for a FAIL only: an approval needs direct adjacency,
+# this generation and a trusted author.
+for how in gap generation untrusted; do
+  spec_only
+  post post-approval 12 qa
+  assert_eq lost "$(qa_state '[]')" "approval $how: valid as posted"
+  recast "$how"
+  assert_eq missing "$(qa_state '[]')" "approval $how: not evidence"
+  assert_eq missing "$(qa_state "$qa_pass")" "approval $how: not evidence with the label on"
+done
+spec_only
+post post-verdict 12 qa --fail
+post post-approval 12 qa
+recast gap
+assert_eq missing "$(qa_state "$qa_pass")" 'a gapped approval does not supersede a FAIL'
+
 # Preserve a *proven* independent review of B while rejecting either a stale
 # Policy or a Coverage line about the wrong head at the same marker SHA.
 unset TALOS_ROLE TALOS_DISPATCH_ID TALOS_DISPATCH_SHA

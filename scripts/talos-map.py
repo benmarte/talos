@@ -880,6 +880,16 @@ def other_slugs(reg, slug, root):
     return sorted(k for k, r in roots.items() if isinstance(r, str) and r and os.path.realpath(r) == main)
 
 
+def bound_elsewhere(entry, root):
+    """Whether a registry entry names a checkout other than root, compared as
+    _checkout_slug does. One that is gone still counts: it may be on a volume
+    that is not mounted, and only a person can say that it moved."""
+    bound = entry.get("root") if isinstance(entry, dict) else None
+    if not bound:
+        return False
+    return not (root and isinstance(bound, str) and os.path.realpath(bound) == os.path.realpath(root))
+
+
 def conflict(slug, others):
     # A key is the file's own text: one that is no slug is never printed, and
     # --forget would not take it.
@@ -916,13 +926,15 @@ def publish(page, body, facts):
             if slug not in reg:
                 write(os.path.join(maps, page_name(reg, slug)), doc("Talos map: " + slug, scrub(body), refresh=True))
             raise conflict(slug, others)
-        # A participating run in a second clone must not retarget this home's
-        # dashboard/settings or replace its saved fallback with the other clone.
-        # An explicit map command can still register a checkout as before.
-        if os.environ.get("TALOS_FLEET_DIR") and os.environ.get("TALOS_RUN_PID"):
-            previous = reg.get(slug)
-            if isinstance(previous, dict) and previous.get("root") and previous["root"] != a.root:
+        # An automatic redraw in a second clone must not move the binding: the
+        # registered clone's run would stop and this one would gain its
+        # settings. Only an explicit `map` outside a run may move a binding.
+        if a.root and bound_elsewhere(reg.get(slug), a.root):
+            if not a.rebind:
                 return
+            if os.environ.get("TALOS_RUN_PID"):
+                raise RegistryRefused("%s is registered to another checkout, and a run may not move it. "
+                                      "Outside the run, map again from the checkout to register." % slug)
         fname = page_name(reg, slug)
         path = os.path.join(maps, fname)
         write(path, doc("Talos map: " + slug, scrub(body), refresh=True))
@@ -961,6 +973,7 @@ def main(argv):
         ap.add_argument("--" + k, default="")
     ap.add_argument("--missing-titles", action="store_true")
     ap.add_argument("--publish-lane", action="store_true")
+    ap.add_argument("--rebind", action="store_true")
     ap.add_argument("--forget", default=None)
     a = ap.parse_args(argv)
     if a.forget is not None:

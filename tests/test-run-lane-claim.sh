@@ -68,7 +68,8 @@ lanes_fixture() {
     git -C "$LANES/lane$_i" commit -q -m init
     : > "$LANES/lane$_i/.talos-lane-home"
   done
-  cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "run": {"lanes_dir": "'"$LANES"'"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
+  # Rescue fixtures create origin/main regardless of the host's init.defaultBranch.
+  cfg_json '{"vcs": {"provider": "github"}, "base_branch": "main", "issues": {"max_parallel": 1}, "run": {"lanes_dir": "'"$LANES"'"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
   printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 }
 lane() { (cd "$LANES/lane$1" && pwd -P); }

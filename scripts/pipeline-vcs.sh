@@ -2958,7 +2958,7 @@ def load_trust():
 def identity_refused():
     # CURRENT_USER_REFUSED=1: the GET /user lookup ran and was refused (an
     # Actions GITHUB_TOKEN, a GitHub App token) or answered with no login.
-    return os.environ.get('CURRENT_USER_REFUSED', '') == '1'
+    return os.environ.get('CURRENT_USER_REFUSED', '') in ('1', 'failed')
 
 def author_check_enforced(verify, trusted):
     # True when the author check must run: a non-empty trust set, or a refused
@@ -3007,18 +3007,24 @@ def is_talos_comment(body):
     return '<!-- talos:' in body or body.lstrip().startswith('**Agent:**')
 
 def spec_gate(comments):
-    if not any('spec: generation=' in (c.get('body') or '') for c in comments):
+    spec = any('spec: generation=' in (c.get('body') or '') for c in comments)
+    # With no generation, a QA FAIL alone still spends the PASS before it.
+    if not spec and not any('talos:qa-verdict ' in (c.get('body') or '') for c in comments):
         return None
     sys.path.insert(0, os.environ['SPEC_SCRIPT_DIR'])
     from talos_spec import Judgments
     verify, trusted = load_trust()
     # An unresolved login could hide the stamp while an older approver is
     # explicitly trusted. Only a refused lookup may use the list alone.
-    if verify and (not trusted or (not os.getenv('CURRENT_USER') and not identity_refused())):
+    if verify and os.getenv('CURRENT_USER_REFUSED') == 'failed':
+        sys.exit('pipeline-vcs: cannot verify judgments: login lookup failed')
+    if spec and verify and (not trusted or (not os.getenv('CURRENT_USER') and not identity_refused())):
         raise ValueError('cannot verify the spec generation')
     def rows(body):
         return strip_footer(body).replace('\r\n', '\n').rstrip().split('\n')
-    return Judgments(comments, set(trusted) if verify else None, rows)
+    # No trust set (never so with a generation): any author's FAIL counts, as
+    # any author's PASS does; a reader that rejects every author still does.
+    return Judgments(comments, set(trusted) if verify and trusted else None, rows)
 TALOS_PY_Vt4wQ9nHc2Rz
 }
 
@@ -3169,13 +3175,14 @@ _vcs_shared_print_current_user() {
 # _vcs_shared_reader_identity <verify_authors> <resolver-cmd> [args...]
 #   For the readers that take a trust set (read-attempt, check-approval-sha):
 #   sets _RID_USER (the login, or empty) and _RID_REFUSED (1 when the lookup
-#   ran and was refused or returned something that is not a login, else
-#   empty). Nothing is looked up unless <verify_authors> is "true".
+#   was refused or returned no valid login, failed for a transport or server
+#   error, else empty). Only a definite refusal can narrow spec/QA trust.
 _vcs_shared_reader_identity() {
-  local _ri_verify="$1"; shift
+  local _ri_verify="$1" _ri_rc=0; shift
   _RID_USER=""; _RID_REFUSED=""
   [ "$_ri_verify" = "true" ] || return 0
-  _RID_USER="$(_vcs_shared_current_user fail-open "$@")" || _RID_REFUSED=1
+  _RID_USER="$(_vcs_shared_current_user fail-open "$@")" || _ri_rc=$?
+  case "$_ri_rc" in 0) ;; 4) _RID_REFUSED=failed ;; *) _RID_REFUSED=1 ;; esac
   return 0
 }
 
@@ -4605,7 +4612,8 @@ if os.environ.get('EVIDENCE_LIST') == 'true':
         sys.exit(1)
     for label, role in APPROVAL_LABELS.items():
         if label in label_names:
-            state = 'missing' if gate and gate.epoch and role != 'docs' and not find_marker(role)[0] else 'present'
+            strict = gate and role != 'docs' and (gate.epoch or gate.failed(role))
+            state = 'missing' if strict and not find_marker(role)[0] else 'present'
         else:
             _, line = find_marker(role)
             state = 'lost' if line == f'<!-- talos:approval sha={head} role={role} -->' else 'missing'
@@ -15051,14 +15059,6 @@ _vcs_hand_pr_opened() {
 #     comment exists for the role being labelled; exit 1 if absent (label not applied).
 #
 # --require-marker is stripped from ARGS so provider functions never see it.
-# _has_whole_approval_marker <sha> <role> -- comment text on stdin. Exit 0 only
-# when some line, trimmed, IS the whole marker comment (#449). A substring match
-# also counted a comment that merely quoted the marker mid-line (`> <!-- talos:
-# approval ... -->`, or prose about it), so the warning stayed silent.
-_has_whole_approval_marker() {
-  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-    | grep -qxF "<!-- talos:approval sha=$1 role=$2 -->"
-}
 # _vcs_label_role <approval-label> -- the role that earns it; nothing for any other label.
 _vcs_label_role() {
   case "$1" in
@@ -15069,32 +15069,29 @@ _vcs_label_role() {
 # _vcs_stamped_roles <pr> -- on one line, the roles with a whole approval marker
 # comment at the PR's current head. Non-zero when the PR cannot be read.
 _vcs_stamped_roles() {
-  local _sr_data _sr_sha _sr_comments _sr_role _sr_out=""
+  local _sr_data
   _vcs_pr_id_numeric "$1" || return 1
   _gh_init
   _sr_data="$(_gh_marker_data "$1" 2>/dev/null)" || return 1
-  _sr_sha="$(printf '%s' "$_sr_data" | _gh_field headRefOid)"
-  [ -n "$_sr_sha" ] || return 1
-  _sr_comments="$(
-    if [[ "$_sr_data" = *'spec: generation='* ]]; then _vi_trust_load _gh_user_login; fi
+  (
+    if [[ "$_sr_data" = *'spec: generation='* || "$_sr_data" = *'talos:qa-verdict '* ]]; then _vi_trust_load _gh_user_login; fi
     SPEC_SCRIPT_DIR="$SCRIPT_DIR" python3 -I -B -c "$(_vcs_shared_trust_py)"'
 import json, re, sys
-comments = json.load(sys.stdin).get("comments", [])
-gate = spec_gate(comments)
-for c in comments:
-    body = c.get("body") or ""
-    if gate and gate.epoch:
-        body = body_last_line(body)
-        marker = re.fullmatch(r"<!-- talos:approval sha=[0-9a-f]{40} role=([a-z]+) -->", body)
-        if not marker or not gate.allows(c, marker[1]):
-            continue
-    print(body)
+data = json.load(sys.stdin)
+head = data.get("headRefOid")
+if not head:
+    sys.exit(1)
+gate = spec_gate(data["comments"])
+roles = set()
+for c in data["comments"]:
+    # Match the exact final line (#449), never a quote or a stamp embedded
+    # in a later verdict. Keep the comment and its judgment together.
+    marker = re.fullmatch(r"<!-- talos:approval sha=(\S+) role=([a-z]+) -->", body_last_line(c.get("body") or ""))
+    if marker and marker[1] == head and (not gate or gate.allows(c, marker[2])):
+        roles.add(marker[2])
+print(" ".join(sorted(roles)))
 ' <<< "$_sr_data"
-  )" || return 1
-  for _sr_role in qa reviewer security adversarial docs; do
-    printf '%s\n' "$_sr_comments" | _has_whole_approval_marker "$_sr_sha" "$_sr_role" && _sr_out="$_sr_out $_sr_role"
-  done
-  echo "$_sr_out"
+  )
 }
 # _vcs_label_stamped <approval-label> <stamped-roles> -- 0 when the label's role is among them.
 _vcs_label_stamped() {
@@ -15390,6 +15387,7 @@ _pa_clear_qa_block() {
     _cb_user="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user ${REPO:+--repo "$REPO"} 2>/dev/null)" || _cb_rc=$?
     [ "$_cb_rc" -eq 0 ] || _cb_user=""
     [ "$_cb_rc" -ne 3 ] || _cb_refused=1
+    [ "$_cb_rc" -ne 4 ] || return 1
   fi
   _cb_armed="$(printf '%s' "$1" | SPEC_SCRIPT_DIR="$SCRIPT_DIR" PA_SHA="$2" TRUSTED_AUTHORS="$_cb_trusted" VERIFY_AUTHORS="$_cb_verify" CURRENT_USER="$_cb_user" CURRENT_USER_REFUSED="$_cb_refused" TALOS_CFG="$_TALOS_CFG" python3 -I -B -c "$(_vcs_shared_trust_py)
 import json, os, sys
@@ -15588,15 +15586,17 @@ _vcs_judged_head() {
 # #1744: the same invalidation applies to normal idempotence, a lost-label
 # repair and retries of an interrupted same-head dispatch. A fresh call must
 # present the generation it saw at stage start, never inherit one from here.
+# With no generation, a trusted QA FAIL and a trusted QA PASS each end the other:
+# neither is a duplicate of one from before its opposite.
 _vcs_spec_duplicate() (
   case "$1" in
-    *'spec: generation='*)
+    *'spec: generation='* | *'talos:qa-verdict '* | *'talos:approval '*)
       _vi_trust_load _vcs_pa_login
       TALOS_COMMENT_HEADER="$(cfg comments.header)"
       export TALOS_COMMENT_HEADER ;;
   esac
   SPEC_SCRIPT_DIR="$SCRIPT_DIR" python3 -I -B -c "$(_vcs_shared_trust_py)"'
-import json, sys
+import json, re, sys
 marker, role, recover, epoch = sys.argv[1:]
 try:
     comments = json.load(sys.stdin)["comments"]
@@ -15605,12 +15605,27 @@ except (ValueError, KeyError, TypeError):
 gate = spec_gate(comments)
 if role != "docs" and recover != "1" and epoch != (gate.epoch if gate else ""):
     sys.exit("pipeline-vcs: spec changed since dispatch; dispatch again")
+verify, trusted = load_trust()
+approval = re.compile(r"<!-- talos:approval sha=[0-9a-f]+ role=" + re.escape(role) + r" -->")
+posting_pass = approval.fullmatch(marker)
+found = False
 for c in reversed(comments):
-    if body_last_line(c.get("body") or "") == marker and (not gate or gate.allows(c, role)):
-        print("found")
-        break
-else:
-    print("none")
+    last = body_last_line(c.get("body") or "")
+    if last != marker and not (posting_pass and approval.fullmatch(last)):
+        continue
+    if gate and not gate.allows(c, role):
+        continue
+    if verify:
+        if os.getenv("CURRENT_USER_REFUSED") == "failed" or (not trusted and last == marker):
+            sys.exit("pipeline-vcs: cannot verify verdict author: check login or markers.trusted_authors")
+        author = c.get("author")
+        if not isinstance(author, dict) or author.get("login") not in trusted:
+            continue
+    # As in check-approval-sha, a newer trusted approval supersedes the
+    # earlier one even if the branch has since returned to the old SHA.
+    found = last == marker
+    break
+print("found" if found else "none")
 ' "$2" "$3" "$4" "${_judged_epoch:-}" <<< "$1"
 )
 
@@ -16190,7 +16205,10 @@ with open(sys.argv[1]) as f:
     *) echo "pipeline-vcs: post-verdict: could not parse PR #$_pv_n comments for duplicate check" >&2; exit 1 ;;
   esac
 
-  printf '\n%s\n' "$_pv_marker" >> "$_pv_tmpfile"
+  # The judged line only counts directly above the marker (talos_spec.py). The
+  # digest drops trailing whitespace, so it is the same with or without the gap.
+  [ -n "$_judged_epoch" ] || printf '\n' >> "$_pv_tmpfile"
+  printf '%s\n' "$_pv_marker" >> "$_pv_tmpfile"
 
   _pv_out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" comment-pr "$_pv_n" --body-file "$_pv_tmpfile" 2>&1)" || {
     echo "pipeline-vcs: post-verdict: comment-pr failed for PR #$_pv_n: ${_pv_out:0:300}" >&2

@@ -17,6 +17,7 @@
 #       refused and left as it is; a failed write leaves no temp file
 #   ORIGIN a changed origin never adds a second slug for a checkout or takes over
 #       another checkout's entry; map --forget is the way out; clones still work
+#   CLONES an automatic redraw never moves an entry to another clone; map does
 # AC7 and AC10 are prose (a 10 s wait and the doc wording).
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -330,5 +331,31 @@ R3="$(checkout "$FX/r3" acme/new)" || exit 1
 tmap "$R3" > /dev/null; RC=$?
 assert_eq "0 acme/new acme/two" "$RC $(slugs "$HR")" "ORIGIN a second clone maps with one entry for the slug"
 assert_eq "\"$R3\"" "$(reg "$HR" acme/new 'e["root"]')" "ORIGIN an explicit map in the clone registers that clone, as before"
+
+# ── CLONES: only an explicit map moves an entry between two clones ───────────
+# r1 and r3 are both clones of acme/new, and the entry is r3's. `direct` has the
+# environment of a skill-driven stage's redraw; TALOS_RUN_PID makes it a run's.
+BEFORE="$(cksum < "$RREG")"; PAGE3="$(cksum < "$HR/maps/acme-new.html")"
+ERR="$(TALOS_RUN_PID=$$ direct "$R1")"; RC=$?
+assert_eq "0:" "$RC:$ERR" "CLONES a run's redraw in the other clone is no failure"
+assert_eq "$BEFORE $PAGE3" "$(cksum < "$RREG") $(cksum < "$HR/maps/acme-new.html")" "CLONES and leaves the entry and its page alone"
+ERR="$(direct "$R1")"; RC=$?
+assert_eq "0:" "$RC:$ERR" "CLONES a skill-driven redraw in the other clone is no failure"
+assert_eq "$BEFORE $PAGE3" "$(cksum < "$RREG") $(cksum < "$HR/maps/acme-new.html")" "CLONES and leaves the entry and its page alone too"
+OUT="$(cd "$R1" && TALOS_RUN_PID=$$ TALOS_HOME="$HR" bash "$TALOS" map 2> "$SANDBOX/err")"; RC=$?
+assert_eq "1:stop reason=map-failed" "$RC:$OUT" "CLONES map inside a run does not claim to have moved the entry"
+assert_contains "$(cat "$SANDBOX/err")" "registered to another checkout" "CLONES and says why"
+assert_eq "$BEFORE" "$(cksum < "$RREG")" "CLONES the entry is still the registered clone's"
+
+rm -f "$HR/maps/acme-new.html"
+ln -s "$R3" "$FX/r3-link"
+TALOS_RUN_PID=$$ direct "$FX/r3-link" > /dev/null
+assert_file_exists "$HR/maps/acme-new.html" "CLONES the registered clone's own run still redraws, by any path to it"
+
+mv "$R3" "$FX/r3-gone"
+TALOS_RUN_PID=$$ direct "$R1" > /dev/null
+assert_not_contains "$(reg "$HR" acme/new 'e["root"]')" "$R1" "CLONES a missing checkout's entry is not taken over by a redraw"
+tmap "$R1" > /dev/null; RC=$?
+assert_eq "0 \"$R1\"" "$RC $(reg "$HR" acme/new 'e["root"]')" "CLONES an explicit map moves it"
 
 finish

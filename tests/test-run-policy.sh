@@ -199,6 +199,54 @@ accepted 'recovered registry'
 assert_eq '600 acme/renamed' "$(registry_state)" 'recovered registry: the next write makes it private again'
 git remote set-url origin git@github.com:acme/widget.git
 
+# Two clones of one repository share this home. The second runs, and redraws the
+# map, while the registered one is inside a stage: the first keeps its binding.
+rm -f "$user" "$registry"
+reset_stubs; LEASE_RESET
+bound_root() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["acme/widget"]["root"])' "$registry" 2>&1; }
+here="$(pwd -P)"; clone="$HOME/clone"
+git clone -q "$here" "$clone" || exit 1
+git -C "$clone" remote set-url origin git@github.com:acme/widget.git
+clone="$(cd "$clone" && pwd -P)"
+cp "$SANDBOX/talos.pipeline.json" "$clone/talos.pipeline.json"
+registry_command
+assert_eq "0 $here" "$RC $(bound_root)" 'clones: an explicit map binds the first clone'
+printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
+cat > "$STUB_DIR/hook.validator.1" <<'HOLD'
+echo ready > "$HOME/started"
+read -r -t 60 _ < "$HOME/release" || exit 1
+HOLD
+exec 7<>"$HOME/started" 8<>"$HOME/release"
+bash "$RUN" run --issue 9 --max-iterations 1 > "$HOME/first.out" 2> "$HOME/first.err" & first=$!
+second=not-run
+if read -r -t 30 _ <&7; then
+  (
+    cd "$clone" || exit 1
+    export STUB_DIR="$HOME/clone-stub" PIPELINE_CONFIG="$clone/talos.pipeline.json"
+    mkdir -p "$STUB_DIR"
+    sed 's/\[9\]/[10]/' "$SANDBOX/stub/collect.json" > "$STUB_DIR/collect.json"
+    sed 's/"number": 9/"number": 10/' "$SANDBOX/stub/view-issue.9" > "$STUB_DIR/view-issue.10"
+    printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
+    bash "$RUN" run --issue 10 --max-iterations 1 > "$HOME/second.out" 2> "$HOME/second.err"
+  )
+  second=$?
+fi
+assert_eq "0 $here" "$second $(bound_root)" 'clones: the second run succeeds and leaves the binding with the first'
+assert_contains "$(cat "$HOME/clone-stub/journal" 2>/dev/null)" 'post_stage validator validator 10 --verdict CONFIRMED' 'clones: the second verdict is accepted'
+assert_not_contains "$(cat "$HOME/second.out" "$HOME/second.err" 2>/dev/null)" 'map-failed' 'clones: a redraw that keeps the binding is no failure'
+echo resume >&8
+wait "$first"; RC=$?
+exec 7>&- 8>&-
+assert_eq "0 $here" "$RC $(bound_root)" 'clones: the first run finishes, still bound'
+assert_contains "$(journal)" 'post_stage validator validator 9 --verdict CONFIRMED' 'clones: the first verdict is accepted'
+assert_not_contains "$(cat "$HOME/first.out" "$HOME/first.err")" 'config-unreadable' 'clones: the first run never loses its policy'
+( cd "$clone" && PIPELINE_CONFIG="$clone/talos.pipeline.json" bash "$RUN" map ) > /dev/null 2>&1; RC=$?
+assert_eq "0 $clone" "$RC $(bound_root)" 'clones: an explicit map still moves the binding'
+project_settings acme/widget
+registry_run
+stopped 'clone remapped away'
+assert_eq "$clone" "$(bound_root)" 'clones: a refused run does not take the binding back'
+
 # The real collect under the driver's own pin, vcs.repo and PIPELINE_REPO unset.
 # Its answer is recorded; the canned state still routes the pass.
 rm -f "$user" "$registry"

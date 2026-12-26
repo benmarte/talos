@@ -10,6 +10,11 @@ import sys
 REVIEWS = ('reviewer', 'security', 'adversarial')
 GENERATION = re.compile(r'spec: generation=([a-f0-9]{32})')
 RETAINED = re.compile(r'spec: retained=(reviewer|security|adversarial):([a-f0-9]{64})')
+QA_FAIL = re.compile(r'<!-- talos:qa-verdict sha=[a-f0-9]{40} digest=[a-f0-9]{64} -->')
+# Either QA verdict as the whole last line; group 1 is set for a PASS. The FAIL
+# before #1109 carried no digest.
+QA_VERDICT = re.compile(r'<!-- talos:(?:qa-verdict sha=[a-f0-9]{40}(?: digest=[a-f0-9]{64})?'
+                        r'|approval sha=[a-f0-9]+ (role=qa)) -->')
 
 
 def author(comment):
@@ -34,6 +39,8 @@ class Judgments:
         self.epoch = ''
         self.retained = {}
         self.latest = {}
+        self.qa_kinds = set()
+        self.qa_run = []
         for c in reversed(comments):
             body = c.get('body') or ''
             if '<!-- talos:spec -->' not in body or not self.trusts(c):
@@ -54,6 +61,32 @@ class Judgments:
             break
         if self.epoch:
             self._index(comments)
+        else:
+            self._index_qa(comments)
+
+    def _index_qa(self, comments):
+        """With no generation, thread order decides between QA's verdicts.
+
+        qa_run is the trailing run of trusted verdicts of one kind: a PASS that
+        a FAIL follows is spent, and so is a FAIL that a PASS follows.
+        """
+        kind = None
+        for c in comments:
+            body = c.get('body') or ''
+            if '<!-- talos:' not in body or not self.trusts(c):
+                continue
+            m = QA_VERDICT.fullmatch(self.lines(body)[-1].strip())
+            if not m:
+                continue
+            if kind != ('pass' if m[1] else 'fail'):
+                kind = 'pass' if m[1] else 'fail'
+                self.qa_run = []
+            self.qa_kinds.add(kind)
+            self.qa_run.append(c)
+
+    def failed(self, role):
+        """A trusted QA FAIL, and no generation: only a later PASS counts."""
+        return role == 'qa' and 'fail' in self.qa_kinds
 
     @staticmethod
     def finding(body, header):
@@ -69,8 +102,19 @@ class Judgments:
         """Unlike recovery, QA's block ownership needs the sequence of verdicts."""
         if not self.epoch:
             return True
-        rows = self.lines(c.get('body') or '')
-        return len(rows) >= 2 and rows[-2] == 'spec: judged=' + self.epoch
+        return self.judged(self.lines(c.get('body') or ''))
+
+    def judged(self, rows):
+        """The judged line sits directly above the marker, for every approval.
+
+        post-verdict once left one blank line between them. Only its own digest
+        marker, always a FAIL, is still read that way: it can revoke a PASS, and
+        nothing written with the gap can grant one.
+        """
+        line = 'spec: judged=' + self.epoch
+        if rows[-2:-1] == [line]:
+            return True
+        return rows[-3:-1] == [line, ''] and QA_FAIL.fullmatch(rows[-1].strip()) is not None
 
     def _index(self, comments):
         # Recovery, including a duplicate post, must not reach back past a
@@ -95,16 +139,23 @@ class Judgments:
                 continue
             else:
                 continue
-            if len(rows) >= 2 and rows[-2] == 'spec: judged=' + self.epoch:
+            if self.judged(rows):
                 self.latest[role] = c
 
     def trusts(self, c):
         return self.trusted is None or author(c) in self.trusted
 
     def allows(self, c, role):
-        if role == 'docs' or not self.epoch:
+        if role == 'docs':
             return True
-        return self.latest.get(role) is c
+        if self.epoch:
+            return self.latest.get(role) is c
+        if role != 'qa' or any(c is v for v in self.qa_run):
+            return True
+        # Outside the run only a verdict nothing trusted ever contradicted
+        # keeps the legacy reading (loose markers, any author's duplicate).
+        last = self.lines(c.get('body') or '')[-1].strip()
+        return ('pass' if last.startswith('<!-- talos:qa-verdict ') else 'fail') not in self.qa_kinds
 
     def rotate(self, comments, head, header, keys):
         from talos_review import coverage

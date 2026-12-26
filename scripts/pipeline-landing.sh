@@ -413,6 +413,59 @@ _landing_recover() {
   _landing_settle "$other" || _landing_unrelated "${1:-}"
 }
 
+# Proof of an ordinary landing in progress: another live process owns the base
+# lock, and the record, when there is one, can be read. Anything less is no
+# reason to wait: the caller stops.
+_landing_held() {
+  local holder=""
+  IFS= read -r holder 2>/dev/null < "$_LAND_LOCK.lock.d/pid" || return 1
+  [[ "$holder" =~ ^([1-9][0-9]*):. ]] || return 1
+  holder="${BASH_REMATCH[1]}"
+  [ "$holder" != "$$" ] && kill -0 "$holder" 2>/dev/null || return 1
+  if [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ]; then _landing_read; fi
+}
+
+# _landing_lock <the run's --issue or empty> [<pr> <issue>]: take the base lock at
+# the start of an image or, with a PR, right before its merge. 0: held. 1 (start
+# only): not held, and this run can go on without it. A targeted run never waits
+# here. An untargeted one ends on `action=wait reason=landing-busy`, as nothing of
+# its own was sent; under --wait-retry it first sleeps five times, from 30 s
+# doubling, and a stop request ends each sleep. A merge that waited is gated again
+# in a new image, never sent on the old answer, and its pass is counted, so
+# --max-iterations bounds the repeats. Uses the run's _iter and _max.
+_landing_lock() {
+  local miss=0 try=0
+  until _lock_acquire "$_LAND_LOCK" "$miss" 2>/dev/null; do
+    if [ -n "$1" ]; then
+      if [ -z "${2:-}" ] && _landing_unrelated "$1"; then return 1; fi
+      _talos_stop "merge-failed recovery=busy"
+    fi
+    if [ -z "${2:-}" ]; then
+      [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ] || return 1   # settled meanwhile
+    fi
+    if ! _landing_held; then
+      # The lock can change hands between the two reads: look once more.
+      [ "$miss" -eq 0 ] || _talos_stop "merge-failed recovery=busy"
+      miss=1
+      continue
+    fi
+    miss=0
+    if [ "${_RUN_ON_WAIT:-}" != retry ] || [ "$try" -eq 5 ]; then
+      _talos_emit stop "action=wait reason=landing-busy${2:+ pr=$2 issue=$3}"
+      _talos_end
+    fi
+    if [ "$try" -eq 0 ] && [ -n "${2:-}" ]; then
+      _talos_lease release-own "$3" >/dev/null 2>&1 || _talos_warn lease-release-failed "issue=$3"
+    fi
+    try=$((try + 1))
+    _talos_run_read_wait landing-busy "$try" "${3:-}"
+  done
+  if [ -n "${2:-}" ] && [ "$try" -gt 0 ]; then
+    _lock_release "$_LAND_LOCK"
+    _talos_run_continue "$_max" "$_iter"
+  fi
+}
+
 _landing_settle() {
   local m held="" rc=0
   [ "$_LAND_PID" = "$$" ] || [ "$_LAND_PID" = "${TALOS_RUN_PID:-}" ] || ! _talos_lease_pid_live "$_LAND_PID" || return 1
