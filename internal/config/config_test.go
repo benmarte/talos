@@ -1147,3 +1147,83 @@ func TestDeepNestingIsBounded(t *testing.T) {
 	want(t, c, "agents.model", "m", "repo")
 	wantWarnings(t, c, 1, "is nested too deeply")
 }
+
+func TestOperatorCommand(t *testing.T) {
+	s := newSandbox(t)
+	s.git("init", "-q")
+	s.register("o/r")
+	s.user(`{"agents":{"runner_cmd":"a | b","roles":{"qa":{"runner_cmd":"c | d"}},"profiles":{"p":{"runner_cmd":"e | f"}}},
+		"projects":{"o/r":{"agents":{"runner_cmd":"g | h"}},"o/x":{"agents":{"runner_cmd":"i | j"}}}}`)
+	s.project(`{"agents":{"runner_cmd":"k | l"},"projects":{"o/r":{"agents":{"runner_cmd":"m | n"}}}}`)
+	c, err := Load(context.Background(), s.repo, s.environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]bool{"a | b": true, "c | d": true, "e | f": true, "g | h": true,
+		"i | j": false, "k | l": false, "m | n": false, "a | b ": false, "": false} {
+		if got := c.OperatorCommand(text); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+	// A file that others can write is nobody's word.
+	if err := os.Chmod(s.userFile(), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(context.Background(), s.repo, s.environ()); err == nil && c.OperatorCommand("a | b") {
+		t.Error("a file that anyone can write approves a command")
+	}
+}
+
+func TestReadGuard(t *testing.T) {
+	const user = `{"projects":{"o/r":{"limits":{"tokens_per_issue":1000}},"o/x":{"limits":{"tokens_per_issue":999999}}}}`
+	project := []byte(`{"agents":{"runner":"custom","runner_cmd":"a | b"}}`)
+	for name, tc := range map[string]struct {
+		edit                   func(s *sandbox)
+		state                  string
+		sameDigest, sameValues bool
+	}{
+		"nothing":              {func(s *sandbox) {}, "ok", true, true},
+		"another project":      {func(s *sandbox) { s.user(strings.Replace(user, "999999", "5", 1)) }, "ok", true, true},
+		"its own limit":        {func(s *sandbox) { s.user(strings.Replace(user, "1000", "5", 1)) }, "ok", false, false},
+		"repointed":            {func(s *sandbox) { s.register("o/x") }, "ok", false, false},
+		"not in the list":      {func(s *sandbox) { s.write(s.home+"/.talos/maps/index.json", `{}`) }, "noslug", false, false},
+		"loosened":             {func(s *sandbox) { os.Chmod(s.userFile(), 0o620) }, "untrusted", false, false},
+		"the command approved": {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"runner_cmd":"a | b"}}`) }, "ok", true, false},
+		"approved in advance":  {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"profiles":{"p":{"runner_cmd":"x; y"}}}}`) }, "ok", true, false},
+		"an unused profile":    {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"profiles":{"p":{"runner_cmd":"x"}}}}`) }, "ok", true, true},
+	} {
+		s := newSandbox(t)
+		s.git("init", "-q")
+		s.register("o/r")
+		s.user(user)
+		view := func() GuardView {
+			t.Helper()
+			v, err := ReadGuard(context.Background(), s.repo, s.environ(), project, s.userFile())
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return v
+		}
+		before := view()
+		tc.edit(s)
+		after := view()
+		if before.State != "ok" || after.State != tc.state || (after.Digest == before.Digest) != tc.sameDigest || (after.Settings == before.Settings) != tc.sameValues {
+			t.Errorf("%s: %+v, then %+v", name, before, after)
+		}
+	}
+}
+
+// A stage of a driven run may not approve a shell command either.
+func TestSealedRunStopsAtAnApproval(t *testing.T) {
+	for _, own := range []string{`{"agents":{"runner_cmd":"a | b"}}`, `{"agents":{"profiles":{"p":{"runner_cmd":"x; y"}}}}`} {
+		s := newRun(t)
+		s.user(`{}`)
+		s.project(`{"agents":{"runner":"custom","runner_cmd":"a | b"}}`)
+		s.enter(s.pin("main"))
+		if s.load().OperatorCommand("a | b") {
+			t.Error("the repository approved its own command")
+		}
+		s.user(own)
+		s.loadFails(ExitUnreadable, "run-policy-input-changed")
+	}
+}

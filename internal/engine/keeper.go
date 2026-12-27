@@ -88,6 +88,23 @@ func (e *Engine) startStamp(ctx context.Context, role string, pr int) (bookkeepi
 	return bookkeeping.StageStart{Head: j.Head, Dispatch: evidence(ctx).pin.ID, Epoch: j.Epoch}, nil
 }
 
+// createIssue hands the text over in a file of its own. The keeper names stdin,
+// as every verb with a --body-file may, but create-issue takes the name of a
+// file on every host: "-" would be one called that.
+func (c keeperClient) createIssue(ctx context.Context, args []string, body []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "talos-issue-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	args = slices.Clone(args)
+	args[1] = filepath.Join(dir, "body.md")
+	if err := os.WriteFile(args[1], body, 0o600); err != nil {
+		return nil, err
+	}
+	return c.e.Gate.Do(ctx, "create-issue", args, nil)
+}
+
 // The checkout-wide gate deliberately has no driver's dispatch in its options.
 // Post the two structured judgments through its typed methods, rechecking the
 // receipt at the boundary. Everything else, including manual writes, uses Do.
@@ -111,6 +128,9 @@ func (c keeperClient) Do(ctx context.Context, verb string, args []string, body [
 		if (verb == "label-issue" || verb == "label-pr") && c.e.Warn != nil && c.e.filePlan() {
 			// The write succeeds without a label: say where the state is.
 			ctx = provider.WithNotices(ctx, c.e.Warn)
+		}
+		if verb == "create-issue" && len(args) > 1 && args[1] == "-" {
+			return c.createIssue(ctx, args, body)
 		}
 		return c.e.Gate.Do(ctx, verb, args, body)
 	}

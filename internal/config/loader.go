@@ -675,7 +675,7 @@ func (l *loader) loadLayers(projectPath, userPath string) layers {
 	user := l.loadUser(userPath, projectPath)
 	files := deepMerge(deepMerge(user, project), l.userProject)
 	if l.run != nil {
-		files = l.mergeRun(files)
+		files = l.mergeRun(files, user)
 	}
 	return layers{project: project, user: user, files: files}
 }

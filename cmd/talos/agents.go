@@ -165,6 +165,9 @@ func agentsCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		var stop *prompt.Stop
 		if errors.As(err, &stop) {
 			fmt.Fprintln(stderr, "agents:", stop.Reason)
+			if stop.Reason == "runner-command-invalid" && stop.Err != nil {
+				fmt.Fprintln(stderr, "agents:", stop.Err)
+			}
 			return stop.Code
 		}
 		return agentError(stderr, err)

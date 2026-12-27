@@ -414,6 +414,14 @@ func (c *Config) ProfileView(name string) (*Config, string) {
 	return &Config{merged: root, profile: c.profile, sealed: c.sealed}, c.profile.states[name].reason
 }
 
+// OperatorCommand reports whether the user-level file holds text as a runner_cmd,
+// at its top level or in the section for this checkout. That file is the
+// operator's own and no one else can write it, or the load has refused it. A
+// repository's file can ask for any command but never makes it the operator's.
+func (c *Config) OperatorCommand(text string) bool {
+	return text != "" && (slices.Contains(runnerCommands(c.user), text) || slices.Contains(runnerCommands(c.userProject), text))
+}
+
 // String keeps a Config that is printed by accident from showing its values.
 func (c *Config) String() string { return "config.Config{...}" }
 

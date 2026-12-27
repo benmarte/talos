@@ -708,10 +708,11 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	// QA or a judgment receipt when every provider is already blocked.
 	ask := runner.Request{Role: req.Role, Issue: req.Issue, Dir: dir, Env: e.Env, Driven: true, Detached: detached,
 		Restamp: req.Shape == prompt.Restamp, Models: models, NativeProgram: program, CheckPolicy: check, Stderr: stderr}
-	if primary.Runner == runner.Custom {
-		if _, err := runner.ParseTemplate(primary.Command); err != nil {
-			return x, &prompt.Stop{Reason: "runner-command-invalid", Code: 1, Err: err}
+	if err := primary.CheckCommand(); err != nil {
+		if e.Warn != nil {
+			e.Warn("warn reason=runner-command-invalid role=" + req.Role + " msg=" + err.Error())
 		}
+		return x, &prompt.Stop{Reason: "runner-command-invalid", Code: 1, Err: err}
 	}
 	common, err := events.CommonDir(dir)
 	if err != nil {

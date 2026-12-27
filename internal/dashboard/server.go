@@ -22,6 +22,7 @@ import (
 
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/settings"
 )
 
 const (
@@ -38,6 +39,7 @@ type dashboard struct {
 	settings        http.Handler
 	editor          http.Handler
 	projects        projectAccess
+	unlisted        *settings.Project // this checkout, when only its remote names it
 	info            sessionInfo
 	runs            control.Store
 	stamps          stampCache
@@ -138,6 +140,9 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 		d.bootstrap = owner.bootstrap
 	} else {
 		d.bootstrap = token()
+	}
+	if d.unlisted != nil {
+		opt.repair = "/project/" + d.unlisted.Slug
 	}
 	if err := opt.announce(out, host, d.bootstrap); err != nil {
 		return err

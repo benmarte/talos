@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/benmarte/talos/internal/config"
@@ -33,6 +35,17 @@ func ResolveConfig(c *config.Config) (Config, error) {
 		}
 		agents.Unusable = reason
 		out.Profiles[name] = agents
+	}
+	for _, view := range append(slices.Collect(maps.Values(out.Profiles)), active) {
+		commands := []string{view.RunnerCmd}
+		for _, role := range view.Roles {
+			commands = append(commands, role.RunnerCmd)
+		}
+		for _, text := range commands {
+			if c.OperatorCommand(text) && !slices.Contains(out.Operator, text) {
+				out.Operator = append(out.Operator, text)
+			}
+		}
 	}
 	return out, nil
 }

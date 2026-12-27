@@ -27,6 +27,7 @@ import (
 type projectAccess struct {
 	store    *settings.Store
 	root     string
+	dir      string // where the command ran, for this checkout's settings
 	env      []string
 	other    []string
 	changing sync.Mutex

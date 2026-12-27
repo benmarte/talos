@@ -51,6 +51,7 @@ type Project struct {
 	Path    string // its config file
 	Pointed bool   // the file was named, so its absence is a problem to show
 	Root    string // the checkout; a linked worktree is a checkout of its own
+	Guessed bool   // the checkout's remote gave the slug, so it selects no projects.<slug> section
 }
 
 // Options configures a Store. GlobalPath and Schema are required.
@@ -197,6 +198,9 @@ func (s *Store) Locate(scope Scope, slug, key string) (Location, error) {
 		if repoOnly || userOnly || parts[0] == "projects" {
 			return Location{}, bad(key+" cannot be set per person in one project", key)
 		}
+		if project.Guessed {
+			return Location{}, notListed(key)
+		}
 		out.Key = joinKey(append([]string{"projects", slug}, parts...))
 	case ScopeAll:
 		if repoOnly {
@@ -211,6 +215,12 @@ func (s *Store) Locate(scope Scope, slug, key string) (Location, error) {
 	}
 	out.SHA256 = digest(data)
 	return out, nil
+}
+
+// notListed refuses a projects.<slug> setting for a checkout that only its
+// remote names: a remote is whatever the checkout says, and may be another's.
+func notListed(key string) error {
+	return bad("this checkout is not in the project list yet: repair its file and add it, then set "+key, key)
 }
 
 func projectOf(file string, project *Project) *Project {
@@ -619,6 +629,11 @@ func (s *Store) resolve(slug string) *Project {
 	if s.own != nil && slug == s.own.Slug {
 		own := *s.own
 		found = &own
+		if own.Guessed {
+			entries, _ := s.registry()
+			entry := digObject(entries, slug)
+			found.Guessed = entry == nil || entryText(entry, "root") == "" || realPath(entryText(entry, "root")) != mainCheckout(own.Root)
+		}
 	} else {
 		entries, _ := s.registry()
 		found = projectAt(slug, entries)
@@ -738,10 +753,7 @@ func FindProject(globalPath, dir, fallbackSlug, pointer string) (*Project, error
 			project.Path = filepath.Join(root, configName)
 		}
 	}
-	main := realPath(root)
-	if common, err := commonDir(root); err == nil && filepath.Base(common) == ".git" {
-		main = realPath(filepath.Dir(common))
-	}
+	main := mainCheckout(root)
 	entries, _ := (&Store{globalPath: globalPath}).registry()
 	for _, slug := range newest(entries) {
 		if recorded := entryText(digObject(entries, slug), "root"); recorded != "" && realPath(recorded) == main {
@@ -753,6 +765,14 @@ func FindProject(globalPath, dir, fallbackSlug, pointer string) (*Project, error
 		return nil, errors.New("settings: the map registry does not name this checkout")
 	}
 	return project, nil
+}
+
+// mainCheckout is the checkout that root was cut from, or root itself.
+func mainCheckout(root string) string {
+	if common, err := commonDir(root); err == nil && filepath.Base(common) == ".git" {
+		return realPath(filepath.Dir(common))
+	}
+	return realPath(root)
 }
 
 func realPath(path string) string {
@@ -1539,6 +1559,14 @@ func (s *Store) checkedChanges(ctx context.Context, r *request) ([]Entry, []file
 			return nil, nil, changedOnDisk(r.path(s, one.name))
 		}
 		for _, change := range one.changes {
+			if one.name == "global" && r.project != nil && r.project.Guessed {
+				for _, field := range []string{"key", "to"} {
+					key, _ := dig(change, []string{field}).(string)
+					if parts, ok := splitKey(key); ok && len(parts) > 1 && parts[0] == "projects" && parts[1] == r.project.Slug {
+						return nil, nil, notListed(key)
+					}
+				}
+			}
 			duplicates = duplicates || dig(change, []string{"op"}) == "duplicate_profile"
 		}
 	}

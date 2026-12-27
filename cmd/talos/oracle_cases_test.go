@@ -64,6 +64,7 @@ var (
 	oracleHandoff   = regexp.MustCompile(`(?:\\n|\n    )(?:<|\\u003c)!-- talos:handoff issue=[0-9]+ head=[0-9a-f]{40} --(?:>|\\u003e)`)
 	oracleFailedEnd = regexp.MustCompile(`(?m)^\{[^\n]*"event":"run_end"[^\n]*"line":"reason=[^\n]*\n`)
 	oracleDriver    = regexp.MustCompile(`(?m)^(?:talos(?:\.sh)? run: |note gate= msg=)`)
+	oraclePlanned   = regexp.MustCompile(`(?m)^spend=talos: #8 planner done [^\n]*\n`)
 	oracleScript    = regexp.MustCompile("(?:bash [^ `\n]*/scripts/|\\b)pipeline-(vcs|criteria|verify)\\.sh")
 	oracleInstall   = regexp.MustCompile(`(?m)^Talos (?:scripts|templates|executable): .*\n`)
 	oracleBinding   = regexp.MustCompile(`(TALOS_DISPATCH_ID=|\nPolicy )[0-9a-f-]+`)
@@ -84,6 +85,8 @@ func known(call string, want, got *oracleResult) {
 	got.host = oracleHandoff.ReplaceAllString(got.host, "")
 	// A run that a failed stage ended has its end in the log too.
 	got.events = oracleFailedEnd.ReplaceAllString(got.events, "")
+	// The driver also says on its output what a stage cost (AUDIT83, L1).
+	got.stdout = oraclePlanned.ReplaceAllString(got.stdout, "")
 	// The scripts log a block lifted by hand for every label verb of their own
 	// fix round, though nobody lifted one. Only a person's call is logged here.
 	if strings.HasPrefix(call, "gate fix-round") {
@@ -194,6 +197,14 @@ func TestOracle(t *testing.T) {
 		one(s, t)
 		s.git(t, "checkout", "-q", "feat/issue-7-part")
 	}
+	epic := func(s *oracleSide, t *testing.T) {
+		s.host.issue(8, "Plan it", "A parser and its act path.\n", "epic", "pipeline:confirmed")
+		s.program(t, "stage", "cat >/dev/null\nprintf '%s\\n' PLAN: '1. Add the parser' 'Context: Parse the plan.' '2. Add the act path' 'Context: Create the sub-issues.' 'Depends on: 1'")
+	}
+	planner := oraclePolicy(oracleDirect, object{
+		"pipeline": object{"stages": []string{"validator", "planner", "developer", "reviewer"}},
+		"roles":    object{"planner": true, "pm": false, "qa": false, "docs": false, "security": false},
+		"agents":   object{"runner": "custom", "runner_cmd": "stage"}})
 	const done = " --summary-file .talos-summary"
 	for _, tc := range []struct {
 		name   string
@@ -213,6 +224,7 @@ func TestOracle(t *testing.T) {
 		{"run lane queue", oraclePolicy(oracleQueue), two, []string{"run --lane auto"}, "stop"},
 		{"run issue", oraclePolicy(oracleDirect), unlabelled, []string{"run --issue 7"}, "stop merged pr=19"},
 		{"run stage", oraclePolicy(oracleDirect), one, []string{"run --issue 7"}, "reason=dispatch-failed role=developer"},
+		{"run planner", planner, epic, []string{"run --issue 8 --max-iterations 1"}, "reason=iterations-exhausted max=1"},
 		{"gates", oraclePolicy(oracleDirect), gate, []string{"gate merge 19 7 --head " + strings.Repeat("a", 40), "gate merge 20 8", "gate merge 21 9", "gate merge 22 10", "gate fix-round 7 developer --pr 19"}, ""},
 		{"handoff", oraclePolicy(with(oracleDirect, object{"auto": false})), one, []string{"gate merge 19 7", "post-merge 19 7 --handoff", "next"}, ""},
 		{"sweep", oraclePolicy(oracleDirect), open, []string{"sweep", "sweep"}, "sweep=done"},

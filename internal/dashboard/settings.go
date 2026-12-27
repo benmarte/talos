@@ -25,6 +25,10 @@ type Options struct {
 	SettingsPage bool
 	Managed      bool // CLI singleton; embedded servers never publish credentials.
 	Service      bool
+	// Warn gets the reason why this checkout could not be added to the list.
+	Warn func(error)
+
+	repair string // the page of a checkout that no list and no readable file names
 }
 
 type sessionInfo struct {
@@ -58,33 +62,46 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 		return errors.New("settings require an absolute TALOS_HOME or HOME")
 	}
 	if opt.AllowWrites {
-		if err:=opt.operator();err!=nil{return err}
+		if err := opt.operator(); err != nil {
+			return err
+		}
 	}
 	d.runs.Home = home
 	global := filepath.Join(home, "talos.pipeline.json")
 	// A registry binding takes precedence. Never use a remote URL or arbitrary
 	// directory basename as the name of a projects.<slug> override.
 	var slug string
-	if cfg, err := config.Load(ctx, dir, env); err == nil {
+	cfg, broken := checkoutConfig(ctx, dir, env)
+	if cfg != nil {
 		if repo, _ := cfg.Text("vcs.repo"); laneSlug.MatchString(repo) && filepath.IsLocal(repo) && filepath.Clean(repo) == repo {
 			slug = repo
 		}
 	}
 	project, _ := settings.FindProject(global, dir, slug, vars["PIPELINE_CONFIG"])
-	if project != nil {
+	if project == nil && broken != nil && opt.AllowWrites {
+		// The file that would name this checkout is the one to repair, so the
+		// editor opens it under a name from the remote, which chooses no other
+		// file and no section of the user file (settings.Project.Guessed).
+		project = unlistedProject(ctx, global, dir, vars["PIPELINE_CONFIG"], env)
+	}
+	if project != nil && project.Guessed {
+		d.info.Project, d.unlisted = project.Slug, project
+	} else if project != nil {
 		d.info.Project = project.Slug
 		slug = project.Slug
 	}
 	d.fleet.configure(dir, vars, slug)
 	// Re-resolve after every save. In particular the original checkout's
 	// PIPELINE_CONFIG must never leak into a different project's view.
-	env=slices.Clip(slices.DeleteFunc(env,func(v string)bool{return strings.HasPrefix(v,"PIPELINE_CONFIG=")}))
-	other:=make([]string,0,len(env))
-	for _,v:=range env{
-		key,_,_:=strings.Cut(v,"=")
-		if !config.CheckoutVariable(key){other=append(other,v)}
+	env = slices.Clip(slices.DeleteFunc(env, func(v string) bool { return strings.HasPrefix(v, "PIPELINE_CONFIG=") }))
+	other := make([]string, 0, len(env))
+	for _, v := range env {
+		key, _, _ := strings.Cut(v, "=")
+		if !config.CheckoutVariable(key) {
+			other = append(other, v)
+		}
 	}
-	other=slices.Clip(other)
+	other = slices.Clip(other)
 	effective := func(ctx context.Context, p *settings.Project) (settings.Lookup, error) {
 		var current *config.Config
 		var err error
@@ -92,7 +109,9 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 			current, err = config.LoadGlobal(ctx, dir, other)
 		} else {
 			selected := other
-			if project!=nil&&project.Slug==p.Slug&&project.Root==p.Root{selected=env}
+			if project != nil && project.Slug == p.Slug && project.Root == p.Root {
+				selected = env
+			}
 			if p.Pointed || filepath.Join(p.Root, "talos.pipeline.json") != p.Path {
 				selected = append(selected, "PIPELINE_CONFIG="+p.Path)
 			}
@@ -111,18 +130,22 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 	if err != nil {
 		return err
 	}
-	d.projects = projectAccess{store: store, env: env,other:other}
-	if project!=nil {d.projects.root=project.Root}
+	d.projects = projectAccess{store: store, dir: dir, env: env, other: other}
+	if project != nil {
+		d.projects.root = project.Root
+	}
 	d.info.CSRF, d.info.Writable = token(), opt.AllowWrites
 	d.info.Managed = opt.Managed
-	handler:=settings.HandlerOptions{
+	handler := settings.HandlerOptions{
 		Authorized: d.authorized, AllowWrites: opt.AllowWrites,
 		Origins:   []string{"http://" + d.host, "http://" + d.localhost},
 		CSRFToken: func(*http.Request) string { return d.info.CSRF },
 	}
-	d.editor,err=settings.NewHandler(store,handler)
-	if err!=nil{return err}
-	handler.BasePath="/api/settings"
-	d.settings,err=settings.NewHandler(store,handler)
+	d.editor, err = settings.NewHandler(store, handler)
+	if err != nil {
+		return err
+	}
+	handler.BasePath = "/api/settings"
+	d.settings, err = settings.NewHandler(store, handler)
 	return err
 }

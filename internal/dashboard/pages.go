@@ -22,13 +22,62 @@ import (
 	"github.com/benmarte/talos/internal/webui"
 )
 
+// checkoutConfig also refuses a file that is not JSON, which config.Load only
+// notes.
+func checkoutConfig(ctx context.Context, dir string, env []string) (*config.Config, error) {
+	cfg, err := config.Load(ctx, dir, env)
+	if err == nil {
+		if names := cfg.LoadErrors(); len(names) != 0 {
+			err = fmt.Errorf("the %s talos.pipeline.json is not a JSON object", strings.ReplaceAll(names[0], "global", "user-level"))
+		}
+	}
+	return cfg, err
+}
+
+// unlistedProject is the checkout that dir lies in under the name that its
+// remote suggests, unless the project list gives that name to another one.
+func unlistedProject(ctx context.Context, global, dir, pointer string, env []string) *settings.Project {
+	slug := projectmap.OriginSlug(ctx, dir, env)
+	if !projectName(slug) {
+		return nil
+	}
+	entries, _ := projectmap.Entries(projectmap.Home(env))
+	if _, taken := entries[slug]; taken {
+		return nil
+	}
+	project, _ := settings.FindProject(global, dir, slug, pointer)
+	if project != nil {
+		project.Guessed = project.Slug == slug
+	}
+	return project
+}
+
+// unlistedNotice says on the local Fleet page why this checkout is not there.
+func (d *dashboard) unlistedNotice(ctx context.Context) string {
+	if d.unlisted == nil {
+		return ""
+	}
+	if listed, _ := settings.FindProject(filepath.Join(d.runs.Home, "talos.pipeline.json"), d.projects.dir, "", ""); listed != nil {
+		return ""
+	}
+	link := `<a href="/project/` + html.EscapeString(d.unlisted.Slug) + `">`
+	if _, err := checkoutConfig(ctx, d.projects.dir, d.projects.env); err != nil {
+		return `<p class="banner">This checkout was not added to the list, because its settings cannot be read. ` + link + `Repair them</a></p>`
+	}
+	return `<p class="banner">` + link + `This checkout</a> is not in the list yet. <a href="#add">Add it</a>, or start talos ui --edit again.</p>`
+}
+
 func (o Options) refreshCheckout(ctx context.Context) {
 	env := lanes.GitEnv(o.Env)
 	if _, err := projectmap.Entries(projectmap.Home(env)); err != nil {
 		return
 	}
-	cfg, err := config.Load(ctx, o.Dir, env)
-	if err != nil || len(cfg.LoadErrors()) != 0 {
+	cfg, err := checkoutConfig(ctx, o.Dir, env)
+	if err != nil {
+		listed, _ := settings.FindProject(filepath.Join(projectmap.Home(env), "talos.pipeline.json"), o.Dir, "", "")
+		if o.Warn != nil && listed == nil && projectmap.OriginSlug(ctx, o.Dir, env) != "" {
+			o.Warn(err)
+		}
 		return
 	}
 	_, _ = projectmap.Publish(ctx, o.Dir, env, cfg, false)
@@ -49,6 +98,9 @@ func (o Options) startPage() (string, string) {
 		}
 	}
 	if o.SettingsPage && o.AllowWrites {
+		if o.repair != "" {
+			return "settings", o.repair
+		}
 		return "settings", "/global"
 	}
 	return "ui", "/"
@@ -209,6 +261,7 @@ func (d *dashboard) fleetPage(w http.ResponseWriter, r *http.Request, remote boo
 			banner += `<p class="banner">` + html.EscapeString(problem) + `</p>`
 		}
 		if opt.Writable {
+			banner += d.unlistedNotice(ctx)
 			opt.Unlinked = d.projects.store.ShownUnlinked()
 			opt.Links = d.projects.store.Links()
 		}

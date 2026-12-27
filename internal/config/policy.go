@@ -314,11 +314,33 @@ func ProjectLayer(ctx context.Context, dir string, env []string) (raw []byte, er
 // when the trust check refuses userFile, or "noslug" when the map registry has
 // no entry for the checkout. The digest covers the registry slug, the merged
 // files and every reachable profile, but not which provider is up.
-func GuardDigest(ctx context.Context, dir string, env []string, projectLayer []byte, userFile string) (view string, err error) {
+func GuardDigest(ctx context.Context, dir string, env []string, projectLayer []byte, userFile string) (string, error) {
+	view, err := ReadGuard(ctx, dir, env, projectLayer, userFile)
+	if err != nil {
+		return "", err
+	}
+	return view.State + ":" + view.Digest, nil
+}
+
+// GuardView is what a checkout resolves from the user-level file: what
+// GuardDigest prints, with the parts that tell one kind of change from another.
+type GuardView struct {
+	State string // "ok", "untrusted" or "noslug"
+	Slug  string // the registry's entry for the checkout, "" for none
+	// Digest covers the slug and the settings, as v0.29.0 hashes them.
+	Digest string
+	// Settings covers the settings without the slug, and the runner commands
+	// that the user-level file approves for a shell, so that a stage cannot add
+	// one.
+	Settings string
+}
+
+// ReadGuard reads the GuardView of dir. Its arguments are GuardDigest's.
+func ReadGuard(ctx context.Context, dir string, env []string, projectLayer []byte, userFile string) (view GuardView, err error) {
 	defer catch(&err)
 	l, err := newLoader(ctx, dir, env)
 	if err != nil {
-		return "", err
+		return view, err
 	}
 	if l.sealed() {
 		l.reject("") // inside a run the seal itself is the guard
@@ -380,12 +402,44 @@ func GuardDigest(ctx context.Context, dir string, env []string, projectLayer []b
 		}
 	}
 	text, _ := encodeJSON([]any{slug, merged}, jsonGuard)
-	return state + ":" + sha256Hex(text), nil
+	settings, _ := encodeJSON([]any{merged, operatorCommands(merged, user, l.userProject)}, jsonGuard)
+	return GuardView{State: state, Slug: slug, Digest: sha256Hex(text), Settings: sha256Hex(settings)}, nil
 }
 
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// runnerCommands lists every runner_cmd below agents, whichever role or profile
+// it belongs to.
+func runnerCommands(o *object) []string {
+	var found []string
+	eachLeaf(mapping(o.at("agents")), nil, func(path []string, v any) {
+		if text, ok := v.(string); ok && path[len(path)-1] == "runner_cmd" {
+			found = append(found, text)
+		}
+	})
+	return found
+}
+
+// operatorCommands are the runner commands of the user-level layers that decide
+// what may use a shell: those that cfg holds too, word for word, and those with
+// shell syntax that nothing in cfg asks for yet. A stage that adds one of the
+// latter would approve a command before a repository asks for it.
+func operatorCommands(cfg *object, layers ...*object) []any {
+	used := runnerCommands(cfg)
+	var own []string
+	for _, layer := range layers {
+		own = append(own, runnerCommands(layer)...)
+	}
+	approved := []any{}
+	for _, text := range slices.Compact(sortedCopy(own)) {
+		if slices.Contains(used, text) || strings.ContainsAny(text, "|&;<>()`$\n") {
+			approved = append(approved, text)
+		}
+	}
+	return approved
 }
 
 // connections are the profiles a dispatch could reach: the selected one, every
@@ -892,7 +946,7 @@ func pinnable(v any) bool {
 
 // mergeRun checks the file layers of a run and replaces their switches with the
 // pinned ones. A changed command, hook or other live value ends the run.
-func (l *loader) mergeRun(merged *object) *object {
+func (l *loader) mergeRun(merged, user *object) *object {
 	run := l.run
 	if len(l.loadErrors) > 0 || l.vcsDropped {
 		l.reject("")
@@ -961,7 +1015,13 @@ func (l *loader) mergeRun(merged *object) *object {
 		merged = withEntry(merged, "agents", "profiles", kept)
 	}
 	saved, live := l.splitPolicy(merged, "")
-	binding := l.digest([]any{run.identity, live})
+	bound := []any{run.identity, live}
+	// Whose command it is decides how it runs, so a stage that copies one from
+	// the repository into the user-level file has changed the run's policy.
+	if approved := operatorCommands(merged, user, l.userProject); len(approved) > 0 {
+		bound = append(bound, approved)
+	}
+	binding := l.digest(bound)
 	if run.creating {
 		run.pin.set("settings", saved)
 		run.pin.set("binding", binding)

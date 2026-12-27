@@ -203,6 +203,8 @@ type oracleHost struct {
 	seq     int
 	writes  []string
 	unknown []string
+
+	more func(r *http.Request) (int, any) // the further answers of one test, 0 for none
 }
 
 func (h *oracleHost) now() string {
@@ -277,6 +279,9 @@ func (h *oracleHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
 	status, answer := h.serve(r, body)
+	if status == 0 && h.more != nil {
+		status, answer = h.more(r)
+	}
 	if status == 0 {
 		h.unknown = append(h.unknown, r.Method+" "+r.URL.RequestURI())
 		status, answer = 404, object{"message": "Not Found"}
@@ -327,6 +332,20 @@ func (h *oracleHost) serve(r *http.Request, data []byte) (int, any) {
 	numbers := slices.Sorted(maps.Keys(h.issues))
 	slices.Reverse(numbers)
 	switch {
+	case r.Method == "POST" && path == "issues":
+		n = 201
+		for h.issues[n] != nil {
+			n++
+		}
+		var names []string
+		labels, _ := in["labels"].([]any)
+		for _, label := range labels {
+			names = append(names, label.(string))
+		}
+		title, _ := in["title"].(string)
+		body, _ := in["body"].(string)
+		h.issue(n, title, body, names...)
+		return 201, h.issues[n]
 	case r.Method == "GET" && path == "issues":
 		list := []object{}
 		for _, n := range numbers {
@@ -682,7 +701,12 @@ func (s *oracleSide) run(t *testing.T, args ...string) oracleResult {
 	if !s.native {
 		script, rest := "talos.sh", args
 		switch args[0] {
-		case "vcs", "worktree", "criteria": // the scripts have a file for each of these
+		case "vcs", "worktree", "criteria", "config": // the scripts have a file for each of these
+			script, rest = "pipeline-"+args[0]+".sh", args[1:]
+		case "agents":
+			script, rest = "pipeline-agent.sh", args[1:]
+		}
+		if args[0] == "eval" || args[0] == "gates" { // and for these, which talos.sh doesn't know
 			script, rest = "pipeline-"+args[0]+".sh", args[1:]
 		}
 		cmd = exec.CommandContext(ctx, filepath.Join(s.root, "bin", "bash"), append([]string{filepath.Join(oracleScripts(t), script)}, rest...)...)

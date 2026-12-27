@@ -111,6 +111,7 @@ type Config struct {
 	Agents   Agents            // the active view, with the active profile laid over it
 	Profile  string            // the active profile's name, "" for none
 	Profiles map[string]Agents // every profile's resolved view
+	Operator []string          // the runner commands that the user-level file holds
 }
 
 // Connection is what one attempt runs on.
@@ -119,6 +120,7 @@ type Connection struct {
 	Profile       string // the profile that provides it, "" for none
 	Runner        ID
 	Command       string // agents.runner_cmd, for a custom runner
+	Operator      bool   // Command is the operator's own, so it may use a shell
 	Args          []string
 	Model         string
 	Effort        string
@@ -193,7 +195,7 @@ func (c Config) Primary(role string, restamp bool) (Connection, error) {
 	if !primary.Runner.Valid() {
 		return Connection{}, refusal(1, "unknown-runner", "agents.runner=%q role=%s", primary.Runner, role)
 	}
-	return primary, nil
+	return c.operator(primary), nil
 }
 
 // Fallbacks resolves the role's agents.fallback chain, or else the global one.
@@ -251,7 +253,7 @@ func (c Config) Fallbacks(role string, primary Connection) (chain []Connection, 
 			next.Skip = "unknown-runner"
 		}
 		next.Entry = entry
-		chain = append(chain, next)
+		chain = append(chain, c.operator(next))
 	}
 	return chain, notes
 }
@@ -482,6 +484,9 @@ type Request struct {
 	// GuardAllows may accept a change to one of them, such as a checkout of a
 	// commit that existed before the stage. Nil accepts none.
 	GuardAllows func(path string) bool
+	// GuardView names a guarded file that is the same but no longer gives this
+	// checkout the same settings, or "". Nil checks the files alone.
+	GuardView func() string
 	// CheckPolicy revalidates a sealed run before and after each command.
 	CheckPolicy func(context.Context) error
 	Stdout      io.Writer // the final attempt's output only

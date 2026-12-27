@@ -23,7 +23,8 @@ import (
 // maxArgument is the longest argument that Linux accepts, less its NUL.
 const maxArgument = 131071
 
-// ErrShellSyntax reports an agents.runner_cmd that only a shell could run.
+// ErrShellSyntax reports an agents.runner_cmd that only a shell could run. The
+// operator's own may have one (CheckCommand).
 var ErrShellSyntax = errors.New("runner_cmd needs a shell")
 
 // Template is a parsed agents.runner_cmd: leading NAME=value settings, then a
@@ -367,12 +368,7 @@ func (s *stage) invocation(c Connection, env []string, asJSON bool) (invocation,
 		if strings.TrimSpace(c.Command) == "" {
 			return invocation{}, fmt.Errorf("agents.runner=custom requires agents.runner_cmd (role=%s)", s.req.Role)
 		}
-		template, err := ParseTemplate(c.Command)
-		if err != nil {
-			return invocation{}, err
-		}
-		argv, settings, err := template.Expand(env, s.prompt)
-		return invocation{argv: argv, env: settings, noStdin: template.UsesPrompt()}, err
+		return c.custom(env, s.prompt)
 	case Claude:
 		return s.claude(c, env, asJSON), nil
 	}

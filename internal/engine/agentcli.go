@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/benmarte/talos"
-	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/events"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/runner"
@@ -125,8 +124,9 @@ func (e *Engine) AgentAvailability(ctx context.Context, req prompt.Request) (str
 	}
 }
 
-// A hand dispatch has no driver seal. Pin the files before any hook, and
-// accept a user-file edit only if the effective configuration is identical.
+// A hand dispatch has no driver seal. Pin the files before any hook, and accept
+// a user-file edit only if the effective configuration is identical. Without an
+// edit, what the file means here must still be the same (userGuard).
 func (e *Engine) guardAgent(ctx context.Context, ask *runner.Request) error {
 	sources := e.Config.Sources()
 	var checkout func(string) bool
@@ -144,33 +144,27 @@ func (e *Engine) guardAgent(ctx context.Context, ask *runner.Request) error {
 		global = filepath.Join(filepath.Dir(sources.SecretsPath), "talos.pipeline.json")
 	}
 	for _, path := range []string{global, sources.Project} {
-		if path == "" {
-			continue
-		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(e.Dir, path)
-		}
-		if !slices.Contains(ask.GuardFiles, path) {
+		if path = e.guardFile(path); path != "" && !slices.Contains(ask.GuardFiles, path) {
 			ask.GuardFiles = append(ask.GuardFiles, path)
 		}
 	}
 	ask.PinGuard()
-	var project []byte
-	var digest string
-	if sources.Global != "" {
-		project, err = config.ProjectLayer(ctx, e.Dir, e.Env)
-		if err != nil {
+	var user *userGuard
+	file := e.guardFile(sources.Global)
+	if file != "" {
+		if user, err = e.newUserGuard(ctx, sources.Global); err != nil {
 			return err
 		}
-		digest, err = config.GuardDigest(ctx, e.Dir, e.Env, project, sources.Global)
-		if err != nil {
-			return err
+		ask.GuardView = func() string {
+			if user.changed(ctx) {
+				return file
+			}
+			return ""
 		}
 	}
 	ask.GuardAllows = func(path string) bool {
-		if path == sources.Global {
-			now, err := config.GuardDigest(ctx, e.Dir, e.Env, project, sources.Global)
-			return err == nil && now == digest
+		if user != nil && path == file {
+			return user.allows(ctx)
 		}
 		return checkout != nil && checkout(path)
 	}
@@ -205,10 +199,8 @@ func (e *Engine) RunAgent(ctx context.Context, req prompt.Request, profile []byt
 	if err != nil {
 		return result, err
 	}
-	if primary.Runner == runner.Custom {
-		if _, err := runner.ParseTemplate(primary.Command); err != nil {
-			return result, &prompt.Stop{Reason: "runner-command-invalid", Code: 1, Err: err}
-		}
+	if err := primary.CheckCommand(); err != nil {
+		return result, &prompt.Stop{Reason: "runner-command-invalid", Code: 1, Err: err}
 	}
 	program, err := os.Executable()
 	if err != nil || !filepath.IsAbs(program) || len(profile) == 0 {

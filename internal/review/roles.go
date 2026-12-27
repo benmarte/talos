@@ -1082,6 +1082,8 @@ type GatesAnswer struct {
 	// Reasons are `missing role=<r>`, `stale role=<r>` and `blocked`, or
 	// `unreadable` alone.
 	Reasons []string
+	// Notes say for a person which label is missing or stale, and why.
+	Notes []string
 }
 
 // Line is the status line, without the newline.
@@ -1098,10 +1100,12 @@ func (a GatesAnswer) Line() string {
 func (g *Gate) Gates(ctx context.Context, pr int, head string) (GatesAnswer, error) {
 	unreadable := GatesAnswer{Reasons: []string{"unreadable"}}
 	check, err := g.CheckApproval(ctx, pr, CheckOptions{Head: head, RequireRoles: true, StaleList: true})
+	noCheck := refuse(1, "pipeline-gates: check-approval-sha could not read PR #%d", pr)
 	if err != nil {
-		return unreadable, err
+		return unreadable, noCheck.because(err)
 	}
-	var answer GatesAnswer
+	answer := GatesAnswer{Notes: check.Stderr}
+	unreadable.Notes = check.Stderr
 	for _, a := range check.Missing {
 		answer.Reasons = append(answer.Reasons, "missing role="+a.Role)
 	}
@@ -1109,17 +1113,22 @@ func (g *Gate) Gates(ctx context.Context, pr int, head string) (GatesAnswer, err
 		answer.Reasons = append(answer.Reasons, "stale role="+s.Role)
 	}
 	if check.Current == (len(answer.Reasons) > 0) {
-		return unreadable, refuse(1, "pipeline-gates: check-approval-sha could not read PR #%d", pr)
+		return unreadable, noCheck
 	}
-	out, err := g.do(ctx, "view-pr", strconv.Itoa(pr))
-	if err != nil {
-		return unreadable, err
+	read := func(verb, number, what string) (doc map[string]any, labels []string, err error) {
+		out, err := g.do(ctx, verb, number)
+		if err == nil {
+			doc, err = decodeObject(out)
+		}
+		if err == nil {
+			labels, err = labelNames(doc)
+		}
+		if err != nil {
+			return nil, nil, refuse(1, "pipeline-gates: could not read %s #%s", what, number).because(err)
+		}
+		return doc, labels, nil
 	}
-	doc, err := decodeObject(out)
-	if err != nil {
-		return unreadable, err
-	}
-	labels, err := labelNames(doc)
+	doc, labels, err := read("view-pr", strconv.Itoa(pr), "PR")
 	if err != nil {
 		return unreadable, err
 	}
@@ -1131,13 +1140,7 @@ func (g *Gate) Gates(ctx context.Context, pr int, head string) (GatesAnswer, err
 		}
 	}
 	if m := issueBranchRE.FindStringSubmatch(branch); m != nil && !blocked {
-		if out, err = g.do(ctx, "view-issue", m[1]); err != nil {
-			return unreadable, err
-		}
-		if doc, err = decodeObject(out); err != nil {
-			return unreadable, err
-		}
-		if labels, err = labelNames(doc); err != nil {
+		if _, labels, err = read("view-issue", m[1], "issue"); err != nil {
 			return unreadable, err
 		}
 		blocked = contains(labels, labelBlocked)

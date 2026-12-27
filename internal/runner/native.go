@@ -52,13 +52,17 @@ func (req *Request) PinGuard() {
 	}
 }
 
-// ChangedFile reports the first change that is not a proven checkout.
+// ChangedFile reports the first change that is not a proven checkout, or a file
+// that is the same but no longer means what it did.
 func (req *Request) ChangedFile() string {
 	for i, file := range req.GuardFiles {
 		if i >= len(req.baseline) || fileSum(file) != req.baseline[i] &&
 			(req.GuardAllows == nil || !req.GuardAllows(file)) {
 			return file
 		}
+	}
+	if req.GuardView != nil {
+		return req.GuardView()
 	}
 	return ""
 }

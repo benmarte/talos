@@ -146,7 +146,7 @@ dashboard.remote in the user file opens a second, read-only listener (usually
 is off by default. Use team, aud and emails for Cloudflare Access (talos tunnel
 setup writes them), or issuer, aud, emails, certs_url and assertion_header for
 another edge. Point the tunnel at that port, never at the editor's.
-` + auxiliaryUsage
+` + auxiliaryUsage + toolsUsage
 
 func main() {
 	args := os.Args[1:]
@@ -181,6 +181,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if code, ok := runAux(ctx, args, stdout, stderr); ok {
+		return code
+	}
+	if code, ok := runTools(ctx, args, stdout, stderr); ok {
 		return code
 	}
 	switch args[0] {
@@ -614,6 +617,10 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	options := dashboard.Options{Dir: dir, Env: env, AllowWrites: *edit, SettingsPage: settingsPage, Managed: true, Service: service}
+	options.Warn = func(err error) {
+		fmt.Fprint(stderr, args[0]+": this checkout was not added to the project list; ")
+		configLoadError(stderr, err)
+	}
 	if !service && !*noOpen && os.Getenv("TALOS_SETTINGS_NO_OPEN") != "1" {
 		options.OpenURL = func(link string) {
 			opener := "/usr/bin/xdg-open"

@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,7 +23,17 @@ func connectionConfig(t *testing.T, global, project string, env ...string) *conf
 			}
 		}
 	}
-	env = append(env, "HOME="+home, "TALOS_HOME="+home, "PATH="+repo, "TALOS_HARNESS=codex")
+	if strings.Contains(global, `"projects"`) { // the registry says which section is this checkout's
+		if err := errors.Join(exec.Command("git", "init", "-q", "--template=", repo).Run(), os.Mkdir(filepath.Join(home, "maps"), 0o700),
+			os.WriteFile(filepath.Join(home, "maps", "index.json"), []byte(`{"o/r":{"root":"`+repo+`"}}`), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := repo // no program is found there
+	if strings.Contains(global, `"projects"`) {
+		path = os.Getenv("PATH")
+	}
+	env = append(env, "HOME="+home, "TALOS_HOME="+home, "PATH="+path, "TALOS_HARNESS=codex", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	c, err := config.Load(t.Context(), repo, env)
 	if err != nil {
 		t.Fatal(err)
