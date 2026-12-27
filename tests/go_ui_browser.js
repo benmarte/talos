@@ -400,10 +400,36 @@ async ({ page }, options = {}) => {
     return read(() => Array.from(document.querySelectorAll('#pending li'),
       (li) => (li.querySelector('.gate') ? '[gate] ' : '') + li.querySelector('code').textContent));
   };
+  // A raw page checks its file by itself: a timer, then POST /json/check, and only the answer fills #problems
+  // and #checks and words Save, all in one go. The load event waits for none of that, and the two servers
+  // take their own time. So nothing on a raw page is read before this has returned: the browser has the
+  // whole answer, it is a 200, and the lists show it. It asks one page about itself, never the other side.
+  // The browser's own list of requests starts anew with each page, so no earlier page's answer counts. An
+  // answer that is an error, or that does not come, is thrown.
+  async function validated(wait = 20000) {
+    const end = Date.now() + wait;
+    for (;;) {
+      const now = await read(() => {
+        const words = (list) => Array.from(document.querySelectorAll(`${list} > li`), (li) => li.textContent);
+        return { problems: words('#problems'), checks: words('#checks'),
+          answers: performance.getEntriesByType('resource').filter((one) => new URL(one.name).pathname === '/json/check' && one.responseEnd > 0)
+            .map((one) => one.responseStatus ?? 'no status') };
+      });
+      const refusal = now.checks.find((one) => one.startsWith('not checked: ')), bad = now.answers.find((one) => one !== 200);
+      if (refusal !== undefined || bad !== undefined) {
+        throw new Error(`the raw page's own check failed: ${[bad !== undefined && `answer ${bad}`, refusal].filter(Boolean).join(', ')}`);
+      }
+      if (now.answers.length && now.problems.length && now.checks.length) return;
+      if (Date.now() > end) {
+        throw new Error(`the raw page's own check did not end in ${wait / 1000} s: ${now.answers.length ? 'answered, but the lists are not filled' : 'no answer'}`);
+      }
+      await sleep(100);
+    }
+  }
   async function discard() {
     if (!(await read(() => !!document.querySelector('#discard') && !document.querySelector('#discard').disabled))) return;
     // An answer to the raw editor's check writes the draft back, also while Discard loads the page again.
-    await until('the check', () => !document.querySelector('#raw') || document.querySelectorAll('#checks li').length > 0);
+    if (await read(() => !!document.querySelector('#raw'))) await validated();
     const before = await born();
     await click('#discard');
     await reborn(before);
@@ -523,6 +549,10 @@ async ({ page }, options = {}) => {
     for (const side of ['stable', 'native']) {
       for (const name of names) {
         const status = await open(side, PAGES[name]);
+        if (status === 200 && (name === 'raw' || name === 'raw-global')) {
+          const failure = await validated().then(() => null, (error) => `${error && error.message || error}`);
+          if (failure !== null) { expect(`${label} ${name} ${side}: checked before it is compared`, false, failure); continue; }
+        }
         if (!expect(`${label} ${name} ${side}: opens with its style sheet`, status === 200 && (taken[side][name] = await read(measure)).styled, status)) continue;
         await shot(`${label}-${name}-${side}`);
       }
@@ -837,6 +867,7 @@ async ({ page }, options = {}) => {
       await pair('raw', async (side, check, keep) => {
         for (const [name, path] of [['project', RAW], ['global', RAW_GLOBAL]]) {
           await open(side, path);
+          await validated();
           await discard();
           let now = await read(box, SECRETS);
           check(`${name}: the gutter numbers every line`, now.lines === now.gutter && now.lines > 1, now);
@@ -1320,6 +1351,7 @@ async ({ page }, options = {}) => {
           keep(`page after ${name}`, await here());
         }
         await open(side, RAW_GLOBAL);
+        await validated();  // until then Save says "Save" whatever the file holds
         await discard();
         await page.focus('#raw-text');
         await page.keyboard.type(' ');
