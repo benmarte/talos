@@ -167,7 +167,7 @@ func TestStatuslineSetupRejectsOtherSettingsAndBinaries(t *testing.T) {
 		}
 	}
 	Statusline(t.Context(), []string{"wire", h.settings}, strings.NewReader(""), io.Discard, io.Discard)
-	if got := statusObject(t, statusRead(t, h.settings))["statusLine"].(map[string]any)["command"]; got != shellQuote(o.Executable)+" status --line" {
+	if got := statusObject(t, statusRead(t, h.settings))["statusLine"].(map[string]any)["command"]; got != shellQuote(o.Executable)+" status --line "+shellQuote(filepath.Join(o.Home, "statusline-chain.sh")) {
 		t.Fatal(got)
 	}
 	Statusline(t.Context(), []string{"undo", h.settings}, strings.NewReader(""), io.Discard, io.Discard)

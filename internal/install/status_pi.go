@@ -13,7 +13,10 @@ const legacyPiMarker = "// Talos status line (installed by install.sh --global -
 
 // pi loads extensions as TypeScript. Pass the program as a JS string literal
 // and arguments as an array: neither the path nor ctx.cwd is shell syntax.
+// The v0.29.0 installer looks for its own marker anywhere in the file, so the
+// second line lets it replace or undo this one.
 const piStatusExtension = piStatusMarker + `. Do not edit; undo: talos install --global --harness pi --statusline-undo
+` + legacyPiMarker + `: that installer may replace this file.
 const TALOS = %s;
 export default function (pi: any) {
   let ctx: any;

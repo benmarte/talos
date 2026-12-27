@@ -50,6 +50,50 @@ func nativePlaybook(text, program string) string {
 	return strings.NewReplacer(pairs...).Replace(text)
 }
 
+// ShellScripts reports whether home still holds the shell scripts of v0.29.0 or
+// earlier, by the two files through which those scripts find their role files in
+// home/agents. Aliases, timers and runs that began before the upgrade use them.
+func ShellScripts(home string) bool {
+	return regularFile(filepath.Join(home, "scripts/pipeline-agent.sh")) || regularFile(filepath.Join(home, "scripts/pipeline-vcs.sh"))
+}
+
+// The scripts follow links here, so this does too.
+func regularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// shellRole leaves a role file to the scripts that read it. Their permission
+// rules allow the scripts and not the native program, so a stage given the
+// native text could carry out none of its commands. Only a copy that an earlier
+// native install put there is replaced, by the text the scripts shipped with.
+func (o Options) shellRole(name string, shipped, native []byte, last string) error {
+	file := filepath.Join(o.Home, name)
+	data, st, err := readInstruction(file)
+	switch {
+	case st == nil && err == nil:
+		return nil // the scripts say that it is missing
+	case err != nil || !st.Mode().IsRegular():
+		statusNotice(o.Out, "notice: %s cannot be checked; left unchanged for the shell scripts", file)
+		return nil
+	case digest(data) != last && !bytes.Equal(data, native):
+		if bytes.Contains(data, []byte(shellQuote(o.Executable))) {
+			statusNotice(o.Out, "notice: %s has been edited and names the native program, which the shell scripts in %s do not let an agent run; left unchanged", file, filepath.Join(o.Home, "scripts"))
+		}
+		return nil
+	case bytes.Equal(data, shipped):
+		return nil
+	case o.NoOverwrite:
+		statusNotice(o.Out, "notice: %s is the native role file, which the shell scripts in %s cannot carry out; repeat the install without --no-overwrite to put theirs back", file, filepath.Join(o.Home, "scripts"))
+		return nil
+	}
+	if err := writeFile(file, shipped, 0600, true); err != nil {
+		return err
+	}
+	statusNotice(o.Out, "restored for the shell scripts: %s", file)
+	return nil
+}
+
 func (o Options) render(name string, data []byte) (string, []byte, error) {
 	switch name {
 	case "buzz-plugin/manifest.template.json":
@@ -168,6 +212,7 @@ func (o Options) bundle(ctx context.Context) error {
 		installed[name] = digest(data)
 		return nil
 	}
+	shell := ShellScripts(o.Home)
 	for _, source := range []fs.FS{talos.Assets(), talos.Distribution()} {
 		err := fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -186,6 +231,7 @@ func (o Options) bundle(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			shipped := data
 			name, data, err = o.render(name, data)
 			if err != nil {
 				return err
@@ -201,6 +247,9 @@ func (o Options) bundle(ctx context.Context) error {
 			}
 			if pluginOnly {
 				return nil
+			}
+			if shell && strings.HasPrefix(name, "agents/") {
+				return o.shellRole(name, shipped, data, previous[name])
 			}
 			return put(name, data)
 		})

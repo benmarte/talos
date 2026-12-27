@@ -28,7 +28,13 @@ func statusLink(target, label string) string {
 
 func statusLinks(top string, own bool, cfg *config.Config, git func(...string) string) string {
 	get := func(key string) string { v, _ := cfg.Text(key); return v }
-	home := filepath.Dir(cfg.Sources().Global)
+	// Where the user's settings would be: a home without that file is complete,
+	// and its dashboard follows the documented defaults.
+	home := os.Getenv("TALOS_HOME")
+	if home == "" && os.Getenv("HOME") != "" {
+		home = filepath.Join(os.Getenv("HOME"), ".talos")
+	}
+	home = filepath.Clean(home)
 	dash := " · dashboard: talos ui"
 	if filepath.IsAbs(home) {
 		origin, token, stopped := dashboard.StatusAddress(home)

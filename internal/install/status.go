@@ -172,25 +172,48 @@ func hookCommand(sl statusJSON) string {
 	return cmd
 }
 
-func (h statusHook) direct() string { return shellQuote(h.Executable) + " status --line" }
+// Both commands end with the path of the v0.29.0 wrapper, which neither of them
+// opens. The v0.29.0 installer takes a command naming that path for its own
+// chain: it leaves the settings and the saved status line as they are, and its
+// --statusline-undo restores the user's. Without the path it saves the native
+// command over the user's.
+func (h statusHook) line() string   { return shellQuote(h.Executable) + " status --line" }
+func (h statusHook) direct() string { return h.line() + " " + shellQuote(h.legacy) }
 func (h statusHook) chainPrefix() string {
 	return shellQuote(h.Executable) + " statusline chain " + h.slot + " "
+}
+func (h statusHook) chain(id string) string {
+	return h.chainPrefix() + id + " " + shellQuote(h.legacy)
+}
+
+// chained returns the digest in a chain command, written with or without the
+// wrapper's path.
+func (h statusHook) chained(cmd string) (id string, ok bool) {
+	id, ok = strings.CutPrefix(cmd, h.chainPrefix())
+	id = strings.TrimSuffix(id, " "+shellQuote(h.legacy))
+	return id, ok && statusDigest(id)
+}
+
+func statusDigest(id string) bool {
+	return len(id) == 64 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
 // Recognize the old installer output for migration only. Never invoke its
 // scripts, or follow a wrapper name found elsewhere in the command.
 var oldDirect = regexp.MustCompile("^bash (?:[^\\s;|&()<>\"'$`]+|\"[^\"$`]*\"|'(?:[^']|'\"'\"')*') --line$")
+
+const legacyWrapper = "#!/usr/bin/env bash\n# Talos status line chain (#585)"
+
 var chainName = regexp.MustCompile(`statusline-chain(?:-[a-z0-9-]+)?\.sh|statusline\s+chain\b`)
 
 func (h statusHook) classify(cmd string) string {
 	switch {
 	case cmd == "":
 		return "none"
-	case cmd == h.direct():
+	case cmd == h.direct(), cmd == h.line():
 		return "direct"
 	case strings.HasPrefix(cmd, h.chainPrefix()):
-		id := strings.TrimPrefix(cmd, h.chainPrefix())
-		if len(id) == 64 && strings.Trim(id, "0123456789abcdef") == "" {
+		if _, ok := h.chained(cmd); ok {
 			return "chain"
 		}
 	case strings.Contains(cmd, filepath.Base(h.legacy)):
@@ -237,6 +260,25 @@ func (h statusHook) original(raw []byte) string {
 	return ""
 }
 
+// ownCommand is a saved command that is Talos's own, never the user's: a
+// v0.29.0 installer that ran over native saved it as the original.
+func (h statusHook) ownCommand(raw []byte) (kind string) {
+	if sl, ok := parseStatusObject(raw); ok {
+		if kind = h.classify(hookCommand(sl)); kind == "direct" || kind == "chain" {
+			return kind
+		}
+	}
+	return ""
+}
+
+// removeWrapper deletes only the wrapper that a v0.29.0 installer generated.
+func (h statusHook) removeWrapper() error {
+	if raw, _, err := readStatusFile(h.legacy); err != nil || !bytes.HasPrefix(raw, []byte(legacyWrapper)) {
+		return nil
+	}
+	return os.Remove(h.legacy)
+}
+
 func (h statusHook) update() error {
 	raw, mode, err := readStatusFile(h.settings)
 	if err != nil {
@@ -266,7 +308,7 @@ func (h statusHook) update() error {
 		if err != nil {
 			return err
 		}
-		if wrapper != nil && !bytes.HasPrefix(wrapper, []byte("#!/usr/bin/env bash\n# Talos status line chain (#585)")) {
+		if wrapper != nil && !bytes.HasPrefix(wrapper, []byte(legacyWrapper)) {
 			return fmt.Errorf("%s is not a Talos wrapper; left unchanged", h.legacy)
 		}
 	}
@@ -280,7 +322,7 @@ func (h statusHook) update() error {
 		if backup != nil && perm&0077 != 0 {
 			return fmt.Errorf("%s must be private", h.backup)
 		}
-		if kind == "chain" && backup != nil && cmd != h.chainPrefix()+digest(backup) {
+		if id, _ := h.chained(cmd); kind == "chain" && backup != nil && id != digest(backup) {
 			return fmt.Errorf("backup %s has changed; left unchanged", h.backup)
 		}
 	}
@@ -300,6 +342,8 @@ func (h statusHook) update() error {
 		if err := os.Remove(h.legacy); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	} else if h.Undo {
+		return h.removeWrapper()
 	}
 	return nil
 }
@@ -326,18 +370,24 @@ func (h statusHook) restore(doc statusJSON, mode os.FileMode, cmd string, backup
 
 func (h statusHook) wire(doc statusJSON, mode os.FileMode, sl statusJSON, kind, cmd string, backup []byte) error {
 	old := doc["statusLine"]
-	next := h.direct()
+	next, own := h.direct(), ""
 	switch kind {
 	case "foreign":
 		if backup != nil && !bytes.Equal(backup, old) {
 			return fmt.Errorf("existing backup %s left unchanged; undo its chain first", h.backup)
 		}
-		next = h.chainPrefix() + digest(old)
+		next = h.chain(digest(old))
 	case "chain", "legacy":
+		if kind == "legacy" {
+			own = h.ownCommand(backup)
+		}
+		if own != "" {
+			break
+		}
 		if h.original(backup) == "" {
 			return fmt.Errorf("backup %s is missing or not usable; left unchanged", h.backup)
 		}
-		next = h.chainPrefix() + digest(backup)
+		next = h.chain(digest(backup))
 	}
 	if cmd == next && (h.slot != "antigravity" || string(sl["stack_with_default"]) == "true") {
 		statusNotice(h.Out, "skip (already wired): %s statusLine", h.settings)
@@ -371,6 +421,14 @@ func (h statusHook) wire(doc statusJSON, mode os.FileMode, sl statusJSON, kind, 
 	// backup, and deleting it here could break a concurrent successful wire.
 	if err := writeStatusSettings(h.settings, doc, mode); err != nil {
 		return err
+	}
+	if own == "chain" {
+		statusNotice(h.Out, "notice: %s held a Talos command in place of your own status line, which an earlier v0.29.0 install over native Talos replaced; if you had one, set it again in %s and repeat this install", h.backup, h.settings)
+	}
+	if own != "" {
+		if err := os.Remove(h.backup); err != nil {
+			return err
+		}
 	}
 	if next == h.direct() {
 		statusNotice(h.Out, "installed: %s statusLine -> %s", h.settings, next)

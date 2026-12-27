@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/benmarte/talos"
+	"github.com/benmarte/talos/internal/install"
 	"github.com/benmarte/talos/internal/runner"
 )
 
@@ -67,6 +68,11 @@ func (f agentFiles) path(role string) string {
 	for {
 		rel := filepath.Join("agents", name)
 		for _, root := range roots {
+			// Beside v0.29.0's scripts, agents/ holds their role files, and the
+			// native ones are only in the plugin.
+			if native := filepath.Join("share/plugin", rel); filepath.IsAbs(root) && install.ShellScripts(root) && agentRegular(root, native) {
+				return filepath.Join(root, native)
+			}
 			if filepath.IsAbs(root) && agentRegular(root, rel) {
 				return filepath.Join(root, rel)
 			}

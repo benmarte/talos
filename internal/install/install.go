@@ -310,6 +310,9 @@ func (o Options) apply(ctx context.Context) error {
 			fmt.Fprintln(o.Out, "Claude Code: the talos plugin is not registered, so /talos:* commands are missing (see the plugin notice above). Until then, ask it to read", setup, "and follow it.")
 		}
 		fmt.Fprintln(o.Out, "In another harness, ask it to read", setup, "and follow it.")
+		if ShellScripts(o.Home) {
+			statusNotice(o.Out, "notice: the shell scripts in %s are still there and work as before, with their own role files in %s. Timers, aliases and login services that call them do not use native Talos until you change them to %s. Permission rules of your own that name the scripts do not cover that program.", filepath.Join(o.Home, "scripts"), filepath.Join(o.Home, "agents"), shellQuote(o.Executable))
+		}
 	} else {
 		if !o.NoAgentsMD {
 			args := []string{"write", o.Target}

@@ -18,7 +18,7 @@ import (
 
 const statusUsage = `usage: talos statusline wire [<user-settings> [<installed-executable>]]
        talos statusline undo [<user-settings>]
-       talos statusline chain <claude|cursor|antigravity> <backup-digest>`
+       talos statusline chain <claude|cursor|antigravity> <backup-digest> [<v0.29.0-wrapper>]`
 
 // Statusline exposes setup and the generated hook. The chain does not accept
 // command strings, settings paths, executables or directories from its caller.
@@ -27,8 +27,11 @@ func Statusline(ctx context.Context, args []string, in io.Reader, out, errOut io
 		fmt.Fprintln(out, statusUsage)
 		return 0
 	}
-	if len(args) == 3 && args[0] == "chain" {
-		if !slices.Contains([]string{"claude", "cursor", "antigravity"}, args[1]) || len(args[2]) != 64 || strings.Trim(args[2], "0123456789abcdef") != "" {
+	if (len(args) == 3 || len(args) == 4) && args[0] == "chain" {
+		// The wrapper's path is there for the v0.29.0 installer to find. Its name
+		// is checked, and the file is never opened.
+		if !slices.Contains([]string{"claude", "cursor", "antigravity"}, args[1]) || !statusDigest(args[2]) ||
+			len(args) == 4 && (!filepath.IsAbs(args[3]) || filepath.Base(args[3]) != filepath.Base(Options{}.statusHook(args[1]).legacy)) {
 			fmt.Fprintln(errOut, statusUsage)
 			return 2
 		}
