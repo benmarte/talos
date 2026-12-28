@@ -90,3 +90,4 @@ section.h-chips{display:flex;flex-wrap:wrap;gap:8px}
 }
 @media (max-width:480px){.h-chips{gap:6px}.h-chips button{padding:0 12px}.h-turn{flex:1 1 100%}.h-turn .btn{flex:1}}
 @media (prefers-reduced-motion:reduce){.h-more svg,.h-turned{transition:none}}
+@media (max-width:40rem){.h-n a{display:inline-flex;align-items:center;min-height:2.75rem;min-width:2.75rem}}

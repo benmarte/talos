@@ -62,6 +62,8 @@ git clone https://github.com/benmarte/talos
 bash talos/install.sh --global     # installs to ~/.talos (re-run after git pull)
 ```
 
+`install.sh` builds native Talos from the checkout (it needs Go, the version in `go.mod` or newer) and runs its installer, which puts the program at `~/.talos/bin/talos`. Your settings and the scripts of an earlier install stay as they were. Running jobs keep the program they started with, and `install.sh --rollback` brings back the version the last update replaced ([details](docs/reference.md#install)).
+
 Re-running `install.sh` also brings agent-skills to upstream's latest: the Claude plugin with `--global`, the repo's `.claude/skills` copies with a per-repo run (`--no-agent-skills` opts out; [what is overwritten](docs/reference.md#install)).
 
 With `--global`, the re-run also refreshes the `talos` plugin itself: Claude Code runs a versioned copy of the plugin taken at install or update time, not the checkout, so `install.sh` updates that copy (`claude plugin update talos@talos`) after installing it. Restart open Claude Code sessions (or run `/reload-plugins`) to load it.

@@ -150,6 +150,12 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
             seen += 1;
             if (r.left < -1 || r.right > wide + 1) found.push(`${el.tagName} "${(el.textContent || el.name || '').trim().slice(0, 30)}" from ${Math.round(r.left)} to ${Math.round(r.right)} in ${wide}`);
           }
+          // A project card's menu opens over its own card, wherever the card sits in the grid.
+          const card = menu.closest('article.mc-project'), pop = menu.querySelector('.mc-pop');
+          if (card && pop) {
+            const c = card.getBoundingClientRect(), p = pop.getBoundingClientRect();
+            if (p.left < c.left - 1 || p.right > c.right + 1) found.push(`the menu of ${card.dataset.project} opens from ${Math.round(p.left)} to ${Math.round(p.right)} outside its card (${Math.round(c.left)} to ${Math.round(c.right)})`);
+          }
           if (document.documentElement.scrollWidth > wide + 1) found.push(`the page is ${document.documentElement.scrollWidth} wide in ${wide} with a menu open`);
           menu.open = false;
         }
@@ -202,9 +208,13 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
 
   const PHASES = {
     async guidance() {
-      expect('the bare local address: 403', await open('/', local) === 403);
+      expect('the bare local address: 200 public page', await open('/', local) === 200);
       const words = await text();
-      expect('the bare local address says what to do', /talos ui/.test(words) && /private link/.test(words), words);
+      expect('the bare local address is the public page and says what to do', /Public status/.test(words) && /talos ui/.test(words), words);
+      expect('the bare local address has no private controls', await count(controls) === 0 && await count('form, input, select, textarea, [data-csrf]') === 0);
+      expect('a page that is not public: 403', await open('/nothing-here', local) === 403);
+      const refused = await text();
+      expect('a page that is not public says what to do', /talos ui/.test(refused) && /private link/.test(refused), refused);
       if (options.shots) { const path = `${options.shots}/guidance.png`; await page.screenshot({ path }); out.shots.push(path); }
       page = desk;
       await open('/', local);

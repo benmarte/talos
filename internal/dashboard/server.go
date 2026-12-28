@@ -317,7 +317,9 @@ func (d *dashboard) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.authorized(r) {
-		d.refuseLocal(w, r)
+		if !d.localPublic(w, r) {
+			d.refuseLocal(w, r)
+		}
 		return
 	}
 	if historyRoute(r.URL.Path) {

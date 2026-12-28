@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh -- copy Talos scripts and skills into a target repo, or install globally.
+# install.sh -- build native Talos from this checkout and run its installer (see "Native installer" below); TALOS_INSTALLER=bash runs the v0.29.0 shell installer documented here.
 #
 # Global install (recommended for new setups):
 #   bash install.sh --global [--keep-marketplace]
@@ -160,6 +160,70 @@
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
+
+# ── Native installer (the default) ───────────────────────────────────────────
+# A new install and every update build cmd/talos from this checkout with the
+# Go toolchain on PATH (the `go` line of go.mod or newer, CGO off; GOTOOLCHAIN
+# defaults to local, so nothing is downloaded) into a private temp directory,
+# then run that program's `talos install` with the same arguments (the flags
+# above; internal/install is the implementation). A failed build installs
+# nothing. --global publishes $TALOS_HOME/bin/talos by an atomic rename, so a
+# running job or dashboard keeps the program it started from; a rebuild of the
+# same source changes nothing. It never writes talos.pipeline.* or anything
+# under scripts/: the shell scripts of an earlier install stay as they were,
+# and the installer prints a notice while they are there.
+#   --rollback [flags]   no build: run bin/talos.previous (the program the last
+#                        update replaced) as `install --global [flags]`, which
+#                        brings back its own program and playbooks and keeps
+#                        the replaced one as talos.previous, so a second
+#                        --rollback undoes the first. Pass the flags of the
+#                        original install (--harness, --no-statusline, ...).
+#   TALOS_INSTALLER=bash runs the v0.29.0 shell installer below instead (the
+#                        way back to the scripts; the test suite uses it).
+case "${TALOS_INSTALLER:-go}" in
+  bash) ;;
+  go)
+    _native_rollback=false
+    _native_global=false
+    _native_args=()
+    for _native_arg in "$@"; do
+      case "$_native_arg" in
+        --rollback) _native_rollback=true; continue ;;
+        --global|--statusline-undo) _native_global=true ;;
+      esac
+      _native_args+=("$_native_arg")
+    done
+    if [ "$_native_rollback" = true ]; then
+      _native_prev="${TALOS_HOME:-$HOME/.talos}/bin/talos.previous"
+      if [ -L "$_native_prev" ] || [ ! -f "$_native_prev" ] || [ ! -x "$_native_prev" ]; then
+        echo "error: no previous native program at $(printf '%q' "$_native_prev"); nothing was changed. To go further back, run install.sh --global from an older checkout, or TALOS_INSTALLER=bash bash install.sh --global for the shell installer." >&2
+        exit 1
+      fi
+      [ "$_native_global" = true ] || _native_args=(--global ${_native_args[@]+"${_native_args[@]}"})
+      echo "Rolling back to $(printf '%q' "$_native_prev")"
+      exec "$_native_prev" install ${_native_args[@]+"${_native_args[@]}"}
+    fi
+    _native_go="$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$SRC/go.mod" 2>/dev/null)"
+    if ! command -v go >/dev/null 2>&1; then
+      echo "error: Talos installs as a native program, built from this checkout: install Go ${_native_go:-} or newer (https://go.dev/dl/) and run this again; nothing was installed. TALOS_INSTALLER=bash bash install.sh runs the v0.29.0 shell installer instead." >&2
+      exit 1
+    fi
+    _native_tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-install.XXXXXX")" || { echo "error: no temporary directory for the build; nothing was installed" >&2; exit 1; }
+    trap 'rm -rf "$_native_tmp"' EXIT
+    echo "Building Talos from $(printf '%q' "$SRC") ($(go version 2>/dev/null || echo go))"
+    if ! (cd "$SRC" && GOTOOLCHAIN="${GOTOOLCHAIN:-local}" CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$_native_tmp/talos" ./cmd/talos); then
+      echo "error: the build failed (it needs Go ${_native_go:-} or newer); nothing was installed. TALOS_INSTALLER=bash bash install.sh runs the v0.29.0 shell installer instead." >&2
+      exit 1
+    fi
+    _native_rc=0
+    "$_native_tmp/talos" install ${_native_args[@]+"${_native_args[@]}"} || _native_rc=$?
+    exit "$_native_rc"
+    ;;
+  *)
+    echo "error: TALOS_INSTALLER must be go (the default) or bash" >&2
+    exit 1
+    ;;
+esac
 # printable <text> -- <text> with every control character replaced by `?`, for
 # paths, arguments and tool output echoed to the terminal (the install log must
 # not carry an injected escape sequence). It lives in scripts/pipeline-paths.sh,

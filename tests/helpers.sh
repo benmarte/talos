@@ -24,6 +24,10 @@ STUBS_DIR="$TALOS_ROOT/tests/stubs"
 # config (#340). pipeline-config.sh only tests `[ -f "$dir/talos.pipeline.*" ]`,
 # so a non-directory parent reads as "no user-level file" on macOS and Linux.
 export TALOS_HOME="/dev/null/talos-test-no-user-config"
+# These tests cover the v0.29.0 shell installer, which stays as the way back
+# from the native one: install.sh builds and runs `talos install` unless
+# TALOS_INSTALLER=bash (internal/install/native_test.go covers that default).
+export TALOS_INSTALLER=bash
 # Tests never join a developer's live lane directory (#1713).
 unset TALOS_FLEET_DIR TALOS_DETACHED TALOS_LANE_STOP
 

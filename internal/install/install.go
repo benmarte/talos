@@ -4,6 +4,8 @@ package install
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -238,10 +240,78 @@ func (o Options) binary() error {
 	if err != nil {
 		return err
 	}
-	if dst, err := os.Lstat(o.Executable); err == nil && os.SameFile(src, dst) {
+	if dst, err := os.Lstat(o.Executable); err == nil && (os.SameFile(src, dst) || sameContent(f, src, o.Executable, dst)) {
 		return nil
 	}
+	if !o.NoOverwrite {
+		if err := keepPrevious(o.Executable); err != nil {
+			return err
+		}
+	}
 	return publish(o.Executable, 0700, !o.NoOverwrite, func(dst *os.File) error { _, err := io.Copy(dst, f); return err })
+}
+
+// A rebuild of the same source is not a new version: replacing it would turn
+// talos.previous into a copy of the current program and lose the rollback.
+func sameContent(f *os.File, src os.FileInfo, path string, dst os.FileInfo) bool {
+	if !dst.Mode().IsRegular() || dst.Size() != src.Size() {
+		return false
+	}
+	g, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer g.Close()
+	defer f.Seek(0, io.SeekStart)
+	a := fileDigest(f)
+	return a != "" && a == fileDigest(g)
+}
+
+func fileDigest(f *os.File) string {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ""
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// The program an update replaces stays beside it as talos.previous (the same
+// file, linked before the rename), so install.sh --rollback can run its own
+// installer without a build, and a second rollback swaps them back. A running
+// job keeps the file it started from either way.
+func keepPrevious(path string) error {
+	old, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !ownRegular(old) {
+		return fmt.Errorf("refusing to replace %q", path)
+	}
+	prev := path + ".previous"
+	st, err := os.Lstat(prev)
+	switch {
+	case err == nil && !ownRegular(st):
+		return fmt.Errorf("refusing to replace %q", prev)
+	case err == nil && os.SameFile(st, old):
+		return nil
+	case err == nil:
+		if err := os.Remove(prev); err != nil {
+			return err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	return os.Link(path, prev)
+}
+
+func ownRegular(st os.FileInfo) bool {
+	return st.Mode().IsRegular() && st.Sys().(*syscall.Stat_t).Uid == uint32(os.Getuid())
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer, refresh func(context.Context, string) error) int {

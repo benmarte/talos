@@ -76,9 +76,8 @@ func (d *dashboard) publicPart(ctx context.Context, state *access.State, page st
 	}
 	fleet := d.projection(ctx, state)
 	if page == "/" {
-		if len(fleet.Projects) == 0 {
-			return nil // nothing approved is private, not an empty page
-		}
+		// With public pages on and nothing approved, the page is empty: it shows
+		// no project and no detail, and a visitor learns only that it is on.
 		return fleet
 	}
 	return fleet.Only(page)

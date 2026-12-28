@@ -439,6 +439,11 @@ bash talos/install.sh --global [--harness <list>] [--no-overwrite] [--keep-marke
 bash talos/install.sh [repo-path] [--harness <list>] [--no-agents-md] [--import-agents-md] [--no-agent-skills] [--no-oracles] [--force]
 ```
 
+`install.sh` is a bootstrap for native Talos. It builds `cmd/talos` from the checkout with the Go toolchain on `PATH` (the `go` line of `go.mod` or newer; CGO off; `GOTOOLCHAIN` defaults to `local`, so nothing is downloaded) into a temporary directory, then runs that program's `talos install` with the same flags. A missing or older toolchain, or a failed build, exits 1 and installs nothing. `--global` publishes `${TALOS_HOME:-~/.talos}/bin/talos` by an atomic rename, so a running job or dashboard keeps the program it started from; the program it replaces stays as `bin/talos.previous`, and a rebuild of the same source changes nothing. The installer never writes `talos.pipeline.*` or `scripts/`: the shell scripts of an earlier install keep working, with a notice, until you move timers and aliases to `bin/talos`. Supported platforms: macOS and Linux on amd64 and arm64.
+
+- `install.sh --rollback [flags]` runs `bin/talos.previous` as `install --global [flags]` without a build: that version's program and playbooks come back and the replaced one becomes `talos.previous`, so a second `--rollback` undoes the first. Pass the flags of your install. With no previous program it exits 1 and changes nothing.
+- `TALOS_INSTALLER=bash bash install.sh ...` runs the v0.29.0 shell installer instead (the way back to the scripts). Any other value of `TALOS_INSTALLER` than `go` or `bash` exits 1.
+
 | Flag | Effect |
 |------|--------|
 | `--global` | install to `${TALOS_HOME:-~/.talos}` |

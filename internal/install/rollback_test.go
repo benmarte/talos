@@ -41,7 +41,7 @@ func shell(t *testing.T, o Options, script string, args ...string) string {
 	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{path}, args...)...)
 	cmd.Dir = o.UserHome
 	cmd.Env = []string{"HOME=" + o.UserHome, "TALOS_HOME=" + o.Home, "CLAUDE_CONFIG_DIR=" + o.ClaudeDir, "TALOS_AGENTS_HOME=" + filepath.Join(o.UserHome, ".agents"),
-		"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + filepath.Join(o.UserHome, "tmp"), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file",
+		"PATH=" + bin + ":/usr/bin:/bin", "TALOS_INSTALLER=bash", "TMPDIR=" + filepath.Join(o.UserHome, "tmp"), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file",
 		"TALOS_STATUSLINE_SLOT=" + strings.TrimPrefix(os.Getenv("TALOS_STATUSLINE_SLOT"), "claude"), "TALOS_STATUSLINE_STACK=" + os.Getenv("TALOS_STATUSLINE_STACK")}
 	raw, err := cmd.CombinedOutput()
 	if err != nil {

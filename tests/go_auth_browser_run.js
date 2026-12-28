@@ -12,7 +12,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// CHECKER=go_touch_browser.js picks the other checker of this folder (a plain file name; default go_auth_browser.js).
+const checker = process.env.CHECKER || 'go_auth_browser.js';
 async function main() {
+  if (!/^go_[a-z_]+_browser\.js$/.test(checker)) throw new Error('CHECKER is a file name like go_touch_browser.js');
   const [file, ...phases] = process.argv.slice(2);
   if (!file || !process.env.CHROME || !process.env.PUPPETEER) throw new Error('set CHROME and PUPPETEER, and name views.json');
   const options = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -21,7 +24,7 @@ async function main() {
   if (/:(7410|7411)$/.test(allowed.join('\n'))) throw new Error('that is the port of a real dashboard');
   if (phases.length) options.phases = phases;
   if (process.env.SHOTS) options.shots = path.resolve(process.env.SHOTS);
-  const check = eval('(' + fs.readFileSync(path.join(__dirname, 'go_auth_browser.js'), 'utf8').trim().replace(/;$/, '') + ')');
+  const check = eval('(' + fs.readFileSync(path.join(__dirname, checker), 'utf8').trim().replace(/;$/, '') + ')');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'talos-access-'));
   const browser = await require(path.resolve(process.env.PUPPETEER)).launch({ executablePath: process.env.CHROME, headless: true, userDataDir: profile,
     args: ['--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -402,8 +403,17 @@ func TestEveryRouteByRole(t *testing.T) {
 		t.Error("a refused request changed a project")
 	}
 	// The operator's address knows none of the accounts, and the other way round.
+	local := []string{"Host", strings.TrimPrefix(f.origin, "http://"), "Cf-Connecting-Ip", "", "X-Forwarded-Proto", ""}
 	for _, path := range []string{"/", "/account", "/signin", "/p/acme/widget", "/global"} {
-		if got := f.send("GET", path, "", append(admin, "Host", strings.TrimPrefix(f.origin, "http://"), "Cf-Connecting-Ip", "", "X-Forwarded-Proto", "")...); got.status != 403 && got.status != 404 {
+		got := f.send("GET", path, "", append(slices.Clone(admin), local...)...)
+		if path == "/" {
+			// The bare address is the public Fleet for everybody: the cookie adds nothing.
+			if anyone := f.send("GET", path, "", local...); got.plain() != anyone.plain() {
+				t.Errorf("an account's cookie changes / on this machine: %d", got.status)
+			}
+			continue
+		}
+		if got.status != 403 && got.status != 404 {
 			t.Errorf("an account's cookie opens %s on this machine: %d", path, got.status)
 		}
 	}
@@ -518,13 +528,24 @@ func TestPublicPageShowsOnlyWhatIsShared(t *testing.T) {
 	}
 
 	// A repository that takes an approved name for itself gets nothing.
+	// With public pages on, / is then the empty public page: no project at all.
 	f.change(func(s *access.State) error { s.Config.Public.Projects[0].Root = f.vault; return nil })
-	if got := f.send("GET", "/", ""); got.status != 303 {
-		t.Errorf("a name without its checkout is public: %d", got.status)
+	empty := func(why string) {
+		t.Helper()
+		got := f.send("GET", "/", "")
+		if got.status != 200 || !strings.Contains(got.body, "There is nothing to show at the moment.") || strings.Contains(got.body, "acme/") || strings.Contains(got.body, marker) {
+			t.Errorf("%s: %d", why, got.status)
+		}
 	}
-	// Taken back: an open page is told to sign in, with the answer of everything else.
+	empty("a name without its checkout")
+	if got := f.send("GET", "/p/acme/widget", ""); got.status != 303 {
+		t.Errorf("a name without its checkout has a page: %d", got.status)
+	}
+	// Taken back: the project's page is told to sign in, with the answer of
+	// everything else, and / is empty.
 	f.share("acme/widget", Private)
-	for _, path := range []string{"/", "/p/acme/widget", "/changed?page=%2F"} {
+	empty("after it was made private")
+	for _, path := range []string{"/p/acme/widget", "/changed?page=%2Fp%2Facme%2Fwidget"} {
 		if got := f.send("GET", path, "", "Accept", "", "Accept", "*/*"); got.status != 401 || got.body != "sign in first\n" {
 			t.Errorf("%s after it was made private: %d", path, got.status)
 		}
@@ -879,12 +900,13 @@ func TestLocalAddressStaysTheOperators(t *testing.T) {
 	here := func(method, path, body string, headers ...string) answer {
 		return f.send(method, path, body, append([]string{"Host", host, "Cf-Connecting-Ip", "", "X-Forwarded-Proto", ""}, headers...)...)
 	}
-	// Somebody who types the address gets a way in, and nothing else.
-	first := here("GET", "/", "")
+	// Somebody who types the address gets the public Fleet (localpublic_test.go);
+	// every other address gets a way in, and nothing else.
+	first := here("GET", "/nothing", "")
 	if first.status != 403 || !strings.Contains(first.body, "talos ui") || !strings.Contains(first.body, "private link") {
 		t.Errorf("no guidance: %d", first.status)
 	}
-	for _, path := range []string{"/global", "/map/acme-widget.html", "/nothing", "/?t=" + strings.Repeat("0", 64), "/access", "/account"} {
+	for _, path := range []string{"/global", "/map/acme-widget.html", "/?t=" + strings.Repeat("0", 64), "/access", "/account"} {
 		if got := here("GET", path, ""); got.plain() != first.plain() {
 			t.Errorf("%s is answered differently: %d", path, got.status)
 		}

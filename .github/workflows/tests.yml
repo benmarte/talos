@@ -13,8 +13,10 @@
 # Layout: the suite runs as 8 time-balanced shards (`run-tests.sh --shard i/n`,
 # weights in tests/timings.txt) in parallel. `count` checks the base-ref
 # test-file count and plans the shards once per checkout. `workflow-lint`
-# (actionlint on every workflow file and CI template, #1006). The final job `test`
-# needs all of them and is the ONLY required status: its check name stays
+# (actionlint on every workflow file and CI template, #1006). `go` checks native
+# Talos, which install.sh builds: vet, every Go test, and a build for each
+# supported platform (this repo's own job, like the sharding; the template has
+# none). The final job `test` needs all of them and is the ONLY required status: its check name stays
 # "test (ubuntu-latest)", exactly what talos.pipeline.json merge.required_checks
 # and branch protection name, so the merge gate needs no change.
 
@@ -113,6 +115,31 @@ jobs:
       - name: Lint the workflow files and CI templates
         run: bash tests/test-workflow-lint.sh
 
+  # Native Talos. The runner image's Go reads the `go` line of go.mod; an older
+  # one fetches that toolchain, verified by the Go checksum database (the default
+  # GOTOOLCHAIN), so no setup action needs pinning. The Go tests include the
+  # install.sh checks (internal/install/native_test.go) in sandboxed homes.
+  go:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Go toolchain
+        run: go version
+      - name: Vet
+        run: go vet ./...
+      - name: Go tests
+        run: go test -timeout 25m -count=1 ./...
+      - name: Build every supported platform
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            echo "build $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /dev/null ./cmd/talos
+          done
+
   shard:
     needs: [count, workflow-lint]
     if: github.event.pull_request.draft != true
@@ -149,21 +176,22 @@ jobs:
         run: bash tests/run-tests.sh --no-cache --quiet --timings --shard ${{ matrix.shard }}
 
   # The one required status. It exists so the check name "test (ubuntu-latest)"
-  # is stable: it passes only when the count check and every shard passed, and
+  # is stable: it passes only when the count check, every shard and the Go checks passed, and
   # fails on any failure or cancellation. always() makes it report even when a
   # needed job failed (a skipped aggregator would read as a pass to the gate).
   test:
-    needs: [count, shard, workflow-lint]
+    needs: [count, shard, workflow-lint, go]
     if: always() && github.event.pull_request.draft != true
     name: test (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every shard, the count check and the workflow lint
+      - name: Require every shard, the count check, the workflow lint and the Go checks
         env:
           COUNT: ${{ needs.count.result }}
           SHARDS: ${{ needs.shard.result }}
           LINT: ${{ needs.workflow-lint.result }}
+          GO: ${{ needs.go.result }}
         run: |
-          echo "count check: $COUNT; shards: $SHARDS; workflow lint: $LINT"
-          [ "$COUNT" = success ] && [ "$SHARDS" = success ] && [ "$LINT" = success ]
+          echo "count check: $COUNT; shards: $SHARDS; workflow lint: $LINT; go: $GO"
+          [ "$COUNT" = success ] && [ "$SHARDS" = success ] && [ "$LINT" = success ] && [ "$GO" = success ]
