@@ -670,3 +670,33 @@ func TestNotesReachTheSinkOnSuccess(t *testing.T) {
 		t.Errorf("notes = %v, %v", notes, err)
 	}
 }
+
+// #1714: a fresh round on a head that already had one is counted; a replay is not.
+func TestAttemptFreshRoundOnSameHeadIsCounted(t *testing.T) {
+	const sha = "cccccccccccccccccccccccccccccccccccccccc"
+	key := "developer-" + sha
+	line := "<!-- talos:attempt stage=developer count=1 total=1 key=" + key + " -->"
+	a, fake := adapter(t, nil, func(r seen) reply {
+		switch {
+		case strings.Contains(r.url, "connectionData"):
+			return reply{body: account}
+		case strings.Contains(r.url, "/pullrequests/11"):
+			return reply{body: `{"pullRequestId":11,"status":"active","lastMergeSourceCommit":{"commitId":"` + sha + `"}}`}
+		}
+		return reply{body: `{"comments":[` + fmt.Sprintf(`{"id":1,"text":%q,"createdBy":{"uniqueName":"bot@example.com"},"createdDate":"2026-01-01T00:00:00Z"}`, "<p>x</p>\n"+line) + `]}`}
+	})
+	if out, code, message := run(t, a, "record-attempt", "7", "developer", "--pr", "11"); code != 0 || fake.count(http.MethodPost, "") != 0 {
+		t.Fatalf("the replay of a kept round = %q, %d: %s", out, code, message)
+	}
+	out, code, message := run(t, a, "record-attempt", "7", "developer", "--pr", "11", "--fresh")
+	if code != 0 || !strings.HasSuffix(out, "stage=developer count=2 total=2\n") || fake.count(http.MethodPost, "") != 1 {
+		t.Fatalf("a new run on the same head = %q, %d: %s", out, code, message)
+	}
+	var sent struct{ Text string }
+	if err := json.Unmarshal([]byte(fake.last(t, http.MethodPost).body), &sent); err != nil || !strings.Contains(sent.Text, "key="+key+".2 ") {
+		t.Fatalf("text = %s (%v)", sent.Text, err)
+	}
+	if _, code, _ := run(t, a, "record-attempt", "7", "developer", "--fresh"); code != 1 {
+		t.Errorf("--fresh without --pr = %d", code)
+	}
+}

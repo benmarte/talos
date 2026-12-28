@@ -782,3 +782,36 @@ func TestDiagnosticsOfASuccess(t *testing.T) {
 		t.Errorf("payload %s", f.seen[0].body)
 	}
 }
+
+// #1714: a fresh round on a head that already had one is counted; the replay
+// of a kept round (no --fresh) is not.
+func TestAttemptFreshRoundOnSameHeadIsCounted(t *testing.T) {
+	const list = "GET " + repoPath + "/issues/7/comments?per_page=100"
+	key := "developer-" + shaA
+	f := newFixture(t).on("GET /user", ok(`{"login":"talos-bot"}`))
+	f.on("GET "+repoPath+"/pulls/9", ok(pullJSON(shaA, "[]")))
+	f.on("POST "+repoPath+"/issues/7/comments", answer{status: 201, body: `{"html_url":"https://github.com/acme/widget/issues/7#c9"}`})
+	f.on(list, ok(`[`+commentJSON(1, "talos-bot", "<!-- talos:attempt stage=developer count=1 total=1 key="+key+" -->")+`]`))
+	a := f.adapter(t.TempDir())
+
+	wantOut(t, do(t, a, "", "record-attempt", "7", "developer", "--pr", "9"), 0, "stage=developer count=1 total=1\n")
+	if n := len(f.sent("POST ")); n != 0 {
+		t.Fatalf("the replay of a kept round was recorded again: %d writes", n)
+	}
+	wantOut(t, do(t, a, "", "record-attempt", "7", "developer", "--pr", "9", "--fresh"), 0, "stage=developer count=2 total=2\n")
+	if w := f.sent("POST "); len(w) != 1 || !strings.Contains(w[0].body, "key="+key+".2 ") {
+		t.Fatalf("a new run on the same head was not counted: %v", w)
+	}
+
+	f.on(list, ok(`[`+commentJSON(1, "talos-bot", "<!-- talos:attempt stage=developer count=2 total=2 key="+key+".2 -->")+`]`))
+	wantOut(t, do(t, a, "", "record-attempt", "7", "developer", "--pr", "9"), 0, "stage=developer count=2 total=2\n")
+	if n := len(f.sent("POST ")); n != 1 {
+		t.Errorf("the replay of the fresh round was counted again: %d writes", n)
+	}
+	if got := do(t, a, "", "check-attempt", "7", "developer", "--pr", "9"); got.code != 0 {
+		t.Errorf("check-attempt of the kept round: status %d: %s", got.code, got.message)
+	}
+	if got := do(t, a, "", "record-attempt", "7", "developer", "--fresh"); got.code != 1 {
+		t.Errorf("--fresh without --pr: status %d", got.code)
+	}
+}

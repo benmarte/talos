@@ -33,6 +33,8 @@ type Engine struct {
 	Board    *board.Board
 	Base     string
 	Warn     func(string)
+	// hold, when set, holds one issue of an untargeted walk (hold.go).
+	hold func(issue int, reason string)
 
 	titles *titleReads // the live notice titles; nil outside Open
 }

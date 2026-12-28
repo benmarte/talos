@@ -28,6 +28,7 @@ type retryState struct {
 	again, ran          bool
 	missing             missingCheck
 	visited             []int
+	held                []int // issues held until a pass makes progress (hold.go)
 	blocks              []router.Mark
 	observed            bool
 	told                map[int]bool // positive issue or negative PR; true if absent from collect
@@ -36,7 +37,7 @@ type retryState struct {
 func (r *retryState) reset() {
 	r.waits, r.reads, r.quota = 0, 0, 0
 	r.missing = missingCheck{}
-	r.visited = nil
+	r.visited, r.held = nil, nil
 	r.blocks, r.observed = nil, true
 }
 
@@ -233,7 +234,7 @@ func (f *foreground) wait(ctx context.Context, a router.Action) bookkeeping.Step
 		router.WaitCIPending, router.WaitLease, router.WaitCap, router.WaitIdentity, router.WaitTheirs, router.WaitUnassigned,
 		router.WaitBatched, router.WaitDependency, router.WaitSpecUnread, router.WaitRateLimited, "state-unavailable",
 		"base-synced", "ci-rerun", "approvals-missing", "draft-pr", "conflict-check-unverified", "stale-approvals",
-		"verify-slot", "provider-quota", "provider-slot":
+		"verify-slot", "provider-quota", "provider-slot", "checkout-held":
 	default:
 		return loopStop(a.String())
 	}

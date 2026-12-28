@@ -23,6 +23,8 @@ import (
 	"unicode"
 
 	"github.com/benmarte/talos/internal/provider/proposal"
+
+	"github.com/benmarte/talos/internal/attemptkey"
 )
 
 const (
@@ -1203,7 +1205,7 @@ func (c *call) checkAttempt() int {
 	}
 	replay := false
 	if stage != "" {
-		if key != "" && now.stage == stage && now.key == key {
+		if key != "" && now.stage == stage && attemptkey.Replay(now.key, key) {
 			replay = true
 		} else if now.stage != stage {
 			now.count = 0
@@ -1281,7 +1283,7 @@ func (c *call) recordAttempt() int {
 	if c.dry {
 		return c.dryRun("record-attempt " + n + " " + stage + ": read prior state, post <!-- talos:attempt stage=" + stage + " ... --> marker")
 	}
-	key, keyed, pr, conflict := "", false, "", false
+	key, keyed, pr, conflict, fresh := "", false, "", false, false
 	for i := 2; i < len(c.args); i++ {
 		switch c.args[i] {
 		case "--idempotency-key":
@@ -1292,7 +1294,12 @@ func (c *call) recordAttempt() int {
 			pr = c.arg(i)
 		case "--conflict":
 			conflict = true
+		case "--fresh":
+			fresh = true
 		}
+	}
+	if fresh && (pr == "" || conflict) {
+		return c.fail(1, "pipeline-vcs: record-attempt: --fresh needs --pr and is not a conflict round")
 	}
 	if pr != "" && keyed {
 		return c.fail(1, "pipeline-vcs: record-attempt: --pr and --idempotency-key are mutually exclusive")
@@ -1339,7 +1346,10 @@ func (c *call) recordAttempt() int {
 	}
 	// A retry with the newest marker's key is that round again: it is counted
 	// already and only judged against today's limits.
-	if keyed && last.key == key && (conflict || last.stage == stage) {
+	if fresh && last.stage == stage {
+		key = attemptkey.Fresh(last.key, key)
+	}
+	if keyed && (last.key == key || pr != "" && attemptkey.Replay(last.key, key)) && (conflict || last.stage == stage) {
 		c.say("pipeline-vcs: record-attempt: duplicate --idempotency-key '%s' for stage=%s; not posting again", key, stage)
 		show(last)
 		if conflict && conflictBlocked(true) || !conflict && c.attemptBlocked(last.count, last.total, maxCount, maxTotal, stage, true) {

@@ -133,6 +133,7 @@ func (e *Engine) BindCriteria(ctx context.Context, env *bookkeeping.Env, store *
 				return false, err
 			}
 			repair.result = router.Result{Action: a, Evidence: router.Evidence{Specs: map[int][]byte{issue: s.doc}}}
+			repair.fault = check.Slug
 		}
 		return false, ctx.Err()
 	}

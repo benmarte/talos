@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/benmarte/talos/internal/attemptkey"
 )
 
 // ── the gate before a fix round ─────────────────────────────────────────────
@@ -29,6 +32,12 @@ type GateAsk struct {
 	// Answered says that the round comes from the owner's reply to QA's
 	// question, so that pipeline:needs-owner goes with the block.
 	Answered bool
+
+	// Fresh marks a new round, not the replay of a kept one: on a head that
+	// already had a round it is counted as another attempt (#1714).
+	Fresh bool
+	// Head is the pull request's head the round starts from.
+	Head string
 }
 
 // GateAnswer is the gate's verdict: redispatch (the round is counted and the
@@ -114,6 +123,14 @@ func (g *gating) run(ctx context.Context) error {
 	}
 	if a.Conflict {
 		args = append(args, "--conflict")
+	} else if a.Fresh && a.PR > 0 && a.Head != "" {
+		key, err := g.freshKey(ctx)
+		if err != nil {
+			return err
+		}
+		args = []string{num(a.Issue), a.Stage, "--idempotency-key", key}
+	} else if a.Fresh && a.PR > 0 {
+		args = append(args, "--fresh")
 	}
 	r, err := g.ask(ctx, "record-attempt", args...)
 	if err != nil {
@@ -676,6 +693,8 @@ type Round struct {
 	Resumed bool
 
 	opened bool
+	// recorded: this process counted the round's attempt already.
+	recorded bool
 }
 
 func (k *Keeper) runCall(issue int) *call {
@@ -740,6 +759,71 @@ func (k *Keeper) OpenRound(ctx context.Context, r *Round) Step {
 	return c.step(c.open(ctx, r))
 }
 
+// freshKey is the attempt key of a new round (#1714): "<stage>-<head>", or
+// ".N" after it when that head had a round already. It is saved before the
+// write and reused until the round is kept, so a restart after an uncertain
+// write neither charges twice (the adapter drops an exact duplicate) nor gets
+// a free round (the saved key is posted if it never landed).
+func (g *gating) freshKey(ctx context.Context) (string, error) {
+	a := g.a
+	base := a.Stage + "-" + a.Head
+	path, ok := g.k.stateFile("talos-attempt-key", a.PR)
+	if !ok {
+		return "", stop("state-unavailable pr=" + num(a.PR) + " detail=attempt-key-unwritten")
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		if key := strings.TrimSpace(string(raw)); attemptkey.Replay(key, base) {
+			return key, nil
+		}
+	}
+	r, err := g.ask(ctx, "read-attempt", num(a.Issue))
+	if err != nil {
+		return "", err
+	}
+	if !r.ok() {
+		return "", g.refuse(ctx, "read-attempt", r.msg)
+	}
+	newest := ""
+	if m := lastMatch(attemptKeyLine, r.out); m != nil && m[1] == a.Stage {
+		newest = m[2]
+	}
+	key := attemptkey.Fresh(newest, base)
+	if err := g.k.writeState(path, "talos-attempt-key."+num(a.PR)+".*", []byte(key+"\n")); err != nil {
+		return "", stop("state-unavailable pr=" + num(a.PR) + " detail=attempt-key-unwritten")
+	}
+	return key, nil
+}
+
+var attemptKeyLine = regexp.MustCompile(`(?m)^stage=(\S*) .*?key=(\S+)`)
+
+// writeState replaces path through a temporary file in the state directory.
+func (k *Keeper) writeState(path, pattern string, data []byte) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	f, err := os.CreateTemp(k.env.StateDir, pattern)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if done := f.Close(); err == nil {
+		err = done
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
+}
+
+func (k *Keeper) dropAttemptKey(pr int) {
+	if path, ok := k.stateFile("talos-attempt-key", pr); ok {
+		_ = os.Remove(path)
+	}
+}
+
 func (c *call) open(ctx context.Context, r *Round) (Step, error) {
 	if len(r.Batch) > 0 {
 		if err := c.mapping(ctx, r); err != nil {
@@ -767,7 +851,7 @@ func (c *call) open(ctx context.Context, r *Round) (Step, error) {
 	}
 	g := c.k.gate(ctx, GateAsk{
 		Issue: r.Issue, Stage: r.Stage, PR: r.PR, Conflict: r.Conflict,
-		Reviewed: r.Reviewed, Answered: r.Answered,
+		Reviewed: r.Reviewed, Answered: r.Answered, Fresh: !r.Resumed && !r.recorded, Head: r.Head,
 	})
 	c.held = append(c.held, g.Held...)
 	switch g.Verdict {
@@ -778,10 +862,12 @@ func (c *call) open(ctx context.Context, r *Round) (Step, error) {
 		}
 		return Step{Kind: StepReview, Role: role, Lease: !r.Leased, Round: r}, nil
 	case "redispatch":
+		r.recorded = true
 		c.relay(g.Warnings)
 		if !c.k.keepRound(r) {
 			return Step{}, stop("state-unavailable pr=" + num(r.PR) + " detail=fix-resume-unwritten")
 		}
+		c.k.dropAttemptKey(r.PR) // the kept round is the replay record now
 		return Step{Kind: StepDevelop, Role: "developer", Lease: !r.Leased, Round: r}, nil
 	case "block":
 		line, reason := "verdict=block", g.Value("reason")
@@ -1604,7 +1690,7 @@ func (c *call) correction(ctx context.Context, run *StageRun, o *Outcome) error 
 	message := string(run.Message)
 	if head == run.HeadBefore {
 		want := "VERIFIED_NO_CHANGE: pr=" + num(run.PR) + " spec=" + run.Fix.Key + " head=" + run.HeadBefore + " verify=PASS"
-		if strings.Trim(message, asciiSpace) != want {
+		if !noChangeLine(message, want) {
 			c.k.dropRound(run.PR)
 			if err := c.unchanged(ctx, run.PR, run.Issue, run.HeadBefore, run.Red, false); err != nil {
 				return err
@@ -1621,6 +1707,19 @@ func (c *call) correction(ctx context.Context, run *StageRun, o *Outcome) error 
 	fix.Head = head
 	o.Fix = &fix
 	return nil
+}
+
+// noChangeLine: the developer's answer holds exactly one VERIFIED_NO_CHANGE
+// line and it is want. A summary around it is fine; none, two, or one for
+// another PR, spec or head proves nothing (#1726).
+func noChangeLine(message, want string) bool {
+	n, found := 0, ""
+	for line := range strings.SplitSeq(message, "\n") {
+		if line = strings.Trim(line, asciiSpace); strings.HasPrefix(line, "VERIFIED_NO_CHANGE:") {
+			n, found = n+1, line
+		}
+	}
+	return n == 1 && found == want
 }
 
 // ── a structured result is applied by the driver ────────────────────────────

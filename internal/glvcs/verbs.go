@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/benmarte/talos/internal/provider/proposal"
+
+	"github.com/benmarte/talos/internal/attemptkey"
 )
 
 const evidenceBranch = "talos-evidence"
@@ -1707,7 +1709,7 @@ func (c *call) attempts() error {
 	}
 	replay := false
 	if stage != "" {
-		if key != "" && state.stage == stage && state.key == key {
+		if key != "" && state.stage == stage && attemptkey.Replay(state.key, key) {
 			replay = true
 		} else if state.stage != stage {
 			state.count = 0
@@ -1760,7 +1762,7 @@ func (c *call) recordAttempt() error {
 	if c.dry {
 		return c.dryRun("record-attempt %s %s: read prior state, post <!-- talos:attempt stage=%s ... --> marker", n, stage, stage)
 	}
-	key, mr, keyed, conflict := "", "", false, false
+	key, mr, keyed, conflict, fresh := "", "", false, false, false
 	for i := 2; i < len(c.args); i++ {
 		switch c.args[i] {
 		case "--idempotency-key":
@@ -1771,7 +1773,12 @@ func (c *call) recordAttempt() error {
 			i++
 		case "--conflict":
 			conflict = true
+		case "--fresh":
+			fresh = true
 		}
+	}
+	if fresh && (mr == "" || conflict) {
+		return c.fail(1, "pipeline-vcs: record-attempt: --fresh needs --pr and is not a conflict round")
 	}
 	if mr != "" && keyed {
 		return c.fail(1, "pipeline-vcs: record-attempt: --pr and --idempotency-key are mutually exclusive")
@@ -1804,7 +1811,10 @@ func (c *call) recordAttempt() error {
 			c.println(fmt.Sprintf("stage=%s count=%d total=%d", stage, count, total))
 		}
 	}
-	if keyed && was.key != "" && was.key == key && (conflict || was.stage == stage) {
+	if fresh && was.stage == stage {
+		key = attemptkey.Fresh(was.key, key)
+	}
+	if keyed && was.key != "" && (was.key == key || mr != "" && attemptkey.Replay(was.key, key)) && (conflict || was.stage == stage) {
 		c.warn("pipeline-vcs: record-attempt: duplicate --idempotency-key '%s' for stage=%s; not posting again", key, stage)
 		counts(was.count, was.conflicts, was.total)
 		blocked := false

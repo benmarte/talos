@@ -862,7 +862,9 @@ func repeatable(verb string, args []string) bool {
 	case "comment-pr", "comment-issue", "create-issue", "close-issue", "post-approval", "post-verdict":
 		return false
 	case "record-attempt":
-		return contains(args, "--pr") || contains(args, "--idempotency-key")
+		// A fresh round names its key from the newest marker: a resent write
+		// could count it twice.
+		return contains(args, "--pr") && !contains(args, "--fresh") || contains(args, "--idempotency-key")
 	}
 	return true
 }

@@ -97,6 +97,9 @@ func (f *foreground) recoverLanding(ctx context.Context) bookkeeping.Step {
 		return loopError("merge-failed recovery=unverified")
 	}
 	f.tell(ctx, landing.Result{Holder: r.Record, Detail: r.Reason}.Explain())
+	if f.holdLanding(r.Record) {
+		return loopNext()
+	}
 	return loopError(fmt.Sprintf("merge-failed recovery=unverified pending_pr=%d pending_issue=%d detail=%s", r.Record.PR, r.Record.Lead, r.Reason))
 }
 
@@ -310,7 +313,7 @@ func (f *foreground) land(ctx context.Context, a router.Action, head string, gat
 	f.warnings(r.Warnings)
 	f.postMerge(r.Post)
 	if r.Holder != nil && err == nil {
-		return f.holder(ctx, r, &notes)
+		return f.holder(ctx, a.Issue, r, &notes)
 	}
 	switch {
 	case err != nil:

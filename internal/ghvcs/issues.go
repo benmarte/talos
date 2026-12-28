@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/benmarte/talos/internal/provider/proposal"
+
+	"github.com/benmarte/talos/internal/attemptkey"
 )
 
 // ── dispatch ────────────────────────────────────────────────────────────────
@@ -1772,7 +1774,7 @@ func (r *run) checkAttempt() error {
 	}
 	replay := false
 	if want != "" {
-		if key != "" && now.stage == want && now.key == key {
+		if key != "" && now.stage == want && attemptkey.Replay(now.key, key) {
 			replay = true // that round is counted already
 		} else if now.stage != want {
 			now.count = 0
@@ -1803,7 +1805,7 @@ func (r *run) recordAttempt() error {
 		r.println("[dry-run] record-attempt " + n + " " + stage + ": read prior state, post <!-- talos:attempt stage=" + stage + " ... --> marker")
 		return nil
 	}
-	key, pull, keyed, conflict := "", "", false, false
+	key, pull, keyed, conflict, fresh := "", "", false, false, false
 	for i := 2; i < len(r.args); i++ {
 		switch r.args[i] {
 		case "--idempotency-key":
@@ -1814,10 +1816,15 @@ func (r *run) recordAttempt() error {
 			pull = r.arg(i)
 		case "--conflict":
 			conflict = true
+		case "--fresh":
+			fresh = true
 		}
 	}
 	if pull != "" && keyed {
 		return r.fail(1, "--pr and --idempotency-key are mutually exclusive")
+	}
+	if fresh && (pull == "" || conflict) {
+		return r.fail(1, "--fresh needs --pr and is not a conflict round")
 	}
 	if conflict && stage != "developer" {
 		return r.fail(1, "--conflict is a developer round, got '%s'", stage)
@@ -1852,7 +1859,10 @@ func (r *run) recordAttempt() error {
 			now = parseAttempt(line)
 		}
 	}
-	if keyed && now.key != "" && now.key == key && (conflict || now.stage == stage) {
+	if fresh && now.stage == stage {
+		key = attemptkey.Fresh(now.key, key)
+	}
+	if keyed && now.key != "" && (now.key == key || pull != "" && attemptkey.Replay(now.key, key)) && (conflict || now.stage == stage) {
 		r.complain("duplicate --idempotency-key '%s' for stage=%s; not posting again", key, stage)
 		blocked := false
 		if conflict {

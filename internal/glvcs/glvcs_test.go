@@ -868,3 +868,32 @@ func TestPythonJSON(t *testing.T) {
 		t.Fatal("two values were read as one")
 	}
 }
+
+// #1714: a fresh round on a head that already had one is counted; a replay is not.
+func TestAttemptFreshRoundOnSameHeadIsCounted(t *testing.T) {
+	key := "developer-" + shaA
+	setup := func(t *testing.T, marker string) *lab {
+		l := newLab(t)
+		l.json("GET user", `{"username":"talos-bot"}`)
+		l.json("GET "+proj+"/issues/3", `{"iid":3,"web_url":"https://git.example.test/3"}`)
+		l.json("GET "+proj+"/issues/3/notes", `[`+note(1, "talos-bot", "x\n<!-- talos:attempt "+marker+" -->")+`]`)
+		l.json("GET "+proj+"/merge_requests/4", `{"iid":4,"sha":"`+shaA+`"}`)
+		l.on("POST "+proj+"/issues/3/notes", answer(http.StatusCreated, `{"id":8}`))
+		return l
+	}
+	l := setup(t, "stage=developer count=1 total=1 key="+key)
+	check(t, l.adapter(), 0, "stage=developer count=1 total=1\n", "record-attempt", "3", "developer", "--pr", "4")
+	if n := len(l.writes()); n != 0 {
+		t.Fatalf("the replay of a kept round was recorded: %d writes", n)
+	}
+	check(t, l.adapter(), 0, "stage=developer count=2 total=2\n", "record-attempt", "3", "developer", "--pr", "4", "--fresh")
+	if w := l.writes(); len(w) != 1 || !strings.Contains(w[0].body, "key="+key+".2 ") {
+		t.Fatalf("a new run on the same head was not counted: %+v", w)
+	}
+	l = setup(t, "stage=developer count=2 total=2 key="+key+".2")
+	check(t, l.adapter(), 0, "stage=developer count=2 total=2\n", "record-attempt", "3", "developer", "--pr", "4")
+	check(t, l.adapter(), 1, "", "record-attempt", "3", "developer", "--fresh")
+	if n := len(l.writes()); n != 0 {
+		t.Fatalf("%d writes, want none", n)
+	}
+}

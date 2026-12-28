@@ -39,6 +39,7 @@ type foreground struct {
 	reviews   []reviewAnswer
 	candidate string
 	deferred  []deferredStage
+	held      []int          // issues held for the rest of this run (hold.go)
 	human     map[int]string // PR to the head this run handed to a person
 }
 
@@ -301,6 +302,13 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 	}
 	if pinned > 0 && target != pinned {
 		if target != 0 {
+			if f.opt.WaitRetry {
+				// Never touch the other issue's work: wait for the checkout (#1728).
+				if s := f.checkoutHeld(ctx, pinned, "target"); s.Exit != 0 {
+					return s
+				}
+				return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "checkout-held", Issue: target, RetryAfter: 60})
+			}
 			return f.checkoutHeld(ctx, pinned, "target")
 		}
 		target = pinned
@@ -318,6 +326,12 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 		return f.awaitProvider(ctx, providerWait)
 	}
 	engine := f.routeEngine()
+	deferred = append(deferred, f.heldIssues()...)
+	if target == 0 {
+		local := *engine
+		local.hold = func(issue int, reason string) { f.hold(issue, false, reason) }
+		engine = &local
+	}
 	if len(deferred) != 0 {
 		local := *engine
 		local.Env = append(slices.Clip(local.Env), "TALOS_PROVIDER_DEFERRED="+strings.Join(deferred, ","))
@@ -785,24 +799,24 @@ func (f *foreground) checkOpen(ctx context.Context, issue, pr int) bookkeeping.S
 	closed := loopStop("reason=issue-closed issue=" + strconv.Itoa(issue))
 	data, err := f.e.Gate.Do(ctx, "view-issue", []string{strconv.Itoa(issue)}, nil)
 	if err != nil {
-		return f.providerReadFailure(ctx, err)
+		return f.issueReadFailure(ctx, issue, err)
 	}
 	if open, err := issueIsOpen(data); err != nil {
-		return f.providerReadFailure(ctx, err)
+		return f.issueReadFailure(ctx, issue, err)
 	} else if !open {
 		return closed
 	}
 	if pr != 0 {
 		data, err = f.e.Gate.Do(ctx, "pr-state", []string{strconv.Itoa(pr)}, nil)
 		if err != nil {
-			return f.providerReadFailure(ctx, err)
+			return f.issueReadFailure(ctx, issue, err)
 		}
 		switch strings.TrimSpace(string(data)) {
 		case "open":
 		case "closed", "merged":
 			return closed
 		default:
-			return loopError("state-unavailable")
+			return f.holdIssue(issue, false, "pr-state-unknown", loopError("state-unavailable"))
 		}
 	}
 	return bookkeeping.Step{}

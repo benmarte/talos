@@ -213,12 +213,12 @@ func (f *foreground) clearHolder(ctx context.Context, a router.Action, gate land
 		notes.tell(f.e.Warn)
 		return loopError("merge-failed recovery=unverified")
 	}
-	return f.holder(ctx, r, &notes)
+	return f.holder(ctx, a.Issue, r, &notes)
 }
 
 // holder reports the receipt that a landing or a hand-off met. Once it is
 // settled the pull request is routed again from fresh reads.
-func (f *foreground) holder(ctx context.Context, r landing.Result, notes *landingTrouble) bookkeeping.Step {
+func (f *foreground) holder(ctx context.Context, issue int, r landing.Result, notes *landingTrouble) bookkeeping.Step {
 	if r.Holder == nil {
 		return bookkeeping.Step{}
 	}
@@ -237,6 +237,12 @@ func (f *foreground) holder(ctx context.Context, r landing.Result, notes *landin
 	f.tell(ctx, r.Explain())
 	if r.Outcome == landing.OutcomeRateLimited {
 		return f.wait(ctx, router.Action{Kind: router.Wait, Reason: router.WaitRateLimited, RetryAfter: int(r.RetryAfter.Seconds())})
+	}
+	// The receipt stays, pending or unproven. It holds its own issues and this
+	// merge, not the rest of an untargeted run (#1707).
+	if f.holdLanding(h) {
+		f.hold(issue, true, "landing-receipt-pending")
+		return loopNext()
 	}
 	word := "busy"
 	if r.Pending {

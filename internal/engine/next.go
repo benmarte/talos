@@ -169,6 +169,15 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 					return leaseFailure(err)
 				}
 				decisionWarning(e.Warn, fmt.Sprintf("warn reason=design-sync-failed issue=%d", a.Issue))
+				if errors.Is(err, errDesignIdentity) {
+					decisionWarning(e.Warn, fmt.Sprintf("note reason=design-identity issue=%d msg=%s", a.Issue, designIdentityHint))
+				}
+				if issue == 0 && e.hold != nil && designScoped(err) {
+					// One failed approval request holds only its own issue (#1660).
+					e.hold(a.Issue, "design-sync-failed")
+					o.Deferred = append(o.Deferred, a.Issue)
+					continue
+				}
 				return e.nextFailure(ctx, err)
 			}
 			continue
@@ -519,8 +528,11 @@ func (e *Engine) syncLeasedDesign(ctx context.Context, issue int, afterDesigner 
 		}
 		if len(remove)+len(add) == 0 {
 			gate, err := router.OwnerDesignGate(doc)
+			if err == nil && gate.Hint == "design-identity" {
+				return errDesignIdentity
+			}
 			if err != nil || gate.State == router.DesignBlocked || posted && gate.State == router.DesignMissing ||
-				gate.Hint == "design-identity" || gate.Hint == "design-events-unread" {
+				gate.Hint == "design-events-unread" {
 				return failed
 			}
 			return nil

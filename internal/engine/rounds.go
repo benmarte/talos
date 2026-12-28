@@ -179,6 +179,7 @@ type mappingKey struct{}
 type mappingRepair struct {
 	result router.Result
 	next   string
+	fault  string // the mapping check's refusal slug
 }
 
 // A new refusal may cost another PM dispatch only when the preceding
@@ -249,7 +250,7 @@ func (f *foreground) openMappedRound(ctx context.Context, r *bookkeeping.Round) 
 			return loopError("state-unavailable")
 		}
 		if previous != nil && !previous.canRetry(key, r.Issue) {
-			return loopStop(fmt.Sprintf("reason=spec-unusable issue=%d pr=%d", r.Issue, r.PR))
+			return f.parkUnchangedRepair(ctx, r, repair)
 		}
 		head, s := f.head(ctx, r.PR)
 		if s.Kind != "" {
@@ -282,6 +283,22 @@ func (f *foreground) openMappedRound(ctx context.Context, r *bookkeeping.Round) 
 			return held
 		}
 	}
+}
+
+// parkUnchangedRepair: a PM repair that left the spec as it was parks the
+// issue like any unusable spec, labelled and explained, instead of ending the
+// run with the issue still queued (#1726). A targeted run keeps its line.
+func (f *foreground) parkUnchangedRepair(ctx context.Context, r *bookkeeping.Round, repair mappingRepair) bookkeeping.Step {
+	park := repair.result
+	park.Action = router.Action{Kind: router.Wait, Reason: router.WaitSpecFault, Issue: r.Issue, Fault: repair.fault}
+	s := f.parkSpec(ctx, park)
+	switch {
+	case f.opt.Issue != 0 && s.Kind == bookkeeping.StepStop && s.Exit == 0 && strings.HasPrefix(s.Line, "reason="+router.WaitSpecFault):
+		return loopStop(fmt.Sprintf("reason=spec-unusable issue=%d pr=%d", r.Issue, r.PR))
+	case s.Kind == bookkeeping.StepNext:
+		f.hold(r.Issue, true, router.WaitSpecFault)
+	}
+	return s
 }
 
 // RedCheckOwed keeps its marker when verification could not start. After
@@ -1133,8 +1150,12 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 		if err != nil || len(strings.TrimSpace(string(files))) != 0 {
 			sync, err := f.e.Landing.Apply(ctx, []landing.PlannedWrite{{Kind: landing.WriteSync, PR: req.PR}})
 			if err != nil || len(sync) != 1 || sync[0].Err != nil {
-				return loopError("conflict-check-unverified")
+				return f.holdIssue(req.Issue, false, "conflict-check-unverified", loopError("conflict-check-unverified"))
 			}
+		}
+		// The synced head runs CI again: a sibling goes first (#1728).
+		if held := f.holdIssue(req.Issue, false, "base-synced", bookkeeping.Step{}); held.Kind != "" {
+			return held
 		}
 		return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "base-synced", PR: req.PR, Issue: req.Issue})
 	}
@@ -1208,6 +1229,11 @@ func (f *foreground) parkQA(ctx context.Context, run bookkeeping.StageRun, gate,
 		return loopError("state-unavailable")
 	}
 	a := router.Action{Kind: router.Wait, Reason: router.WaitCIPending, PR: run.PR, Issue: run.Issue}
+	// A QA that followed the developer in this pass parks its own PR: the wait
+	// gives up the lease and lane and lets a sibling go first (#1728).
+	if f.retry.pr == 0 {
+		f.retry.pr = run.PR
+	}
 	if checks != "" {
 		a.CheckState, a.CheckHead, a.Checks = "missing", run.Head, checks
 	}
