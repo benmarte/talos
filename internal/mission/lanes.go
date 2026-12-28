@@ -210,6 +210,15 @@ func (d *Deck) status() string {
 	return show(out.Len() > 0, `<div class="mc-lane-notes">`+out.String()+`</div>`)
 }
 
+// shortRun is the part of a run ID that the stop question names, so two runs
+// of one issue cannot be confused there.
+func shortRun(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
 const chevron = `<svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`
 
 // stop is the menu that ends a run, and the attributes its request is checked
@@ -221,7 +230,7 @@ func (d *Deck) stop(r *control.Record) (attrs, menu string) {
 	}
 	who := r.Slug + show(r.Issue > 0, " #"+strconv.Itoa(r.Issue))
 	_, words, _ := doing(r)
-	attrs = fmt.Sprintf(` data-run="%s" data-seen="%s" data-label="%s"`, esc(r.ID), esc(r.Seen()), esc(who+" · "+cmp.Or(words, stageName(r.Stage))))
+	attrs = fmt.Sprintf(` data-run="%s" data-seen="%s" data-label="%s"`, esc(r.ID), esc(r.Seen()), esc(who+" · "+cmp.Or(words, stageName(r.Stage))+" · run "+shortRun(r.ID)))
 	buttons := `<button type="button" data-stop="now" data-menu-close>Stop now…</button>`
 	if r.Status == control.StatusRunning {
 		buttons = `<button type="button" data-stop="graceful" data-menu-close>Stop after this stage<small>Keeps finished work</small></button>` + buttons

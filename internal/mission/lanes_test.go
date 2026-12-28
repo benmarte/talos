@@ -176,7 +176,11 @@ func TestLanesShowLiveRunsOnly(t *testing.T) {
 	wants(t, lanes, 7, "Failed. Find its log with talos run --list, then run again.")
 	var labels []string
 	for _, m := range stopSeen.FindAllStringSubmatch(lanes, -1) {
-		labels = append(labels, m[2]+" "+m[3])
+		label, ok := strings.CutSuffix(m[3], " · run "+m[1][:8])
+		if !ok {
+			t.Errorf("the stop question of run %s does not name it: %q", m[1], m[3])
+		}
+		labels = append(labels, m[2]+" "+label)
 		if rawID.MatchString(m[3]) {
 			t.Error("the question before a stop names a run ID")
 		}
