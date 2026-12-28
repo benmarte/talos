@@ -147,7 +147,7 @@ func (l *stageLog) startLane(common string, primary runner.Connection) {
 		return
 	}
 	l.lane = dashboard.FleetLane{Repo: slug, Worktree: worktree, Stage: l.req.Role, Issue: l.req.Issue, PR: l.req.PR, StartedAt: time.Now()}
-	l.fleet = dashboard.NewFleetWriter(state, envValue(l.env, "TALOS_FLEET_DIR"))
+	l.fleet = dashboard.NewFleetWriter(state, dashboard.FleetDirFrom(l.env))
 	l.connection(primary.Runner, primary.Profile)
 }
 

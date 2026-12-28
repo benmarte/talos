@@ -27,6 +27,7 @@ import (
 type RunOptions struct {
 	Issue, MaxIterations int
 	Lane, Refill         string
+	Resume               string // the ID of an ended run to go on with, under its pinned settings (#1712)
 	WaitRetry            bool
 	Program              string
 	Stdout, Stderr       io.Writer
@@ -53,6 +54,7 @@ type runProcess struct {
 	leases  *leases.Store
 	mapOff  bool
 	noted   []string // the configuration's warnings, each told once a run
+	resume  *resumeRecord
 }
 
 func driverLine(line string) string {
@@ -191,6 +193,11 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 	if reason != "" {
 		return runRefusal(reason)
 	}
+	if p.opt.Resume != "" {
+		if reason := p.loadResume(e, root); reason != "" {
+			return runRefusal(reason)
+		}
+	}
 	defer p.releaseCheckout(parent)
 	if p.opt.Lane != "" {
 		p.origin = e.Lanes
@@ -206,6 +213,10 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 			}
 			for _, skipped := range none.Lanes {
 				p.warn(fmt.Sprintf("no-free-lane path=%s reason=%s free=%s", skipped.Path, skipped.Reason, skipped.Free))
+			}
+			if none.Create != nil {
+				// Why no new lane was made, such as the lane limit (#1687).
+				p.warn("no-free-lane create=refused detail=" + none.Create.Error())
 			}
 			return RunResult{Line: "stop action=wait reason=no-free-lane"}
 		}
@@ -260,6 +271,10 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 	}
 	defer func() {
 		result = interruptedRun(ctx, result)
+		if strings.Contains(result.Line, "config-mutated") {
+			// A stage changed a guarded file: its record may be one of them.
+			_ = p.driver.DropResume()
+		}
 		p.finish(context.WithoutCancel(parent), e, result)
 		// Unlike cleanup, an optional retrospective must still honor
 		// cancellation. Its diagnostics never change the driver's verdict.
@@ -284,6 +299,7 @@ func Run(parent context.Context, dir string, env []string, opt RunOptions) (resu
 	if path := p.driver.StopFile(); path != "" {
 		e.Env = append(e.Env, control.EnvLaneStop+"="+path)
 	}
+	p.saveResume(e)
 	p.beginHandoff(start)
 	ctx = context.WithValue(ctx, checkpointKey{}, p)
 	if p.opt.Refill != "" {

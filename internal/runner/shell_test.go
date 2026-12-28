@@ -87,14 +87,18 @@ func TestOperatorApproval(t *testing.T) {
 		global, project string
 		want            bool
 	}{
-		"only the repository's":      {``, project, false},
-		"the operator's too":         {`{"agents":{"runner_cmd":"` + shell + `"}}`, project, true},
-		"another text":               {`{"agents":{"runner_cmd":"` + shell + ` x"}}`, project, false},
-		"in the operator's profile":  {`{"agents":{"profiles":{"mine":{"runner_cmd":"` + shell + `"}}}}`, project, true},
-		"for this repository":        {`{"projects":{"o/r":{"agents":{"runner_cmd":"` + shell + `"}}}}`, `{"vcs":{"repo":"o/r"},` + project[1:], true},
-		"for another repository":     {`{"projects":{"o/x":{"agents":{"runner_cmd":"` + shell + `"}}}}`, `{"vcs":{"repo":"o/r"},` + project[1:], false},
-		"the repository's own claim": {``, `{"projects":{"o/r":{"agents":{"runner_cmd":"` + shell + `"}}},"vcs":{"repo":"o/r"},` + project[1:], false},
-		"only the operator's":        {`{"agents":{"runner":"custom","runner_cmd":"` + shell + `"}}`, `{}`, true},
+		"only the repository's": {``, project, false},
+		"the operator's too":    {`{"agents":{"runner_cmd":"` + shell + `"}}`, project, true},
+		"another text":          {`{"agents":{"runner_cmd":"` + shell + ` x"}}`, project, false},
+		// #1712: a profile approves only when the operator's own layers select
+		// it; one nothing selects, or only the repository, approves nothing.
+		"in an unselected operator profile":  {`{"agents":{"profiles":{"mine":{"runner_cmd":"` + shell + `"}}}}`, project, false},
+		"in a profile only the repo selects": {`{"agents":{"profiles":{"spare":{"runner_cmd":"` + shell + `"}}}}`, project, false},
+		"in a profile the operator selects":  {`{"agents":{"fallback":["spare"],"profiles":{"spare":{"runner_cmd":"` + shell + `"}}}}`, project, true},
+		"for this repository":                {`{"projects":{"o/r":{"agents":{"runner_cmd":"` + shell + `"}}}}`, `{"vcs":{"repo":"o/r"},` + project[1:], true},
+		"for another repository":             {`{"projects":{"o/x":{"agents":{"runner_cmd":"` + shell + `"}}}}`, `{"vcs":{"repo":"o/r"},` + project[1:], false},
+		"the repository's own claim":         {``, `{"projects":{"o/r":{"agents":{"runner_cmd":"` + shell + `"}}},"vcs":{"repo":"o/r"},` + project[1:], false},
+		"only the operator's":                {`{"agents":{"runner":"custom","runner_cmd":"` + shell + `"}}`, `{}`, true},
 	} {
 		cfg, err := ResolveConfig(connectionConfig(t, tc.global, tc.project))
 		if err != nil {

@@ -138,6 +138,9 @@ func baseBlob(ctx context.Context, e *Engine, git landing.GitCLI) (string, error
 }
 
 func (p *runProcess) seal(ctx context.Context, initial *Engine, top, state string) (*Engine, string, string) {
+	if p.resume != nil {
+		return p.resumeSeal(ctx, initial, state)
+	}
 	dir, base := initial.Dir, initial.Base
 	env := initial.Env
 	git := landing.GitCLI{Dir: dir, Env: env}

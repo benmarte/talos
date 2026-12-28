@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -543,6 +544,10 @@ type Result struct {
 	Wait *ProviderWait
 	// FailedOutput is a file with the end of a failed claude attempt's output.
 	FailedOutput string
+	// FailedStderr is the end of the last failed attempt's stderr, any runner.
+	// It may hold a provider's or a credential's text: never print or store
+	// it; only classify it (control.Driver.RunnerFailed, #1724).
+	FailedStderr []byte
 }
 
 // stage is one Run.
@@ -955,6 +960,34 @@ type launched struct {
 	stdout, stderr string // files
 	raw            []byte // the end of a failed claude attempt's JSON
 	writesFile     string
+	tail           *tailBuffer // a detached, unbuffered attempt's stderr end
+}
+
+// stderrTail is the end of the attempt's stderr, from its file or its tail.
+func (a *launched) stderrTail() []byte {
+	if a.stderr != "" {
+		return []byte(readTail(a.stderr))
+	}
+	if a.tail != nil {
+		return slices.Clone(a.tail.data)
+	}
+	return nil
+}
+
+// tailBuffer keeps the last windowBytes written to it, in memory only.
+type tailBuffer struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.data = append(t.data, p...)
+	if over := len(t.data) - windowBytes; over > 0 {
+		t.data = append(t.data[:0], t.data[over:]...)
+	}
+	return len(p), nil
 }
 
 func (a *launched) quota() bool { return a.Class == ClassProvider && a.Detail == "quota" }
@@ -1005,6 +1038,16 @@ func (s *stage) attempt(c Connection, pool string, g *writeGuard, buffered bool)
 		a.Model = ""
 	}
 	stdout, stderr := s.req.Stdout, s.req.Stderr
+	if !buffered && s.req.Detached {
+		// A detached run has no terminal to keep: copy the end of stderr so
+		// that a failure can be classified (#1724). It is never printed.
+		a.tail = &tailBuffer{}
+		if stderr != nil {
+			stderr = io.MultiWriter(stderr, a.tail)
+		} else {
+			stderr = a.tail
+		}
+	}
 	if buffered {
 		a.stdout = filepath.Join(s.tmp, fmt.Sprintf("stdout.%d", a.Index))
 		a.stderr = filepath.Join(s.tmp, fmt.Sprintf("stderr.%d", a.Index))
@@ -1273,6 +1316,9 @@ func (s *stage) runSingle() error {
 	}
 	a := s.attemptPools(c, g, buffered)
 	defer func() { s.settleResult(a) }()
+	if a.ExitCode != 0 {
+		s.result.FailedStderr = a.stderrTail()
+	}
 	if s.result.Mutated != "" || s.result.Canceled {
 		return nil
 	}
@@ -1334,6 +1380,9 @@ func (s *stage) runChain(ready []string) error {
 		}
 		a := s.attemptPools(c, g, true)
 		s.settleResult(a)
+		if a.ExitCode != 0 {
+			s.result.FailedStderr = a.stderrTail()
+		}
 		s.result.Quota = nil
 		if s.result.Mutated != "" || s.result.Canceled {
 			return nil

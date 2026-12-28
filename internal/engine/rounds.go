@@ -517,6 +517,9 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 		f.stage(ctx, req.Role, req.Issue, run.PR)
 		x, err, lost := f.supervisedStage(ctx, req, run, round)
 		stop := executionStop(x, err)
+		if stop.Kind != "" {
+			f.classifyFailure(&x)
+		}
 		if stop.Kind == "" {
 			// Execute owns preservation on unsuccessful exits.
 			pending = &x
@@ -1250,4 +1253,19 @@ func (f *foreground) parkQA(ctx context.Context, run bookkeeping.StageRun, gate,
 		return loopStop(a.String())
 	}
 	return f.wait(ctx, a)
+}
+
+// classifyFailure gives a detached run's private log one class line for a failed
+// stage: the stage's own text may hold a provider's or a secret's words, so none
+// of it is written (#1724). A parallel review's failure is classified as soon as
+// it is known, and only once.
+func (f *foreground) classifyFailure(x *Execution) {
+	if len(x.Result.FailedStderr) == 0 || f.failed == nil {
+		return
+	}
+	failed := x.Result.FailedStderr
+	x.Result.FailedStderr = nil
+	if err := f.failed(x.Request.Role, failed); err != nil && f.e.Warn != nil {
+		f.e.Warn("warn reason=run-log-unwritable")
+	}
 }

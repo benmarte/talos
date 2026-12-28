@@ -44,6 +44,7 @@ type Execution struct {
 	workEnv         []string
 	slotState       string
 	unsaved         bool
+	saved           lanes.SaveResult // what saveWork kept, for its report
 	keptRef         string
 	interruptedHead string // local tip before saving an interrupted developer fix
 }
@@ -111,6 +112,9 @@ func (e *Engine) stageGuard(ctx context.Context, dir, qaHead string) ([]string, 
 	var files []string
 	if user != "" {
 		files = append(files, user)
+	}
+	if record := envValue(e.Env, envResumeFile); record != "" {
+		files = append(files, record) // the run's pinned policy (#1712)
 	}
 	if envValue(e.Env, "TALOS_RUN_BASE_BLOB") != "" {
 		return files, func(path string) bool { return path == user }, nil
@@ -380,6 +384,7 @@ func (x *Execution) saveWork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	x.saved = saved
 	if x.Result.Mutated != "" && saved.State == lanes.SaveDone && objectID.MatchString(saved.Commit) {
 		// Restore consumes the ordinary WIP ref, but must never restore a
 		// mutated policy. Keep the original evidence independently.
@@ -925,4 +930,28 @@ func (x *Execution) stageEnv(base []string, dir, program string) []string {
 		"TALOS_ISSUE_NUMBER="+strconv.Itoa(req.Issue), "TALOS_WORKTREE_PATH="+dir, "TALOS_RUN_STAGE="+dir,
 		"TALOS_DISPATCH_ID="+x.Dispatch.ID, "TALOS_DISPATCH_SHA="+x.Dispatch.SHA, "TALOS_DISPATCH_EPOCH="+x.Dispatch.Epoch,
 		"TALOS_RESULT_CONTEXT="+req.ResultContext, "TALOS_REVIEW_KEY="+req.ReviewKey)
+}
+
+// handSave saves the work of a hand-started stage that did not succeed and
+// says in one line where it went, or why it is still in the checkout.
+func (x *Execution) handSave(ctx context.Context, stderr io.Writer) {
+	role, issue := x.Request.Role, x.Request.Issue
+	err := x.saveWork(ctx)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "talos:unfinished save-skipped role=%s issue=%d why=%s (the files stay in the worktree)\n", role, issue, saveWhy(err))
+	case x.saved.State == lanes.SaveDone:
+		fmt.Fprintf(stderr, "talos:unfinished saved role=%s issue=%d ref=%s commit=%s\n", role, issue, x.saved.Ref, x.saved.Commit)
+	}
+}
+
+// saveWhy is one word for a failed save; never a path or provider text.
+func saveWhy(err error) string {
+	switch msg := err.Error(); {
+	case strings.Contains(msg, "still writing"):
+		return "stage-writing"
+	case strings.Contains(msg, "remains in checkout"):
+		return "not-savable"
+	}
+	return "save-failed"
 }

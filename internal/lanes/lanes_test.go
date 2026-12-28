@@ -1359,3 +1359,33 @@ func TestReleasePRBranchAfterPushedFix(t *testing.T) {
 	equal(t, "a person's checkout", hold.State+":"+hold.Why, "held:not-a-lane")
 	equal(t, "still on it", f.git(f.main, "symbolic-ref", "--short", "HEAD"), "fix/issue-9-mine")
 }
+
+// #1687, #1692: a lane creator that died right after `git worktree add`, or
+// with only the folder made, left a folder no claim reused or removed. The next
+// creation removes such a folder when that loses nothing, and keeps any that
+// holds work: changes, a commit origin lacks, or a name that is not ours.
+func TestAbandonedLaneFolderIsRemoved(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	lanesDir := f.root + "/lanes"
+	check(t, os.MkdirAll(lanesDir, 0o755))
+	f.git(f.main, "worktree", "add", "-q", "--detach", lanesDir+"/m-lane-1", "origin/main")
+	check(t, os.Mkdir(lanesDir+"/m-lane-2", 0o755))
+	f.git(f.main, "worktree", "add", "-q", "--detach", lanesDir+"/m-lane-3", "origin/main")
+	write(t, lanesDir+"/m-lane-3/wip.txt", "unsaved\n")
+	f.git(f.main, "worktree", "add", "-q", "--detach", lanesDir+"/m-lane-4", "origin/main")
+	write(t, lanesDir+"/m-lane-4/f", "local\n")
+	f.commit(lanesDir+"/m-lane-4", "local only")
+	f.git(f.main, "worktree", "add", "-q", "--detach", lanesDir+"/m-lane-x", "origin/main")
+
+	r := f.open(f.main)
+	lane, err := r.ClaimLane(ctx, ClaimRequest{})
+	check(t, err)
+	equal(t, "the new lane takes the freed number", lane.Path, lanesDir+"/m-lane-1")
+	equal(t, "a lane home", isLaneHome(lane.Path), true)
+	equal(t, "the empty folder", lexists(lanesDir+"/m-lane-2"), false)
+	equal(t, "uncommitted work kept", isRegular(lanesDir+"/m-lane-3/wip.txt"), true)
+	equal(t, "a local commit kept", f.git(lanesDir+"/m-lane-4", "log", "-1", "--format=%s"), "local only")
+	equal(t, "another name kept", isRegular(lanesDir+"/m-lane-x/.git"), true)
+	check(t, lane.Release(ctx))
+}

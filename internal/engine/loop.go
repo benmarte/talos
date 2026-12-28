@@ -39,8 +39,9 @@ type foreground struct {
 	reviews   []reviewAnswer
 	candidate string
 	deferred  []deferredStage
-	held      []int          // issues held for the rest of this run (hold.go)
-	human     map[int]string // PR to the head this run handed to a person
+	held      []int                                  // issues held for the rest of this run (hold.go)
+	human     map[int]string                         // PR to the head this run handed to a person
+	failed    func(role string, stderr []byte) error // a detached run's class line (#1724)
 }
 
 func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *control.Driver) RunResult {
@@ -54,6 +55,9 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 		opt.MaxIterations = 20
 	}
 	f := &foreground{e: e, opt: opt, driver: driver, result: RunResult{Issue: opt.Issue}}
+	if driver != nil {
+		f.failed = driver.RunnerFailed
+	}
 	f.detached = driver != nil && driver.Detached() || envValue(e.Env, "TALOS_DETACHED") != ""
 	if f.detached || opt.Refill != "" {
 		f.opt.WaitRetry = false

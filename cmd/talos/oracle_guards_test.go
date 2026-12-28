@@ -127,8 +127,12 @@ func TestOracleShell(t *testing.T) {
 		// approval, so for them this edit changes no setting in effect.
 		{name: "a stage approves", project: "stage", user: object{}, want: "0", native: "78",
 			stage: `echo '{"agents":{"runner_cmd":"stage"}}' >"$HOME/.talos/talos.pipeline.json"`},
-		{name: "a stage approves in advance", project: "stage", user: object{}, want: "0", native: "78",
+		// #1712: a profile nothing selects is unrelated, so it does not stop
+		// the stage; it approves nothing either (config TestPlantedProfile...).
+		{name: "a stage adds an unselected profile", project: "stage", user: object{}, want: "0", native: "0",
 			stage: `echo '{"agents":{"profiles":{"p":{"runner_cmd":"x; y"}}}}' >"$HOME/.talos/talos.pipeline.json"`},
+		{name: "a stage approves through a selected profile", project: "stage", user: object{}, want: "78", native: "78",
+			stage: `echo '{"agents":{"fallback":["p"],"profiles":{"p":{"runner_cmd":"stage"}}}}' >"$HOME/.talos/talos.pipeline.json"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

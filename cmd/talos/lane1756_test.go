@@ -38,6 +38,16 @@ developer)
   head=$(talos vcs pr-head 19)
   printf 'Coverage %s | behavior=fix.txt:1 right | callers=fix.txt:1 none | boundary=fix.txt:1 none | edges=fix.txt:1 none\n' "$head" |
     talos vcs post-approval 19 "$TALOS_ROLE" --body-file - >/dev/null
+  if [ "$TALOS_ROLE" = docs ] && { [ -e "$KEEP/docsunpushed" ] || [ -e "$KEEP/docsorigin" ]; }; then
+    echo "documented" >>DOCS.md
+    git add DOCS.md
+    git commit -qm "docs: describe the fix"
+    git rev-parse HEAD >"$KEEP/docs.commit"
+    if [ -e "$KEEP/docsorigin" ]; then
+      git push -q origin HEAD:refs/heads/feat/issue-7-part
+      origin=$(git remote get-url origin); echo "$origin" >"$KEEP/origin.path"; chmod 000 "$origin"
+    fi
+  fi
   touch "$KEEP/$TALOS_ROLE.done"
   echo "$word: all criteria hold"
   ;;

@@ -417,6 +417,7 @@ func (f *foreground) executeWithReviews(ctx context.Context, req prompt.Request,
 		return jobs[0].x, errors.New("review admission changed")
 	}
 	answers := parallelJudgments(ctx, jobs, f.opt.Stderr, e)
+	f.classifyAnswers(answers)
 	for _, a := range answers {
 		if a.x.Result.ExitCode == runner.ExitConfigMutated || a.x.Result.Mutated != "" {
 			return a.x, errors.New("review changed configuration")
@@ -441,6 +442,16 @@ func (f *foreground) executeWithReviews(ctx context.Context, req prompt.Request,
 		f.reviews = answers[1:]
 	}
 	return answers[0].x, answers[0].err
+}
+
+// classifyAnswers logs every failed judge of a parallel round now: the lead's
+// failure ends the round, and the others' answers would otherwise be dropped.
+func (f *foreground) classifyAnswers(answers []reviewAnswer) {
+	for i := range answers {
+		if answers[i].err != nil || answers[i].x.Result.ExitCode != 0 {
+			f.classifyFailure(&answers[i].x)
+		}
+	}
 }
 
 func parallelJudgments(ctx context.Context, jobs []preparedReview, stderr io.Writer, e *Engine) []reviewAnswer {

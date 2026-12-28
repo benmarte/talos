@@ -70,6 +70,40 @@ type fleetRow struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+// FleetDir is the per-user folder where every Talos home on this machine
+// lists its live lanes, so one dashboard sees the runs of isolated homes and
+// checkouts too (#1713). An absolute TALOS_FLEET_DIR names it; TALOS_FLEET_DIR
+// set to "off" or empty keeps the run or dashboard out of it. Otherwise it is
+// $HOME/.local/state/talos/fleet: it depends on the account alone, never on
+// TALOS_HOME, so a run and the background service find the same folder.
+// Only lane records go there: no settings, credentials, locks or controls.
+func FleetDir(lookup func(string) (string, bool)) string {
+	if value, set := lookup("TALOS_FLEET_DIR"); set {
+		if value == "" || value == "off" {
+			return ""
+		}
+		return fleetPath(value)
+	}
+	home, _ := lookup("HOME")
+	if home = fleetPath(home); home == "" || home == "/" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "state", "talos", "fleet")
+}
+
+// FleetDirFrom is FleetDir for an environment list.
+func FleetDirFrom(env []string) string {
+	return FleetDir(func(name string) (string, bool) {
+		value, set := "", false
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok && k == name {
+				value, set = v, true
+			}
+		}
+		return value, set
+	})
+}
+
 func fleetPath(path string) string {
 	path = strings.TrimRight(path, "/")
 	if !filepath.IsAbs(path) || !printable(path) {
@@ -338,6 +372,12 @@ func laneDirectory(path string, project, create bool) (*os.Root, error) {
 		path, mkdir = "lanes", parent.Mkdir
 	}
 	if create {
+		if !project {
+			// The default share sits a few folders below HOME (#1713).
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				return nil, err
+			}
+		}
 		if err := mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
@@ -383,6 +423,9 @@ func (t *laneTarget) write(name string, r laneRecord, data []byte, first bool) e
 	}
 	defer root.Close()
 	defer lock.Close()
+	if first {
+		prune(root, name, project)
+	}
 	before, err := root.Lstat(name)
 	if err == nil {
 		previous, err := readLane(root, name, r.Repo)
@@ -432,6 +475,41 @@ func (t *laneTarget) write(name string, r laneRecord, data []byte, first bool) e
 	t.owned, t.record = info, r
 	tmp = ""
 	return nil
+}
+
+// prune removes, under the folder lock, the records of drivers that no longer
+// exist (#1713): a crashed or killed run never clears its own. Only a
+// well-formed record whose process is gone is removed; a live process, one
+// that is not ours to signal, or a file that does not parse is left to the
+// readers, which already skip it. keep is the caller's own file.
+func prune(root *os.Root, keep string, project bool) {
+	names, err := fleetNames(root)
+	if err != nil {
+		return
+	}
+	pattern := laneFile
+	if project {
+		pattern = projectFile
+	}
+	for _, name := range names {
+		if name == keep || !pattern.MatchString(name) {
+			continue
+		}
+		r, err := readLane(root, name, "")
+		if err != nil || !errors.Is(syscall.Kill(r.PID, 0), syscall.ESRCH) {
+			continue
+		}
+		before, err := root.Lstat(name)
+		if err != nil {
+			continue
+		}
+		if again, err := readLane(root, name, ""); err != nil || again != r {
+			continue
+		}
+		if current, err := root.Lstat(name); err == nil && os.SameFile(before, current) {
+			_ = root.Remove(name)
+		}
+	}
 }
 
 // ClearFleet removes only the files this writer successfully published.
@@ -656,15 +734,17 @@ func (s fleetSource) records(ctx context.Context, now time.Time) []laneRecord {
 	slices.SortFunc(keys, func(a, b checkout) int {
 		return cmp.Or(strings.Compare(a.repo, b.repo), strings.Compare(a.worktree, b.worktree))
 	})
-	records := make([]laneRecord,len(keys))
-	for i,key:=range keys {records[i]=newest[key]}
+	records := make([]laneRecord, len(keys))
+	for i, key := range keys {
+		records[i] = newest[key]
+	}
 	return records
 }
 
 func (s fleetSource) snapshot(ctx context.Context, now time.Time) []fleetRow {
-	records:=s.records(ctx,now)
-	rows:=make([]fleetRow,len(records))
-	for i,r := range records {
+	records := s.records(ctx, now)
+	rows := make([]fleetRow, len(records))
+	for i, r := range records {
 		rows[i] = fleetRow{Repo: r.Repo, Issue: r.Issue, PR: r.PR, Stage: r.Stage,
 			Runner: r.Runner, Profile: r.Profile, StartedAt: r.StageStart, UpdatedAt: r.Timestamp}
 	}
@@ -684,7 +764,8 @@ type fleetFeed struct {
 // Bind once at server initialization. Never rediscover a checkout, home or
 // share from a subscriber, record, or a later process environment change.
 func (f *fleetFeed) configure(dir string, vars map[string]string, project string) {
-	f.source = fleetSource{project: project, shared: fleetPath(vars["TALOS_FLEET_DIR"]), home: fleetPath(vars["TALOS_HOME"])}
+	shared := FleetDir(func(name string) (string, bool) { value, set := vars[name]; return value, set })
+	f.source = fleetSource{project: project, shared: shared, home: fleetPath(vars["TALOS_HOME"])}
 	if vars["TALOS_HOME"] == "" {
 		if home := fleetPath(vars["HOME"]); home != "" {
 			f.source.home = filepath.Join(home, ".talos")

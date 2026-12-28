@@ -51,6 +51,7 @@ type Config struct {
 	warnings   []string
 
 	project, user, userProject *object
+	reach                      *object // the operator-selected profiles this load can reach (#1712)
 	files                      *object // the merged file layers, for Has
 	merged                     *object // everything below the table defaults
 	envKeys                    map[string]bool
@@ -197,6 +198,11 @@ func (l *loader) build(save bool) *Config {
 	c := l.fileConfig(projectPath, userPath, ls)
 	c.merged = ls.merged
 	c.profile = l.profile
+	if l.run != nil {
+		c.reach = l.opReach
+	} else if agents := mapping(ls.files.at("agents")); agents != nil {
+		c.reach = l.operatorReach(l.connections(agents, mapping(agents.at("profiles"))), ls.user, l.userProject)
+	}
 	c.rawEnv = !c.sealed && projectPath == "" && userPath == "" &&
 		l.env["TALOS_PROFILE"] == "" && l.env["TALOS_HARNESS"] == ""
 	c.envKeys = map[string]bool{}
@@ -418,8 +424,12 @@ func (c *Config) ProfileView(name string) (*Config, string) {
 // at its top level or in the section for this checkout. That file is the
 // operator's own and no one else can write it, or the load has refused it. A
 // repository's file can ask for any command but never makes it the operator's.
+// Only the profiles this load can reach and the operator's own layers select
+// count: a profile nothing selects, or only a repository, approves nothing
+// (#1712).
 func (c *Config) OperatorCommand(text string) bool {
-	return text != "" && (slices.Contains(runnerCommands(c.user), text) || slices.Contains(runnerCommands(c.userProject), text))
+	return text != "" && (slices.Contains(runnerCommands(reachableOnly(c.user, c.reach)), text) ||
+		slices.Contains(runnerCommands(reachableOnly(c.userProject, c.reach)), text))
 }
 
 // String keeps a Config that is printed by accident from showing its values.

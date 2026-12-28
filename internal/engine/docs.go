@@ -34,6 +34,31 @@ func (f *foreground) docsPublished(ctx context.Context, x *Execution, issue, pr 
 	return loopError("docs-work-unpushed issue=" + strconv.Itoa(issue) + " pr=" + strconv.Itoa(pr))
 }
 
+// docsWorkKept names saved docs work of the issue that the head does not hold:
+// local commits outside it, or edits on top of them. A docs stage can approve
+// the pushed head and commit after that; its approval then still stands, so the
+// merge is where that work would be lost (#1687). Unreadable is not published.
+func (f *foreground) docsWorkKept(ctx context.Context, issue int, head string) string {
+	saved, err := f.e.Lanes.SavedWork(ctx, issue)
+	if err != nil {
+		return "unreadable"
+	}
+	repo := NewRepository(f.e.Dir, f.e.Env)
+	for _, s := range saved {
+		name := s.Ref[strings.LastIndexByte(s.Ref, '/')+1:]
+		if name != "docs" && !strings.HasPrefix(name, "docs-") {
+			continue
+		}
+		if _, err := repo.git(ctx, "merge-base", "--is-ancestor", s.Commit+"^1", head); err != nil {
+			return s.Ref
+		}
+		if _, err := repo.git(ctx, "diff", "--quiet", s.Commit+"^1", s.Commit); err != nil {
+			return s.Ref
+		}
+	}
+	return ""
+}
+
 // docs.paths uses case globs, so a star also consumes slashes. Neither a
 // malformed pattern nor a path that cannot be represented one-per-line is
 // evidence that docs has nothing to check.

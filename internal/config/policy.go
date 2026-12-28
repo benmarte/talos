@@ -356,6 +356,7 @@ func ReadGuard(ctx context.Context, dir string, env []string, projectLayer []byt
 	project = l.guardProject(project, "/dev/stdin")
 	user := l.loadUser(userFile, "")
 	merged := deepMerge(deepMerge(user, project), l.userProject)
+	reach := newObject()
 	if agents := mapping(merged.at("agents")); agents != nil {
 		profiles := mapping(agents.at("profiles"))
 		agents = agents.clone()
@@ -366,6 +367,7 @@ func ReadGuard(ctx context.Context, dir string, env []string, projectLayer []byt
 			l.checkProfileCaps(profiles, names)
 			if used := l.connections(agents, profiles); used.size() > 0 {
 				agents.set("profiles", used)
+				reach = l.operatorReach(used, user, l.userProject)
 			}
 		}
 		merged = merged.clone()
@@ -402,7 +404,7 @@ func ReadGuard(ctx context.Context, dir string, env []string, projectLayer []byt
 		}
 	}
 	text, _ := encodeJSON([]any{slug, merged}, jsonGuard)
-	settings, _ := encodeJSON([]any{merged, operatorCommands(merged, user, l.userProject)}, jsonGuard)
+	settings, _ := encodeJSON([]any{merged, operatorCommands(merged, reach, user, l.userProject)}, jsonGuard)
 	return GuardView{State: state, Slug: slug, Digest: sha256Hex(text), Settings: sha256Hex(settings)}, nil
 }
 
@@ -426,12 +428,14 @@ func runnerCommands(o *object) []string {
 // operatorCommands are the runner commands of the user-level layers that decide
 // what may use a shell: those that cfg holds too, word for word, and those with
 // shell syntax that nothing in cfg asks for yet. A stage that adds one of the
-// latter would approve a command before a repository asks for it.
-func operatorCommands(cfg *object, layers ...*object) []any {
+// latter would approve a command before a repository asks for it. Only the
+// profiles in reach count (#1712): a profile the run never uses neither
+// approves a command nor changes the run when it is added, edited or removed.
+func operatorCommands(cfg, reach *object, layers ...*object) []any {
 	used := runnerCommands(cfg)
 	var own []string
 	for _, layer := range layers {
-		own = append(own, runnerCommands(layer)...)
+		own = append(own, runnerCommands(reachableOnly(layer, reach))...)
 	}
 	approved := []any{}
 	for _, text := range slices.Compact(sortedCopy(own)) {
@@ -440,6 +444,40 @@ func operatorCommands(cfg *object, layers ...*object) []any {
 		}
 	}
 	return approved
+}
+
+// operatorReach is the part of effective, the profiles a dispatch can reach,
+// that the operator's own layers select: the selected profile, the roles' and
+// the fallbacks, as user and userProject name them. A profile only a
+// repository selects is used, but its command is not the operator's: a stage
+// that writes one into the user-level file cannot have a repository pick it up
+// with a shell later on.
+func (l *loader) operatorReach(effective, user, userProject *object) *object {
+	own := mapping(deepMerge(user, userProject).at("agents"))
+	if own == nil || effective.size() == 0 {
+		return newObject()
+	}
+	return l.connections(own, effective)
+}
+
+// reachableOnly is layer without the profiles that reach does not name.
+func reachableOnly(layer, reach *object) *object {
+	agents := mapping(layer.at("agents"))
+	profiles := mapping(agents.at("profiles"))
+	if profiles.size() == 0 {
+		return layer
+	}
+	kept := newObject()
+	for _, name := range profiles.names() {
+		if reach.has(name) {
+			kept.set(name, profiles.vals[name])
+		}
+	}
+	agents = agents.clone()
+	agents.set("profiles", kept)
+	out := layer.clone()
+	out.set("agents", agents)
+	return out
 }
 
 // connections are the profiles a dispatch could reach: the selected one, every
@@ -506,6 +544,7 @@ type runState struct {
 
 	source   string // the project layer the run is bound to
 	identity any    // what that file was when it was read
+	resumed  []any  // the identity an ended run was pinned for (ResumeRun)
 }
 
 func (l *loader) reject(reason string) {
@@ -717,6 +756,15 @@ func (l *loader) beginRun(project, user string) string {
 		run.pin.set("user", user != "")
 		run.pin.set("authority", authority)
 		run.pin.set("harness", harness)
+	} else if run.resumed != nil {
+		// The same place as the ended run, which only the process differs from.
+		before := l.digest([]any{run.resumed, lane, common, unsigned(uint64(st.Ino)), home, run.slug,
+			l.envValue("PIPELINE_CONFIG"), l.envValue("TALOS_RUN_PROJECT"), run.blob, harness,
+			"\n" + DefaultsTSV, l.gitText("remote", "get-url", "origin"), choices})
+		if l.pinString("authority") != before || l.pinBool("user") != (user != "") {
+			l.reject("run-resume-elsewhere")
+		}
+		run.pin.set("authority", authority)
 	} else if l.pinString("authority") != authority || l.pinBool("user") != (user != "") {
 		l.reject("project-binding-lost")
 	}
@@ -1014,11 +1062,35 @@ func (l *loader) mergeRun(merged, user *object) *object {
 		}
 		merged = withEntry(merged, "agents", "profiles", kept)
 	}
+	// The operator's selection is pinned with the rest: editing it changes a
+	// later run, never this one.
+	effective := mapping(mapping(merged.at("agents")).at("profiles"))
+	if run.creating {
+		l.opReach = l.operatorReach(effective, user, l.userProject)
+		names := []any{}
+		for _, name := range l.opReach.names() {
+			names = append(names, name)
+		}
+		run.pin.set("operator_profiles", names)
+	} else {
+		list, ok := run.pin.at("operator_profiles").([]any)
+		if !ok {
+			l.reject("")
+		}
+		l.opReach = newObject()
+		for _, v := range list {
+			name, _ := v.(string)
+			if !effective.has(name) {
+				l.reject("run-profile-revoked")
+			}
+			l.opReach.set(name, effective.vals[name])
+		}
+	}
 	saved, live := l.splitPolicy(merged, "")
 	bound := []any{run.identity, live}
 	// Whose command it is decides how it runs, so a stage that copies one from
 	// the repository into the user-level file has changed the run's policy.
-	if approved := operatorCommands(merged, user, l.userProject); len(approved) > 0 {
+	if approved := operatorCommands(merged, l.opReach, user, l.userProject); len(approved) > 0 {
 		bound = append(bound, approved)
 	}
 	binding := l.digest(bound)
@@ -1149,6 +1221,42 @@ func SealRun(ctx context.Context, dir string, env []string, base string) (policy
 		}
 	}
 	l.run.pin.set("decisions", l.digest(l.decisions()))
+	return l.emitPolicy(), nil
+}
+
+// ResumeRun goes on with an ended run in this process (#1712). prior is its
+// sealed policy and priorID the process it was pinned for: TALOS_RUN_PID,
+// TALOS_RUN_STARTED and PIPELINE_RUN_ID. env carries this process's identity and
+// the run's own decisions and project binding, as they were recorded. Every check
+// of a read inside the run applies, against the earlier process: the same lane,
+// checkout, home, origin and harness, the same live commands and project input,
+// the same operator profiles. Only then is the authority rebound to this process;
+// the pinned settings are kept, whatever the files say now.
+func ResumeRun(ctx context.Context, dir string, env []string, prior RunPolicy, priorID [3]string) (policy RunPolicy, err error) {
+	defer catch(&err)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "TALOS_RUN_POLICY=") || strings.HasPrefix(kv, "TALOS_RUN_SEAL=") {
+			return RunPolicy{}, &Error{ExitCode: ExitUnreadable, Reason: "run-policy-unreadable"}
+		}
+	}
+	if prior.Policy == "" || len(prior.Policy) > maxPolicy || sha256Hex(prior.Policy) != prior.Seal {
+		return RunPolicy{}, &Error{ExitCode: ExitUnreadable, Reason: "run-resume-unusable"}
+	}
+	l, err := newLoader(ctx, dir, append(slices.Clone(env), prior.Env()...))
+	if err != nil {
+		return RunPolicy{}, err
+	}
+	l.mustEnter()
+	if !l.run.pin.has("decisions") || l.run.pin.has("checkout") {
+		l.reject("run-resume-unusable")
+	}
+	pid, err := strconv.Atoi(priorID[0])
+	if err != nil || pid <= 0 || !allBytes(priorID[0], isDigit) || priorID[1] == "" || priorID[2] == "" ||
+		priorID[0] == l.env["TALOS_RUN_PID"] && priorID[1] == l.env["TALOS_RUN_STARTED"] {
+		l.reject("run-resume-unusable")
+	}
+	l.run.resumed = []any{priorID[0], priorID[1], priorID[2]}
+	l.build(false)
 	return l.emitPolicy(), nil
 }
 

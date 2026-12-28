@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1159,11 +1160,16 @@ func TestOperatorCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for text, want := range map[string]bool{"a | b": true, "c | d": true, "e | f": true, "g | h": true,
+	// #1712: profile p is selected by nothing, so its command is no one's word.
+	for text, want := range map[string]bool{"a | b": true, "c | d": true, "e | f": false, "g | h": true,
 		"i | j": false, "k | l": false, "m | n": false, "a | b ": false, "": false} {
 		if got := c.OperatorCommand(text); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)
 		}
+	}
+	s.user(`{"agents":{"roles":{"qa":{"profile":"p"}},"profiles":{"p":{"runner_cmd":"e | f"}}}}`)
+	if c, err := Load(context.Background(), s.repo, s.environ()); err != nil || !c.OperatorCommand("e | f") {
+		t.Errorf("a profile the operator selects does not approve: %v", err)
 	}
 	// A file that others can write is nobody's word.
 	if err := os.Chmod(s.userFile(), 0o666); err != nil {
@@ -1189,8 +1195,12 @@ func TestReadGuard(t *testing.T) {
 		"not in the list":      {func(s *sandbox) { s.write(s.home+"/.talos/maps/index.json", `{}`) }, "noslug", false, false},
 		"loosened":             {func(s *sandbox) { os.Chmod(s.userFile(), 0o620) }, "untrusted", false, false},
 		"the command approved": {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"runner_cmd":"a | b"}}`) }, "ok", true, false},
-		"approved in advance":  {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"profiles":{"p":{"runner_cmd":"x; y"}}}}`) }, "ok", true, false},
-		"an unused profile":    {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"profiles":{"p":{"runner_cmd":"x"}}}}`) }, "ok", true, true},
+		// #1712: a profile nothing selects is unrelated, shell syntax or not.
+		"an unrelated shell profile": {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"profiles":{"p":{"runner_cmd":"x; y"}}}}`) }, "ok", true, true},
+		"approved in a reachable profile": {func(s *sandbox) {
+			s.user(user[:len(user)-1] + `,"agents":{"roles":{"qa":{"profile":"p"}},"profiles":{"p":{"runner_cmd":"x; y"}}}}`)
+		}, "ok", false, false},
+		"an unused profile": {func(s *sandbox) { s.user(user[:len(user)-1] + `,"agents":{"profiles":{"p":{"runner_cmd":"x"}}}}`) }, "ok", true, true},
 	} {
 		s := newSandbox(t)
 		s.git("init", "-q")
@@ -1213,11 +1223,14 @@ func TestReadGuard(t *testing.T) {
 	}
 }
 
-// A stage of a driven run may not approve a shell command either.
+// A stage of a driven run may not approve a shell command either: not for the
+// repository's own command, nor in a profile the run reaches.
 func TestSealedRunStopsAtAnApproval(t *testing.T) {
-	for _, own := range []string{`{"agents":{"runner_cmd":"a | b"}}`, `{"agents":{"profiles":{"p":{"runner_cmd":"x; y"}}}}`} {
+	const reached = `{"agents":{"roles":{"qa":{"profile":"p"}},"profiles":{"p":{"model":"m"}}}}`
+	for start, own := range map[string]string{`{}`: `{"agents":{"runner_cmd":"a | b"}}`,
+		reached: strings.Replace(reached, `"model":"m"`, `"model":"m","runner_cmd":"x; y"`, 1)} {
 		s := newRun(t)
-		s.user(`{}`)
+		s.user(start)
 		s.project(`{"agents":{"runner":"custom","runner_cmd":"a | b"}}`)
 		s.enter(s.pin("main"))
 		if s.load().OperatorCommand("a | b") {
@@ -1226,4 +1239,185 @@ func TestSealedRunStopsAtAnApproval(t *testing.T) {
 		s.user(own)
 		s.loadFails(ExitUnreadable, "run-policy-input-changed")
 	}
+}
+
+// #1712: an operator may add, edit and remove a profile no part of a run can
+// reach while the run goes on. The run keeps its settings, the new profile
+// approves no command, and only a later run sees the change.
+func TestUnrelatedProfileLeavesTheRunAlone(t *testing.T) {
+	const user = `{"agents":{"model":"m-1","roles":{"qa":{"profile":"q"}},"profiles":{"q":{"model":"q-1"}}}}`
+	s := newRun(t)
+	s.user(user)
+	s.project(`{"agents":{"runner":"custom","runner_cmd":"x; y"}}`)
+	s.enter(s.pin("main"))
+	runA := maps.Clone(s.env)
+	check := func(stage string, c *Config) {
+		t.Helper()
+		if got, _ := c.Get("agents.model"); got != "m-1" {
+			t.Errorf("%s: agents.model = %v", stage, got)
+		}
+		if got, _ := c.Get("agents.roles.qa.profile"); got != "q" {
+			t.Errorf("%s: qa profile = %v", stage, got)
+		}
+		if c.OperatorCommand("x; y") {
+			t.Errorf("%s: an unrelated profile approved the repository's command", stage)
+		}
+	}
+	for stage, text := range map[string]string{
+		"added":   strings.Replace(user, `"q":{"model":"q-1"}`, `"q":{"model":"q-1"},"p1":{"runner":"custom","runner_cmd":"x; y"}`, 1),
+		"edited":  strings.Replace(user, `"q":{"model":"q-1"}`, `"q":{"model":"q-1"},"p1":{"runner":"custom","runner_cmd":"z && x; y","model":"other"}`, 1),
+		"removed": user,
+	} {
+		s.user(text)
+		check(stage, s.load())
+	}
+
+	// An effective setting changed under the run does not reach it either; a
+	// second run started after the edit takes the new value, and each keeps
+	// its own.
+	s.user(strings.Replace(user, "m-1", "m-2", 1))
+	check("model edited", s.load())
+	s.env = maps.Clone(runA)
+	delete(s.env, "TALOS_RUN_POLICY")
+	delete(s.env, "TALOS_RUN_SEAL")
+	s.env["PIPELINE_RUN_ID"] = "run-2"
+	s.enter(s.pin("main"))
+	runB := maps.Clone(s.env)
+	if got, _ := s.load().Get("agents.model"); got != "m-2" {
+		t.Errorf("a run started after the edit: agents.model = %v", got)
+	}
+	s.env = runA
+	check("first run again", s.load())
+	s.env = runB
+	if got, _ := s.load().Get("agents.model"); got != "m-2" {
+		t.Errorf("second run again: agents.model = %v", got)
+	}
+
+	// Removing a profile the run reaches is not unrelated: it is revoked.
+	s.env = runA
+	s.user(`{"agents":{"model":"m-1","roles":{"qa":{"profile":"q"}}}}`)
+	s.loadFails(ExitUnreadable, "run-profile-revoked")
+}
+
+// #1712: a profile a stage plants in the user-level file approves nothing,
+// even once a repository selects it, so letting it pass is not an approval.
+// The operator's own selection still approves, and is pinned with the run.
+func TestPlantedProfileApprovesNothing(t *testing.T) {
+	const planted = `{"agents":{"profiles":{"p":{"runner":"custom","runner_cmd":"x; y"}}}}`
+	s := newSandbox(t)
+	s.git("init", "-q")
+	s.user(planted)
+	s.project(`{"agents":{"profile":"p"}}`)
+	if s.load().OperatorCommand("x; y") {
+		t.Error("a repository's selection made a planted profile's command the operator's")
+	}
+	s.user(`{"agents":{"profile":"p","profiles":{"p":{"runner":"custom","runner_cmd":"x; y"}}}}`)
+	s.project(`{}`)
+	if !s.load().OperatorCommand("x; y") {
+		t.Error("the operator's own selection does not approve")
+	}
+
+	// Inside a run, the selection is pinned: editing it changes a later run.
+	r := newRun(t)
+	r.user(`{"agents":{"profile":"p","profiles":{"p":{"runner":"custom","runner_cmd":"x; y"},"q":{"model":"m"}}}}`)
+	r.project(`{}`)
+	r.enter(r.pin("main"))
+	r.user(`{"agents":{"profile":"q","profiles":{"p":{"runner":"custom","runner_cmd":"x; y"},"q":{"model":"m"}}}}`)
+	if c := r.load(); !c.OperatorCommand("x; y") {
+		t.Error("a selection edited under the run reached it")
+	}
+	r.user(`{"agents":{"profile":"p","profiles":{"p":{"runner":"custom","runner_cmd":"x; y; z"},"q":{"model":"m"}}}}`)
+	r.loadFails(ExitUnreadable, "run-policy-input-changed")
+}
+
+// TestResumedRunKeepsItsPin1712: an ended run is gone on with by another
+// process under the policy it was sealed with: a setting changed in the user
+// file since then does not reach it, and the new process's identity replaces
+// the old one. A different lane, a changed command or project file, a forged or
+// unsealed policy, or the same process identity is refused. A new invocation
+// (PinRun) takes the current settings.
+func TestResumedRunKeepsItsPin1712(t *testing.T) {
+	ctx := context.Background()
+	const user = `{"merge": {"method": "rebase"}, "hooks": {"post_stage": "true approved-hook"}}`
+	s := newRun(t)
+	s.git("commit", "-q", "--allow-empty", "-m", "seed")
+	s.user(user)
+	s.project(`{"merge": {"auto": false}}`)
+	s.enter(s.pin("main"))
+	s.env["TALOS_RUN_DRAFT"] = "false"
+	s.env["TALOS_RUN_QUEUE_CI"] = "pr"
+	s.enter(SealRun(ctx, s.repo, s.environ(), "main"))
+	prior := RunPolicy{Policy: s.env["TALOS_RUN_POLICY"], Seal: s.env["TALOS_RUN_SEAL"]}
+	priorID := [3]string{s.env["TALOS_RUN_PID"], s.env["TALOS_RUN_STARTED"], s.env["PIPELINE_RUN_ID"]}
+
+	// The run ended; the operator changes a setting before resuming it.
+	s.user(strings.Replace(user, "rebase", "squash", 1))
+	fresh := func() *sandbox {
+		n := *s
+		n.env = maps.Clone(s.env)
+		delete(n.env, "TALOS_RUN_POLICY")
+		delete(n.env, "TALOS_RUN_SEAL")
+		n.env["TALOS_RUN_STARTED"] = "2026-01-01T01:00:00Z"
+		n.env["PIPELINE_RUN_ID"] = "run-2"
+		return &n
+	}
+	r := fresh()
+	resumed, err := ResumeRun(ctx, r.repo, r.environ(), prior, priorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.enter(resumed, nil)
+	if err := CheckRun(ctx, r.repo, r.environ()); err != nil {
+		t.Fatalf("the resumed run does not check: %v", err)
+	}
+	if got, _ := r.load().Get("merge.method"); got != "rebase" {
+		t.Errorf("resumed merge.method = %v, want the pinned rebase", got)
+	}
+	// The old process's identity no longer opens it.
+	old := fresh()
+	old.enter(resumed, nil)
+	old.env["PIPELINE_RUN_ID"] = "run-1"
+	old.env["TALOS_RUN_STARTED"] = priorID[1]
+	wantError(t, true, CheckRun(ctx, old.repo, old.environ()), ExitUnreadable, "project-binding-lost")
+
+	// A new invocation takes the current settings.
+	n := fresh()
+	n.enter(n.pin("main"))
+	if got, _ := n.load().Get("merge.method"); got != "squash" {
+		t.Errorf("a new run's merge.method = %v, want squash", got)
+	}
+
+	refused := func(name string, mutate func(r *sandbox, p *RunPolicy, id *[3]string), reason string) {
+		t.Helper()
+		r, p, id := fresh(), prior, priorID
+		mutate(r, &p, &id)
+		_, err := ResumeRun(ctx, r.repo, r.environ(), p, id)
+		wantError(t, true, err, ExitUnreadable, reason)
+		if t.Failed() {
+			t.Logf("case %s", name)
+		}
+	}
+	refused("forged policy", func(_ *sandbox, p *RunPolicy, _ *[3]string) {
+		p.Policy = strings.Replace(p.Policy, "rebase", "squash", 1)
+	}, "run-resume-unusable")
+	refused("forged and resealed", func(_ *sandbox, p *RunPolicy, _ *[3]string) {
+		p.Policy = strings.Replace(p.Policy, `"authority":"`, `"authority":"0`, 1)
+		p.Seal = sha256Hex(p.Policy)
+	}, "run-resume-elsewhere")
+	refused("another identity claimed", func(_ *sandbox, _ *RunPolicy, id *[3]string) { id[2] = "run-9" }, "run-resume-elsewhere")
+	refused("the same process", func(r *sandbox, _ *RunPolicy, _ *[3]string) {
+		r.env["TALOS_RUN_STARTED"] = priorID[1]
+	}, "run-resume-unusable")
+	refused("other decisions", func(r *sandbox, _ *RunPolicy, _ *[3]string) { r.env["TALOS_RUN_DRAFT"] = "true" }, "run-policy-unreadable")
+	refused("a changed command", func(r *sandbox, _ *RunPolicy, _ *[3]string) {
+		r.user(strings.Replace(user, "approved-hook", "other-hook", 1))
+	}, "run-policy-input-changed")
+	s.user(strings.Replace(user, "rebase", "squash", 1))
+	refused("a changed project file", func(r *sandbox, _ *RunPolicy, _ *[3]string) {
+		r.project(`{"merge": {"auto": true}}`)
+	}, "run-policy-input-changed")
+	s.project(`{"merge": {"auto": false}}`)
+	lane := filepath.Dir(s.repo) + "/lane-1712"
+	s.git("worktree", "add", "-q", "--detach", lane, "HEAD")
+	refused("another lane", func(r *sandbox, _ *RunPolicy, _ *[3]string) { r.repo = lane }, "project-binding-lost")
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/control"
+	"github.com/benmarte/talos/internal/dashboard"
 	"github.com/benmarte/talos/internal/engine"
 	"github.com/benmarte/talos/internal/events"
 	"github.com/benmarte/talos/internal/hostauth"
@@ -70,11 +71,13 @@ func driverOptions(args []string) (engine.RunOptions, bool) {
 			opt.Lane = value
 		case "--refill":
 			opt.Refill = value
+		case "--resume":
+			opt.Resume = value
 		default:
 			return opt, false
 		}
 	}
-	if detach && (opt.Issue == 0 || opt.WaitRetry) || opt.Refill != "" && (opt.Lane == "" || opt.Issue != 0 || opt.WaitRetry) {
+	if detach && (opt.Issue == 0 || opt.WaitRetry || opt.Resume != "") || opt.Refill != "" && (opt.Lane == "" || opt.Issue != 0 || opt.WaitRetry || opt.Resume != "") {
 		return opt, false
 	}
 	return opt, true
@@ -168,7 +171,7 @@ func clearStoppedLane(ctx context.Context, pid int, worktree string) error {
 	if err := clearLaneRecord(filepath.Join(state, "lanes"), fmt.Sprintf("%x.json", sum[:6]), pid, worktree); err != nil {
 		return err
 	}
-	if fleet := os.Getenv("TALOS_FLEET_DIR"); filepath.IsAbs(fleet) {
+	if fleet := dashboard.FleetDir(os.LookupEnv); fleet != "" {
 		return clearLaneRecord(fleet, fmt.Sprintf("lane-%d.json", pid), pid, worktree)
 	}
 	return nil

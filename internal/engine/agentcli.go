@@ -287,6 +287,13 @@ func (e *Engine) RunAgent(ctx context.Context, req prompt.Request, profile []byt
 		return result, err
 	}
 	result, err = r.Run(ctx, ask)
+	// No driver saves a stage started by hand (#1687): a developer or docs stage
+	// that ends without success keeps its edits under the issue's local ref, as
+	// a driven stage's do, and the next dispatch of that role restores them.
+	if x.work != nil && (err != nil || result.Canceled || ctx.Err() != nil || result.ExitCode != 0 || result.Mutated != "") {
+		x.Result = result
+		x.handSave(ctx, stderr)
+	}
 	if result.Canceled || ctx.Err() != nil {
 		return result, context.Cause(ctx)
 	}

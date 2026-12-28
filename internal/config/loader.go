@@ -56,6 +56,8 @@ type loader struct {
 	profile        profileState
 
 	run *runState // nil outside a sealed run
+	// opReach is the run's pinned operator-selected profiles (#1712).
+	opReach *object
 }
 
 type abort struct{ err error }

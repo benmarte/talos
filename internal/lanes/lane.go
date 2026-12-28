@@ -1168,6 +1168,20 @@ func (r *Repo) createLane(ctx context.Context, root, top string) (*Lane, error) 
 	count := 0
 	for _, entry := range entries {
 		path := filepath.Join(root, entry.Name())
+		if !strings.HasPrefix(entry.Name(), ".") && !lexists(filepath.Join(path, autoMarker)) && r.abandoned(ctx, top, prefix, path) {
+			// A creator died before its first marker (#1687, #1692): nothing
+			// else will ever reuse or remove this folder.
+			remove := func() error { return r.at(top).removeTree(ctx, path) }
+			if names, err := os.ReadDir(path); err == nil && len(names) == 0 {
+				remove = func() error { return os.Remove(path) }
+			}
+			if err := remove(); err != nil {
+				r.warn("lanes: %v", err)
+			} else {
+				r.warn("lanes: removed %s, a lane whose creation did not finish", path)
+			}
+			continue
+		}
 		if strings.HasPrefix(entry.Name(), ".") || !isRegular(filepath.Join(path, autoMarker)) {
 			continue
 		}
@@ -1240,6 +1254,47 @@ func (r *Repo) createLane(ctx context.Context, root, top string) (*Lane, error) 
 		err = &NoLaneError{Lanes: skips}
 	}
 	return lane, err
+}
+
+// abandoned is true for a folder a lane creator left before its first marker,
+// seen while this process holds the create lock, so no creator is at work. It
+// is either empty, or a linked worktree of this repository named like ours,
+// detached at a commit origin has, with nothing else in it: removing it loses
+// nothing. Anything else in the lanes directory stays as it is.
+func (r *Repo) abandoned(ctx context.Context, top, prefix, path string) bool {
+	number, ok := strings.CutPrefix(path, prefix)
+	if _, isNumber := parsePID(number); !ok || !isNumber || lexists(filepath.Join(path, homeMarker)) {
+		return false
+	}
+	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+		return false
+	}
+	if names, err := os.ReadDir(path); err == nil && len(names) == 0 {
+		return true
+	}
+	if !isRegular(filepath.Join(path, ".git")) {
+		return false
+	}
+	lane := r.at(path)
+	ours, err := r.at(top).commonDir(ctx)
+	if err != nil {
+		return false
+	}
+	if theirs, err := lane.commonDir(ctx); err != nil || theirs != ours {
+		return false
+	}
+	if branch, err := lane.branch(ctx); err != nil || branch != "" {
+		return false
+	}
+	if dirty, err := lane.dirtyPaths(ctx, "--untracked-files=normal"); err != nil || len(dirty) > 0 {
+		return false
+	}
+	head, err := lane.commit(ctx, "HEAD")
+	if err != nil || head == "" {
+		return false
+	}
+	held, err := lane.git(ctx, "for-each-ref", "--count=1", "--contains", head, "refs/remotes/origin")
+	return err == nil && len(held) > 0
 }
 
 // unpublished is true for a lane whose creator died between its two markers: a

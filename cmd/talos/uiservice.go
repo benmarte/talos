@@ -30,10 +30,33 @@ const (
 type uiService struct {
 	userHome, home, unit, program, domain string
 	exec                                  func(context.Context, string, ...string) (string, error)
+	// fleet is an explicit TALOS_FLEET_DIR to hand the service, "" for none:
+	// without one the service finds the default share from HOME (#1713).
+	fleet string
+}
+
+// withFleet takes an explicit TALOS_FLEET_DIR from the installing shell: an
+// absolute folder, or "off" (also for an empty value) to keep the service's
+// dashboard out of the share.
+func (s uiService) withFleet(lookup func(string) (string, bool)) (uiService, error) {
+	value, set := lookup("TALOS_FLEET_DIR")
+	switch {
+	case !set:
+	case value == "" || value == "off":
+		s.fleet = "off"
+	case uiAbsolute(value):
+		s.fleet = value
+	default:
+		return s, errors.New("expected an absolute TALOS_FLEET_DIR without control characters, or off")
+	}
+	return s, nil
 }
 
 func runUIService(ctx context.Context, install bool, stdout, stderr io.Writer) int {
 	s, err := newUIService(runtime.GOOS, os.Getenv("HOME"), os.Getenv("TALOS_HOME"), os.Getenv("XDG_CONFIG_HOME"))
+	if err == nil {
+		s, err = s.withFleet(os.LookupEnv)
+	}
 	var exe string
 	if err == nil && install {
 		// Check the account before creating even the parent directories.
@@ -151,22 +174,29 @@ func (s uiService) run(ctx context.Context, args ...string) error {
 
 func (s uiService) contents(exe string) []byte {
 	log := filepath.Join(s.home, "logs/ui.log")
+	fleetKey, fleetLine := "", ""
+	if s.fleet != "" {
+		fleetKey = "<key>TALOS_FLEET_DIR</key><string>" + html.EscapeString(s.fleet) + "</string>"
+	}
 	if s.domain != "" {
 		return fmt.Appendf(nil, `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>
 <key>ProgramArguments</key><array><string>%s</string><string>ui</string><string>--no-open</string><string>--service</string></array>
 <key>WorkingDirectory</key><string>/</string>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>TALOS_HOME</key><string>%s</string></dict>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>TALOS_HOME</key><string>%s</string>%s</dict>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>Umask</key><integer>63</integer>
 <key>StandardOutPath</key><string>%s</string>
 <key>StandardErrorPath</key><string>%s</string>
 </dict></plist>
-`, uiLabel, html.EscapeString(exe), uiServicePath, html.EscapeString(s.home), html.EscapeString(log), html.EscapeString(log))
+`, uiLabel, html.EscapeString(exe), uiServicePath, html.EscapeString(s.home), fleetKey, html.EscapeString(log), html.EscapeString(log))
 	}
 	quote := func(value string) string { return strconv.Quote(strings.ReplaceAll(value, "%", "%%")) }
+	if s.fleet != "" {
+		fleetLine = "Environment=" + quote("TALOS_FLEET_DIR="+s.fleet) + "\n"
+	}
 	command := quote(exe)
 	if strings.Contains(exe, "$") {
 		command = ":" + command // Disable systemd environment expansion for this command.
@@ -180,7 +210,7 @@ Type=simple
 WorkingDirectory=/
 Environment="PATH=%s"
 Environment=%s
-ExecStart=%s ui --no-open --service
+%sExecStart=%s ui --no-open --service
 Restart=on-failure
 UMask=0077
 StandardOutput=append:%s
@@ -188,7 +218,7 @@ StandardError=append:%s
 
 [Install]
 WantedBy=default.target
-`, uiServicePath, quote("TALOS_HOME="+s.home), command, log, log)
+`, uiServicePath, quote("TALOS_HOME="+s.home), fleetLine, command, log, log)
 }
 
 // A matching filename or label isn't ownership. Permit a moved/upgraded
@@ -212,7 +242,11 @@ func (s uiService) managed(data []byte) bool {
 		}
 		exe = strings.ReplaceAll(value, "%%", "%")
 	}
-	return uiAbsolute(exe) && bytes.Equal(data, s.contents(exe))
+	// A unit written before #1713, without TALOS_FLEET_DIR, is ours too: the
+	// next install writes the current one.
+	bare := s
+	bare.fleet = ""
+	return uiAbsolute(exe) && (bytes.Equal(data, s.contents(exe)) || bytes.Equal(data, bare.contents(exe)))
 }
 
 // Check each component before creating the next. A sticky system temporary
@@ -365,6 +399,9 @@ func (s uiService) job(ctx context.Context) (uiJob, error) {
 
 func refreshUIService(ctx context.Context, exe string) error {
 	s, err := newUIService(runtime.GOOS, os.Getenv("HOME"), os.Getenv("TALOS_HOME"), os.Getenv("XDG_CONFIG_HOME"))
+	if err == nil {
+		s, err = s.withFleet(os.LookupEnv)
+	}
 	if err != nil {
 		return err
 	}

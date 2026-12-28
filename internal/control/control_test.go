@@ -1009,3 +1009,23 @@ func TestProjectSlug(t *testing.T) {
 		}
 	}
 }
+
+// TestRunnerFailedNamesTheRoleOnly1724: the class line carries the stage's role
+// and nothing of its text; a role that is not one plain word is left out.
+func TestRunnerFailedNamesTheRoleOnly1724(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "log"), "")
+	d := &Driver{dir: dir, detached: true}
+	must(t, d.RunnerFailed("security", []byte("open /k: permission denied SECRET-1724\n")))
+	must(t, d.RunnerFailed("x y\nforged", []byte("Please run /login SECRET-1724")))
+	must(t, (&Driver{dir: dir}).RunnerFailed("qa", []byte("permission denied")))
+	data, err := os.ReadFile(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "role=security runner permission denied; check executable and checkout access\n" +
+		"runner requires noninteractive authentication; check this profile before retrying\n"
+	if string(data) != want {
+		t.Errorf("log %q", data)
+	}
+}

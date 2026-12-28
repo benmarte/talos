@@ -125,6 +125,12 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 	if s.Kind != "" {
 		return s
 	}
+	if ref := f.docsWorkKept(ctx, a.Issue, head); ref != "" {
+		if ctx.Err() != nil {
+			return f.stopped(ctx)
+		}
+		return loopError("docs-work-unpushed issue=" + strconv.Itoa(a.Issue) + " pr=" + strconv.Itoa(a.PR) + " saved=" + ref)
+	}
 	if s := f.beforeWrite(ctx, a.Issue); s.Kind != "" {
 		return s
 	}

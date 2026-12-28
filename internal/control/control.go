@@ -994,15 +994,21 @@ func ExitCode(cause error, normal int) int {
 }
 
 // RunnerFailed logs the class of a detached stage's failure, never its text.
-func (d *Driver) RunnerFailed(stderr []byte) error {
+func (d *Driver) RunnerFailed(role string, stderr []byte) error {
 	if d.dir == "" || !d.detached {
 		return nil
 	}
 	if line := runnerFailure(stderr); line != "" {
+		if stageRole.MatchString(role) {
+			line = "role=" + role + " " + line
+		}
 		return appendLog(d.dir, line)
 	}
 	return nil
 }
+
+// A role name is the only stage word the class line carries.
+var stageRole = regexp.MustCompile(`^[a-z][a-z_-]{0,31}$`)
 
 var failureClasses = []struct {
 	match *regexp.Regexp
@@ -1081,7 +1087,92 @@ func (d *Driver) Finish(e End) error {
 		logged = appendLog(d.dir, "unfinished work saved for recovery")
 	}
 	logged = errors.Join(logged, appendLog(d.dir, result))
+	if strings.HasPrefix(result, "ok:merged") {
+		logged = errors.Join(logged, d.dropResumeLocked())
+	}
 	return errors.Join(replaceFile(filepath.Join(d.dir, "result.tmp"), filepath.Join(d.dir, "result"), result+"\n"), logged)
+}
+
+// ── resuming a run ──────────────────────────────────────────────────────────
+
+// resumeName is the run's pinned policy, for `run --resume` (#1712). It lives in
+// the run's private directory, and a stage is refused a change to it as to the
+// personal settings it was resolved from.
+const resumeName = "resume"
+
+// SaveResume records what a later process needs to go on with this run under
+// the same settings. Without a control directory there is nothing to resume.
+func (d *Driver) SaveResume(text string) error {
+	if d.dir == "" {
+		return nil
+	}
+	return replaceFile(filepath.Join(d.dir, resumeName+".tmp"), filepath.Join(d.dir, resumeName), text)
+}
+
+// ResumeFile is the record's path, for the stage guard, or "".
+func (d *Driver) ResumeFile() string {
+	if d.dir == "" {
+		return ""
+	}
+	return filepath.Join(d.dir, resumeName)
+}
+
+func (d *Driver) dropResumeLocked() error {
+	err := os.Remove(filepath.Join(d.dir, resumeName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// DropResume ends the run's resumability, such as after a stage changed a
+// guarded file or once the issue's work is done.
+func (d *Driver) DropResume() error {
+	if d.dir == "" {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(d.dir, resumeName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ErrNotResumable says that a run cannot be gone on with: it is live, it has no
+// record of its policy, or it ended where nothing is left to resume.
+var ErrNotResumable = errors.New("run not resumable")
+
+// Resume reads an ended run and its policy record. The record must be a private
+// file of this user in the run's private directory.
+func (s Store) Resume(id string) (Record, string, error) {
+	dir, err := s.lookup(id)
+	if err != nil {
+		return Record{}, "", err
+	}
+	rec, err := readRecord(dir)
+	if err != nil {
+		return Record{}, "", err
+	}
+	if rec.Live() || rec.Result == "" || strings.HasPrefix(rec.Result, "ok:merged") {
+		return rec, "", ErrNotResumable
+	}
+	path := filepath.Join(dir, resumeName)
+	fd, err := openFD(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return rec, "", ErrNotResumable
+	}
+	if err != nil {
+		return rec, "", err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	if err := ownFile(fd, 0o077, "the run's resume record must be private (0600) and owned by you"); err != nil {
+		return rec, "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil {
+		return rec, "", err
+	}
+	return rec, string(data), nil
 }
 
 // ── detached admission ──────────────────────────────────────────────────────

@@ -457,3 +457,45 @@ func TestUIServiceRollbackPreservesConcurrentEdit(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+// #1713: the service gets an explicit TALOS_FLEET_DIR from the installing
+// shell, so its dashboard reads the same share the runs write. A unit from
+// before the change is still the one Talos manages.
+func TestUIServiceCarriesTheFleetShare(t *testing.T) {
+	lookup := func(value string, set bool) func(string) (string, bool) {
+		return func(name string) (string, bool) {
+			if name == "TALOS_FLEET_DIR" {
+				return value, set
+			}
+			return "", false
+		}
+	}
+	for _, platform := range []string{"darwin", "linux"} {
+		s, err := newUIService(platform, "/home/u", "/home/u/.talos", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy := s.contents("/opt/talos")
+		shared, err := s.withFleet(lookup("/srv/fleet %1", true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		unit := string(shared.contents("/opt/talos"))
+		if !strings.Contains(unit, "TALOS_FLEET_DIR") || !strings.Contains(unit, "/srv/fleet %") {
+			t.Errorf("%s: no share in %s", platform, unit)
+		}
+		if !shared.managed([]byte(unit)) || !shared.managed(legacy) || shared.managed(append(legacy, '#')) {
+			t.Errorf("%s: managed units", platform)
+		}
+		if off, _ := s.withFleet(lookup("", true)); !strings.Contains(string(off.contents("/opt/talos")), "TALOS_FLEET_DIR=off") &&
+			!strings.Contains(string(off.contents("/opt/talos")), "<string>off</string>") {
+			t.Errorf("%s: an empty value does not opt out", platform)
+		}
+		if none, _ := s.withFleet(lookup("", false)); string(none.contents("/opt/talos")) != string(legacy) {
+			t.Errorf("%s: no variable changed the unit", platform)
+		}
+		if _, err := s.withFleet(lookup("relative", true)); err == nil {
+			t.Errorf("%s: a relative share was accepted", platform)
+		}
+	}
+}
