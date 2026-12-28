@@ -140,6 +140,97 @@
     return box;
   }
 
+  // Agent activity: one row for every launch of an agent, as the stage events of
+  // the run record it. 0 is a figure; a missing one is "Not recorded".
+  const NONE = "Not recorded";
+  const POOLS = { api: "API credits", plan: "Plan" };
+  const PROVIDERS = { anthropic: "Anthropic API", "claude-plan": "Claude plan", "claude-login": "Claude sign-in", gateway: "Gateway", bedrock: "Amazon Bedrock",
+    vertex: "Google Vertex AI", foundry: "Microsoft Foundry", openai: "OpenAI", google: "Google", unknown: "Unknown" };
+  const ROUTES = { env: "the environment", profile: "a profile", config: "the configuration", default: "no setting (assumed default)" };
+  // A provider that no setting chose is the runner's default: shown as assumed, never as confirmed.
+  const provider = (x) => shown(x.provider, (PROVIDERS[x.provider] || x.provider) + (x.route_source === "default" && x.provider !== "unknown" ? " (assumed)" : ""));
+  // The model the runner's own usage named, when it differs from the configured one.
+  const reported = (x) => absent(x.reported_model) ? null
+    : x.reported_model + (x.reported_models > 1 ? " (busiest of " + x.reported_models + " models)" : "");
+  const ORIGINS = { configured: "configured", reported: "reported by the runner" };
+  const absent = (value) => value === null || value === undefined;
+  const figure = (n) => (absent(n) ? NONE : n.toLocaleString("en-US"));
+  function shown(value, text) {
+    return absent(value) ? make("span", { class: "h-none" }, NONE) : text === undefined ? String(value) : text;
+  }
+
+  function attemptRow(x, several, relaunched) {
+    const step = make("span", { class: "h-a-step" }, x.step + (several && x.issue ? " #" + x.issue : ""),
+      x.round ? make("small", null, "Round " + x.round) : null,
+      relaunched && x.launch ? make("small", null, "Attempt " + x.launch) : null,
+      x.role ? make("small", { class: "h-a-role" }, "Role " + x.role) : null);
+    const model = make("span", { class: "h-a-model" }, shown(x.model),
+      make("small", null, "Runner ", shown(x.runner)),
+      make("small", null, "Provider ", provider(x)),
+      reported(x) ? make("small", null, "Reported ", reported(x)) : null);
+    const cell = (label, inside, extra) => make("span", { class: "h-a-cell " + (extra || ""), "data-label": label }, inside);
+    const summary = make("summary", { class: "h-arow" }, icon(TURN, 14, "h-aturn"),
+      cell("Agent", step), cell("Model", model),
+      cell("Duration", shown(x.seconds, absent(x.seconds) ? "" : lasted(x.seconds)), "h-a-num"),
+      cell("Tokens", shown(x.tokens, figure(x.tokens)), "h-a-num"),
+      cell("Result", x.result ? make("span", { class: "h-a-result", "data-tone": x.tone }, x.result) : make("span", { class: "h-none" }, NONE)));
+    const facts = [
+      ["Input tokens", shown(x.input_tokens, figure(x.input_tokens))],
+      ["Output tokens", shown(x.output_tokens, figure(x.output_tokens))],
+      ["Cache write tokens", shown(x.cache_write_tokens, figure(x.cache_write_tokens))],
+      ["Cache read tokens", shown(x.cache_read_tokens, figure(x.cache_read_tokens))],
+      ["Tool calls", shown(x.tool_uses, figure(x.tool_uses))],
+      ["Provider", provider(x)],
+      ["Route chosen by", shown(x.route_source, ROUTES[x.route_source] || x.route_source)],
+      ["Model", shown(x.model, ORIGINS[x.model_source] ? x.model + " (" + ORIGINS[x.model_source] + ")" : undefined)],
+      ...(reported(x) ? [["Reported by the runner", reported(x)]] : []),
+      ["Role", shown(x.role || null)],
+      ["Runner", shown(x.runner)],
+      ["Effort", shown(x.effort)],
+      ["Billed to", shown(x.pool, POOLS[x.pool] || x.pool)],
+      ["Dispatch", x.dispatch ? "#" + x.dispatch + (x.label ? " · " + x.label : "") : shown(null)],
+      ["Attempt", shown(x.launch || null)],
+    ];
+    const list = make("dl", { class: "h-adl" });
+    for (const [name, value] of facts) list.append(make("div", null, make("dt", null, name), make("dd", null, value)));
+    return make("li", null, make("details", { class: "h-adet" }, summary, list));
+  }
+
+  function activity(detail) {
+    const a = detail.activity;
+    if (!a) return null;
+    const box = make("section", { class: "h-act", "aria-label": "Agent activity" }, make("h3", null, "Agent activity"));
+    if (!a.attempts.length) {
+      box.append(make("p", { class: "h-small" }, "No agent launch is recorded for this run."));
+    } else {
+      const several = new Set(a.attempts.map((x) => x.issue)).size > 1;
+      const perDispatch = new Map();
+      for (const x of a.attempts) if (x.dispatch) perDispatch.set(x.dispatch, (perDispatch.get(x.dispatch) || 0) + 1);
+      const head = make("div", { class: "h-ahead", "aria-hidden": "true" }, make("span"), make("span", null, "Agent"),
+        make("span", null, "Model, runner and provider"), make("span", { class: "h-a-num" }, "Duration"),
+        make("span", { class: "h-a-num" }, "Tokens"), make("span", null, "Result"));
+      const list = make("ul", { class: "h-alist", "aria-label": "Agent launches" });
+      for (const x of a.attempts) list.append(attemptRow(x, several, (perDispatch.get(x.dispatch) || 0) > 1));
+      box.append(make("div", { class: "h-abox" }, head, list));
+      const t = a.totals;
+      if (t) {
+        let words;
+        if (t.partial) {
+          words = "Partial: " + t.recorded + " of " + t.attempts + " attempts recorded tokens. " +
+            (absent(t.tokens) ? "No total is available." : "At least " + figure(t.tokens) + " tokens.");
+        } else {
+          words = "Total: " + figure(t.tokens) + " tokens in " + t.attempts + (t.attempts === 1 ? " attempt." : " attempts.");
+        }
+        box.append(make("p", { class: "h-atotal", "data-partial": t.partial ? "yes" : "no" }, words));
+      }
+    }
+    const notes = [];
+    if (a.more) notes.push("And " + a.more + " more attempts are not shown.");
+    if (a.note) notes.push(a.note);
+    if (notes.length) box.append(make("p", { class: "h-small" }, notes.join(" ")));
+    return box;
+  }
+
   function logBox(run) {
     const hint = make("small", null, "Loads only when you open it");
     const press = make("button", { type: "button", "aria-expanded": "false" }, icon(TURN, 14, "h-turned"), "Log", hint,
@@ -177,7 +268,7 @@
     item.body = body;
     try {
       const detail = await get("/api/history/run", { run });
-      if (item.body === body) body.replaceChildren(facts(detail), steps(detail), logBox(run));
+      if (item.body === body) body.replaceChildren(...[facts(detail), steps(detail), activity(detail), logBox(run)].filter(Boolean));
     } catch (error) {
       if (item.body === body) body.firstElementChild.textContent = error instanceof Refused ? error.message : "The details could not be loaded. Close this run and open it again.";
     }
@@ -396,7 +487,8 @@
   }
   function turn(page) {
     state.page = page;
-    load(false).then(() => $("history").scrollIntoView({ block: "start" }));
+    // The document's own top: the sticky header's height changes as it wraps, so no offset is assumed.
+    load(false).then(() => window.scrollTo({ top: 0, left: 0 }));
   }
 
   let typing;

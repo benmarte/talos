@@ -587,37 +587,9 @@ func (s *stage) browserConfig() []string {
 func claudeGateway(dir string, env, args []string) bool {
 	url := getenv(env, "ANTHROPIC_BASE_URL")
 	if url == "" {
-		settings := []byte(flagValue(args, "--settings"))
-		if len(settings) == 0 {
-			return false
-		}
-		if settings[0] != '{' {
-			path := string(settings)
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(dir, path)
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return false
-			}
-			settings = data
-		}
-		var file struct {
-			Env map[string]any `json:"env"`
-		}
-		if json.Unmarshal(settings, &file) != nil {
-			return false
-		}
-		url, _ = file.Env["ANTHROPIC_BASE_URL"].(string)
+		url = readClaudeSettings(dir, args).env["ANTHROPIC_BASE_URL"]
 	}
-	if _, rest, ok := strings.Cut(url, "://"); ok {
-		url = rest
-	}
-	if end := strings.IndexAny(url, "/?"); end >= 0 {
-		url = url[:end]
-	}
-	host, _, _ := strings.Cut(url[strings.LastIndexByte(url, '@')+1:], ":")
-	return host != "" && !strings.EqualFold(host, "api.anthropic.com")
+	return gatewayURL(url)
 }
 
 // Usage is what one attempt reported about itself. A nil figure was not
@@ -630,7 +602,8 @@ type Usage struct {
 	CacheWriteTokens *int64
 	CacheReadTokens  *int64
 	ToolUses         *int64
-	Model            string // "" is unknown
+	Model            string // "" is unknown; the busiest when the report names several
+	Models           int    // how many models the report names, 0 when it names none
 }
 
 const (
@@ -783,6 +756,7 @@ func ParseClaudeResult(raw []byte) (message string, usage Usage, ok bool) {
 	if byModel, _ := result.get("modelUsage").(*jsonObject); byModel != nil && len(byModel.keys) > 0 {
 		names = [4]string{"inputTokens", "outputTokens", "cacheCreationInputTokens", "cacheReadInputTokens"}
 		sources, models = nil, byModel.keys
+		usage.Models = len(models)
 		for _, model := range models {
 			entry, _ := byModel.values[model].(*jsonObject)
 			sources = append(sources, entry)

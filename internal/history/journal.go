@@ -16,6 +16,10 @@ import (
 const (
 	rowsPerRun = 2000
 	mergesKept = 50000
+	// actsPerRun and actsKept bound the stage events that are kept for the Agent
+	// activity of a run, and of a whole log.
+	actsPerRun = 3000
+	actsKept   = 200000
 )
 
 // journal is what one event log says about driven runs.
@@ -25,15 +29,19 @@ type journal struct {
 	failed bool
 	byPID  map[int][]*work
 	merges map[mergeKey][]merge
+	acts   int // stage events kept in all works
 }
 
 // work is the rows of one driver process, by the ID that the driver gives every
 // event: its process number and the second at which it began.
 type work struct {
+	id          string // the driver's run ID, which every row of the work carries
 	since       time.Time
 	first, last time.Time
 	rows        []row
-	over        bool // more rows than are kept
+	over        bool           // more rows than are kept
+	acts        []events.Event // the stage events, cut down to the fields that Agent activity reads
+	actsOver    bool           // more stage events than are kept
 	owner       *run
 	shared      bool // fits more than one run
 }
@@ -61,7 +69,8 @@ var kinds = map[string]bool{"stage_start": true, "stage_complete": true, "stage_
 
 func (j *journal) add(e events.Event, works map[string]*work) {
 	kind, role := e.Kind(), e.Role()
-	if !kinds[kind] && (kind == "" || kind != role) {
+	wanted := kinds[kind] || kind != "" && kind == role
+	if !wanted && !activityKind(kind, role) {
 		return
 	}
 	at, ok := e.Time()
@@ -95,7 +104,7 @@ func (j *journal) add(e events.Event, works map[string]*work) {
 			pid, err := strconv.Atoi(m[1])
 			since, bad := time.Parse("20060102T150405Z", m[2])
 			if err == nil && bad == nil {
-				by = &work{since: since, first: at, last: at}
+				by = &work{id: id, since: since, first: at, last: at}
 				works[id] = by
 				j.byPID[pid] = append(j.byPID[pid], by)
 			}
@@ -108,13 +117,23 @@ func (j *journal) add(e events.Event, works map[string]*work) {
 		if at.After(by.last) {
 			by.last = at
 		}
-		if len(by.rows) < rowsPerRun || kind == "merged" || kind == "run_end" {
-			by.rows = append(by.rows, r)
-		} else {
-			by.over = true
+		if wanted {
+			if len(by.rows) < rowsPerRun || kind == "merged" || kind == "run_end" {
+				by.rows = append(by.rows, r)
+			} else {
+				by.over = true
+			}
+		}
+		if activityKind(kind, role) {
+			if len(by.acts) < actsPerRun && j.acts < actsKept {
+				by.acts = append(by.acts, activityEvent(e))
+				j.acts++
+			} else {
+				by.actsOver = true
+			}
 		}
 	}
-	if key := (mergeKey{r.issue, r.pr}); kind == "merged" && r.issue > 0 && r.pr > 0 && len(j.merges) < mergesKept {
+	if key := (mergeKey{r.issue, r.pr}); wanted && kind == "merged" && r.issue > 0 && r.pr > 0 && len(j.merges) < mergesKept {
 		j.merges[key] = append(j.merges[key], merge{at, by})
 	}
 }

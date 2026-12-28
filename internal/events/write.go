@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -454,8 +455,16 @@ type Stage struct {
 	CacheWriteTokens *int64
 	CacheReadTokens  *int64
 	// Pool is what paid for a claude stage: api or plan.
-	Pool      string
-	BatchSize *int64
+	Pool string
+	// Provider, RouteSource and ModelSource say where a launch went and where
+	// its model name came from. Only the closed words below are written.
+	Provider, RouteSource, ModelSource string
+	// ReportedModel is the model the runner's usage named when it differs from
+	// Model; ReportedModels, when above 1, says the usage named that many and
+	// ReportedModel is the busiest. Only a plain model name is written.
+	ReportedModel  string
+	ReportedModels int64
+	BatchSize      *int64
 	// CI is the gate a queued PR waits on: pr or candidate.
 	CI string
 	// Effort is low, medium, high or max. A pointer to anything else records null.
@@ -465,6 +474,16 @@ type Stage struct {
 	// CIPending marks a QA FAIL that only waits for checks.
 	CIPending bool
 }
+
+// The closed words of a launch's route, as the runner names them.
+// modelName is a plain model name, the runner's own test of a reported one.
+var modelName = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
+
+var (
+	Providers    = []string{"anthropic", "claude-plan", "claude-login", "gateway", "bedrock", "vertex", "foundry", "openai", "google", "unknown"}
+	RouteSources = []string{"env", "profile", "config", "default"}
+	ModelSources = []string{"configured", "reported"}
+)
 
 // PostStage is the event of a stage outcome. Its Row is also the JSON that
 // hooks.post_stage reads on stdin.
@@ -517,6 +536,22 @@ func PostStage(s Stage, id Identity, at time.Time) Event {
 	}
 	if s.Pool == "api" || s.Pool == "plan" {
 		e["pool"] = s.Pool
+	}
+	for key, v := range map[string]struct {
+		value   string
+		allowed []string
+	}{
+		"provider": {s.Provider, Providers}, "route_source": {s.RouteSource, RouteSources}, "model_source": {s.ModelSource, ModelSources},
+	} {
+		if slices.Contains(v.allowed, v.value) {
+			e[key] = v.value
+		}
+	}
+	if modelName.MatchString(s.ReportedModel) {
+		e["reported_model"] = s.ReportedModel
+	}
+	if s.ReportedModels > 1 && s.ReportedModels < 1000 {
+		e["reported_models"] = s.ReportedModels
 	}
 	if s.CI == "pr" || s.CI == "candidate" {
 		e["ci"] = s.CI

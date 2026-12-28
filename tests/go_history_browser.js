@@ -50,8 +50,21 @@ async ({ page }, options = {}) => {
         if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) over.push(name + ' on ' + other);
       }));
     }
+    // Agent activity of the open run: where it sits, its rows as text, and what each row says when opened.
+    const box = document.querySelector('#h-rows > li.open .h-act');
+    const act = !box ? null : {
+      title: text(box.querySelector('h3')),
+      aboveLog: !!(box.compareDocumentPosition(document.querySelector('#h-rows > li.open .h-log')) & Node.DOCUMENT_POSITION_FOLLOWING),
+      afterSteps: !!(document.querySelector('#h-rows > li.open .h-bar').compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING),
+      rows: all('.h-alist > li', box).map((li) => all('.h-a-cell', li).map((el) => el.innerText.replace(/\s+/g, ' ').trim())),
+      opened: all('.h-alist > li', box).map((li) => (li.querySelector('details').open ? li.querySelector('dl').innerText.replace(/\s+/g, ' ').trim() : '')),
+      total: text(box.querySelector('.h-atotal')),
+      scrolls: box.querySelector('.h-abox') ? box.querySelector('.h-abox').scrollWidth - box.querySelector('.h-abox').clientWidth : 0,
+      controls: all('button,input,select,textarea,a[href]', box).length,
+      summaries: all('summary', box).filter(shown).map((el) => el.getBoundingClientRect().height),
+    };
     return {
-      path: location.pathname, query: location.search, sideways: document.documentElement.scrollWidth - wide,
+      act, path: location.pathname, query: location.search, sideways: document.documentElement.scrollWidth - wide,
       numbers: rows.map((row) => text(row.querySelector('.h-n'))), first: rows.length ? text(rows[0].firstElementChild) : '',
       tags: rows.map((row) => text(row.querySelector('.h-tag'))), open: all('#h-rows > li.open').map((row) => text(row.querySelector('.h-n'))),
       body: text(document.querySelector('.h-body')), log: text(document.querySelector('.h-log pre')), range: text(document.getElementById('h-range')),
@@ -79,7 +92,7 @@ async ({ page }, options = {}) => {
     await el.click();
   };
   const go = (path) => page.goto(origin + path, { waitUntil: 'load' });
-  const sizes = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
+  const sizes = { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } };
   const dress = async (width, scheme) => {
     await page.setViewport({ ...sizes[width], deviceScaleFactor: 1 });
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }]);
@@ -98,6 +111,66 @@ async ({ page }, options = {}) => {
     expect(id + ' keeps a title as text', now.images === 0, now.images);
   };
   const FIRST = '#h-rows > li:first-child .h-more', LOG = '#h-rows > li.open .h-log > button';
+  const SUMMARY = (n) => `#h-rows > li.open .h-alist > li:nth-child(${n}) summary`;
+
+  // Agent activity of run #400 (tests/go_history_fixture.py, agents()): seven launches, one retried build whose
+  // second launch ran on codex, a recorded 0, a fix round without usage, and 6 of 7 launches with tokens.
+  const activity = async (id, now) => {
+    // A row is brought to the middle first: the sticky header may cover one near the top.
+    const tap = async (selector) => {
+      await page.$eval(selector, (el) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+      await press(selector);
+    };
+    const a = now.act;
+    expect(`${id} activity: titled`, !!a && a.title === 'Agent activity', a && a.title);
+    if (!a) return now;
+    expect(`${id} activity: after the steps and above the Log`, a.afterSteps && a.aboveLog, [a.afterSteps, a.aboveLog]);
+    expect(`${id} activity: one row per launch, retries and fixes included`,
+      JSON.stringify(a.rows.map((cells) => cells[0].replace(/ Role .*$/, ''))) === JSON.stringify(['Plan', 'Build Attempt 1', 'Build Attempt 2', 'QA', 'Fix Round 1', 'QA', 'Review']), a.rows.map((cells) => cells[0]));
+    expect(`${id} activity: the role each launch recorded, a fix round and a retry included`,
+      JSON.stringify(a.rows.map((cells) => (/ Role (.*)$/.exec(cells[0]) || [])[1])) === JSON.stringify(['planner', 'developer', 'developer', 'qa', 'developer', 'qa', 'reviewer']), a.rows.map((cells) => cells[0]));
+    expect(`${id} activity: the model and runner of each launch as recorded`,
+      a.rows[1][1].startsWith('claude-sonnet-fixture Runner claude') && a.rows[2][1].startsWith('gpt-fixture Runner codex') && a.rows[4][1].startsWith('Not recorded Runner codex'), a.rows.map((cells) => cells[1]));
+    expect(`${id} activity: the provider of each launch, a retry on another runner with its own`,
+      JSON.stringify(a.rows.map((cells) => / Provider (.*?)(?: Reported |$)/.exec(cells[1])[1])) === JSON.stringify(['Claude sign-in (assumed)', 'Gateway', 'OpenAI (assumed)',
+        'Amazon Bedrock', 'Not recorded', 'Claude plan (assumed)', 'Unknown']), a.rows.map((cells) => cells[1]));
+    expect(`${id} activity: the model the runner reported, only where it differs from the configured one`,
+      a.rows[1][1].endsWith('Reported claude-haiku-fixture (busiest of 2 models)') && a.rows.filter((cells) => cells[1].includes(' Reported ')).length === 1, a.rows.map((cells) => cells[1]));
+    expect(`${id} activity: Not recorded is only for the legacy launch, Unknown is a recorded route`,
+      a.rows.filter((cells) => cells[1].endsWith('Provider Not recorded')).length === 1 && a.rows[4][1].endsWith('Provider Not recorded') && a.rows[6][1].endsWith('Provider Unknown'), a.rows.map((cells) => cells[1]));
+    expect(`${id} activity: the result of a retried launch and of a decision`,
+      a.rows[1][4] === 'Launch failed, retried' && a.rows[3][4] === 'QA found problems' && a.rows[5][4] === 'QA passed', a.rows.map((cells) => cells[4]));
+    expect(`${id} activity: a recorded 0 shows 0`, a.rows[3][3] === '0', a.rows[3]);
+    expect(`${id} activity: a missing figure shows Not recorded`, a.rows[4][3] === 'Not recorded' && a.rows[1][2] === 'Not recorded', [a.rows[4], a.rows[1]]);
+    expect(`${id} activity: the total is marked partial`, a.total === 'Partial: 6 of 7 attempts recorded tokens. At least 5,200 tokens.', a.total);
+    expect(`${id} activity: nothing to press but the rows`, a.controls === 0, a.controls);
+    expect(`${id} activity: every row is tall enough to press`, a.summaries.length === 7 && a.summaries.every((h) => h >= 43.5), a.summaries);
+    expect(`${id} activity: the table keeps to its own box`, a.scrolls <= 1, a.scrolls);
+    // Each row opens by pointer and by keyboard to the figures that it recorded.
+    await tap(SUMMARY(2));
+    await tap(SUMMARY(3));
+    await tap(SUMMARY(4));
+    now = await until(`${id} activity: rows open`, (one) => one.act && one.act.opened[1] && one.act.opened[2] && one.act.opened[3]);
+    const o = now.act.opened;
+    for (const want of ['Input tokens 100', 'Output tokens 300', 'Cache write tokens 500', 'Cache read tokens 2,000', 'Tool calls 4', 'Provider Gateway', 'Route chosen by the environment', 'Model claude-sonnet-fixture (configured)', 'Reported by the runner claude-haiku-fixture (busiest of 2 models)', 'Role developer', 'Runner claude', 'Effort high', 'Billed to Plan', 'Attempt 1']) {
+      expect(`${id} activity: row 2 shows "${want}"`, o[1].includes(want), o[1]);
+    }
+    expect(`${id} activity: a label for the dispatch, never its ID`, /Dispatch #2 · [a-f0-9]{8}( |$)/.test(o[1]), o[1]);
+    expect(`${id} activity: a recorded 0 in the breakdown`, o[2].includes('Cache read tokens 0') && o[2].includes('Runner codex') && o[2].includes('Tool calls 11'), o[2]);
+    expect(`${id} activity: the retry's own provider and where its model name came from`,
+      o[2].includes('Provider OpenAI (assumed)') && o[2].includes('Route chosen by no setting (assumed default)') && o[2].includes('Model gpt-fixture (reported by the runner)'), o[2]);
+    for (const want of ['Input tokens 0', 'Output tokens Not recorded', 'Cache read tokens Not recorded', 'Tool calls Not recorded', 'Provider Amazon Bedrock', 'Route chosen by a profile', 'Model Not recorded']) {
+      expect(`${id} activity: row 4 shows "${want}"`, o[3].includes(want), o[3]);
+    }
+    await page.focus(SUMMARY(6));
+    await page.keyboard.press('Enter');
+    now = await until(`${id} activity: Enter opens a row`, (one) => one.act && one.act.opened[5] !== '');
+    await page.keyboard.press('Space');
+    now = await until(`${id} activity: Space closes it`, (one) => one.act && one.act.opened[5] === '');
+    layout(id + ' activity open', now);
+    for (const n of [4, 3, 2]) await tap(SUMMARY(n));
+    return until(`${id} activity: rows close again`, (one) => one.act && one.act.opened.every((text) => text === ''));
+  };
 
   try {
     const phase = options.phase || 'page';
@@ -124,6 +197,7 @@ async ({ page }, options = {}) => {
         await press(FIRST);
         now = await until(`${id} a run opens`, (one) => one.open[0] === '#400' && one.body.includes('What the record shows') && one.body.includes('Review'));
         expect(`${id} the log waits`, asked('/api/history/log') === 0 && !now.log);
+        await activity(id, now);
         await press(LOG);
         now = await until(`${id} the log opens`, (one) => one.log.startsWith('Run started, issue #400'));
         expect(`${id} one log was asked for`, asked('/api/history/log') === 1, asked('/api/history/log'));
@@ -132,6 +206,18 @@ async ({ page }, options = {}) => {
         await press(FIRST);
         await until(`${id} the run closes`, (one) => one.open.length === 0 && !one.body);
       }
+
+      // The owner's laptop width, 1280, as well as the 1440 above.
+      await dress('laptop', 'light');
+      await go('/history');
+      await until('laptop starts with 25 runs', (one) => one.numbers.length === 25);
+      await press(FIRST);
+      const laptop = await until('laptop a run opens', (one) => one.open[0] === '#400' && one.body.includes('Agent activity'));
+      await activity('laptop 1280', laptop);
+      layout('laptop 1280 open run', laptop);
+      await shot('history-laptop-light-open');
+      await press(FIRST);
+      await until('laptop the run closes', (one) => one.open.length === 0 && !one.body);
 
       for (const width of ['desktop', 'phone']) {
         await dress(width, 'dark');

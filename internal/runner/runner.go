@@ -521,6 +521,17 @@ type Attempt struct {
 	GroupAlive bool
 	Started    time.Time
 	Elapsed    time.Duration
+
+	// Provider and RouteSource are closed words (see Connection.Route), set
+	// where the launch's environment is final; "" when nothing was launched.
+	Provider    string
+	RouteSource string
+	ModelSource string // "configured" or "reported", "" with no model
+	// ReportedModel is the model that the runner's usage named when it differs
+	// from the configured one; with several models in the report, the busiest,
+	// and ReportedModels says how many there were.
+	ReportedModel  string
+	ReportedModels int
 }
 
 // Result is a finished stage.
@@ -1037,6 +1048,9 @@ func (s *stage) attempt(c Connection, pool string, g *writeGuard, buffered bool)
 	if !reportedModel.MatchString(a.Model) {
 		a.Model = ""
 	}
+	if a.Model != "" {
+		a.ModelSource = "configured"
+	}
 	stdout, stderr := s.req.Stdout, s.req.Stderr
 	if !buffered && s.req.Detached {
 		// A detached run has no terminal to keep: copy the end of stderr so
@@ -1097,6 +1111,15 @@ func (s *stage) attempt(c Connection, pool string, g *writeGuard, buffered bool)
 }
 
 func (s *stage) record(a *launched, configured string) {
+	if a.Model == "" && a.Usage.Model != "" {
+		a.ModelSource = "reported"
+	}
+	if a.Usage.Model != "" && a.Model != "" && a.Usage.Model != a.Model {
+		a.ReportedModel = a.Usage.Model
+	}
+	if a.Usage.Models > 1 {
+		a.ReportedModels = a.Usage.Models
+	}
 	a.Model = cmp.Or(a.Model, a.Usage.Model)
 	figure := func(n *int64) string {
 		if n == nil {
@@ -1137,6 +1160,10 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 	for _, entry := range inv.env {
 		name, value, _ := strings.Cut(entry, "=")
 		env = setenv(env, name, value)
+	}
+	a.Provider, a.RouteSource = c.Route(s.dir, env)
+	if a.Provider == ProviderClaudeLogin && a.Pool == "plan" {
+		a.Provider = ProviderClaudePlan // API credits ran out and this launch was sent to the plan
 	}
 	work, err := os.MkdirTemp(s.tmp, "attempt.")
 	if err != nil {

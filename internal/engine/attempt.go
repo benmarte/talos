@@ -110,6 +110,8 @@ func (l *stageLog) post(stage events.Stage, hook bool) {
 func (l *stageLog) attempt(a runner.Attempt, final *runner.Result) {
 	s := events.Stage{Event: "stage_attempt", Role: l.req.Role, PR: l.pr(), Verdict: "FAIL", Runner: string(a.Runner),
 		AttemptIndex: int64(a.Index), Model: a.Model, Effort: &a.Effort, Pool: a.Pool,
+		Provider: a.Provider, RouteSource: a.RouteSource, ModelSource: a.ModelSource,
+		ReportedModel: a.ReportedModel, ReportedModels: int64(a.ReportedModels),
 		Tokens: a.Usage.Tokens, ToolUses: a.Usage.ToolUses, InputTokens: a.Usage.InputTokens,
 		OutputTokens: a.Usage.OutputTokens, CacheWriteTokens: a.Usage.CacheWriteTokens, CacheReadTokens: a.Usage.CacheReadTokens}
 	if final != nil {

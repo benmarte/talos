@@ -112,6 +112,7 @@ function world(answers, address, storage) {
       return { ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(body)) };
     } };
   env.window = env;
+  env.scrollTo = () => {};  // paging returns to the document's top
   vm.runInNewContext(script, env);
   const settle = async () => { for (let i = 0; i < 30; i++) await null; await new Promise((ok) => setImmediate(ok)); };
   const tick = async (ms) => {
@@ -131,6 +132,30 @@ const detail = { ...row(1), facts: [{ mark: 'yes', text: 'Pull request #501 merg
   steps: [{ name: 'Build', tone: 'done', seconds: 1020 }, { name: 'QA', tone: 'plain', seconds: null }] };
 
 const tests = {
+  async 'shows agent activity above the log as text, with a 0 and a missing figure told apart'() {
+    const none = { runner: null, model: null, provider: null, effort: null, pool: null, seconds: null, tokens: null, tool_uses: null, input_tokens: null,
+      output_tokens: null, cache_write_tokens: null, cache_read_tokens: null };
+    const attempt = (more) => ({ step: 'Build', role: 'developer', issue: 7, dispatch: 1, label: 'a1b2c3d4', launch: 0, result: 'QA passed', tone: 'done', ...none, ...more });
+    const answer = { ...detail, activity: { attempts: [
+      attempt({ launch: 1, tokens: 0, input_tokens: 0, seconds: 0, model: '<img src=x onerror=alert(1)>', runner: 'codex', result: 'Launch failed, retried', tone: 'bad' }),
+      attempt({ launch: 2, result: '' })], totals: { tokens: 0, recorded: 1, attempts: 2, partial: true }, note: 'One more thing.' } };
+    const w = world((url) => url.startsWith('/api/history/run') ? [200, answer] : [200, list([row(1)])], '/history', {});
+    await w.settle();
+    await w.find('h-more')[0].click(); await w.settle();
+    const box = w.find('h-act')[0];
+    const body = w.find('h-body')[0];
+    assert(box && body.nodes.indexOf(box) < body.nodes.indexOf(w.find('h-log')[0]), 'above the Log');
+    assert.equal(box.all((c) => c.tagName === 'IMG').length, 0, 'text, never markup');
+    const [first, second] = box.all((c) => c.tagName === 'LI' && c.parent && c.parent.attrs.class === 'h-alist');
+    assert(first.textContent.includes('<img src=x onerror=alert(1)>') && first.textContent.includes('0 sec'));
+    assert(!first.all((c) => c.classList.contains('h-a-cell'))[3].textContent.includes('Not recorded'), 'a recorded 0 is a figure');
+    assert.equal(first.all((c) => c.classList.contains('h-a-cell'))[3].textContent, '0');
+    assert.equal(second.all((c) => c.classList.contains('h-a-cell'))[3].textContent, 'Not recorded');
+    assert.equal(second.all((c) => c.classList.contains('h-a-cell'))[4].textContent, 'Not recorded');
+    assert(second.all((c) => c.tagName === 'DL')[0].textContent.includes('ProviderNot recorded'));
+    assert.equal(w.find('h-atotal')[0].textContent, 'Partial: 1 of 2 attempts recorded tokens. At least 0 tokens.');
+    assert.equal(box.all((c) => ['BUTTON', 'INPUT', 'A'].includes(c.tagName)).length, 0, 'read only');
+  },
   async 'asks for one page of the list and for nothing of any run'() {
     const w = world(() => [200, list([row(1), row(2, { title: '<img src=x onerror=alert(1)>', pr: undefined, known: false, seconds: null, url: 'javascript:alert(1)' })])], '/history', {});
     await w.settle();

@@ -237,11 +237,13 @@ type Detail struct {
 	Steps     []Step `json:"steps"`
 	MoreSteps int    `json:"more_steps,omitempty"`
 	StepsNote string `json:"steps_note,omitempty"`
+	// Activity is one row for every launch of an agent in the run.
+	Activity *Activity `json:"activity"`
 }
 
 func (v *view) detail(r *run) *Detail {
 	s := v.story(r)
-	d := &Detail{Row: v.row(r), Facts: []Fact{}, Steps: []Step{}}
+	d := &Detail{Row: v.row(r), Facts: []Fact{}, Steps: []Step{}, Activity: v.activity(r)}
 	add := func(mark, text string, at time.Time) { d.Facts = append(d.Facts, Fact{mark, text, stamp(at)}) }
 	on := func(issue int) string {
 		if issue == s.issue {
