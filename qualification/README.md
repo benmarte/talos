@@ -138,13 +138,26 @@ Each attempt, in order:
 An attempt is **invalid**, and the session gets one more attempt
 (`--max-attempts`, default 2) with base `trial/sNN-a2` and label `trial:sNN-a2`,
 in these cases:
-- a lane stops on a provider wait (quota, rate limit, cap, provider slot): the
+- a lane stops on a provider wait (quota, rate limit, provider slot): the
   driver waits `--quota-wait`, default 60 min, first;
 - another run appears;
 - the trial config changes under the attempt;
 - the driver was lost while the attempt ran.
 
 A session out of attempts is **abandoned**, and its pair counts as incomplete.
+
+A lane that stops on `cap` or `no-free-lane` is a **harness fault**, not a
+provider limit. `cap` is the router's issue-lease cap, `issues.max_parallel`
+(default 1), with `held=` the leased issues; `run.max_lanes` caps only lane
+worktrees. Each session sets `issues.max_parallel` to the arm's lane count, and
+the preflight checks the effective value (after any profile `max_parallel`),
+refuses `TALOS_RESOURCE_SLOTS`, and refuses lane homes left by an earlier
+attempt (`lane-homes-left`). On a harness fault the driver stops the lanes,
+restores the config, marks the attempt invalid without counting it, and pauses
+(exit 3) with no quota wait. An attempt an older driver filed as
+`provider-wait reason=cap` is read the same way. Lanes run with
+`PYTHONDONTWRITEBYTECODE=1`, so verify runs leave no bytecode to dirty a lane or
+land in a PR; new seeds also carry a `.gitignore` for it.
 
 **Resume.** Run the same command again. One driver holds `$R/drive/drive.lock`,
 and the checkpoint refuses a changed plan or config. An attempt that was running

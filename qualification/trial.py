@@ -190,6 +190,11 @@ def guard_env(env, c, session=None):
     user_home = env.get("HOME", "")
     if user_home and real(home) == real(os.path.join(user_home, ".talos")):
         stop("talos-home-is-live")
+    if env.get("TALOS_RESOURCE_SLOTS"):
+        # Without it the router's only cap is the issue-lease cap, which the
+        # session sets to the arm's lane count: a lane stopped on cap is then a
+        # harness fault, never mistaken for a provider limit.
+        stop("resource-slots-env", "unset TALOS_RESOURCE_SLOTS")
     if session:
         # Each session has its own base and label, so lanes see only its issues.
         for name, want in (("PIPELINE_BASE_BRANCH", session["base_branch"]), ("PIPELINE_LABEL_FILTER", session["label"])):
@@ -283,7 +288,11 @@ def guard_talos(binary, c, env, arm):
         if fields.get("model") not in allowed:
             stop("role-model-not-explicit", "role=%s (every role needs an explicit Claude 5.5 model)" % role)
     if arm:
-        want = {"run.max_lanes": str(arm["lanes"]), "merge.queue": "talos", "merge.queue_lock": "remote",
+        # issues.max_parallel is the router's lease cap (default 1): below the
+        # lane count, the extra lanes stop on cap at their first pass. The value
+        # read is the effective one, after an active profile's max_parallel.
+        want = {"run.max_lanes": str(arm["lanes"]), "issues.max_parallel": str(arm["lanes"]),
+                "merge.queue": "talos", "merge.queue_lock": "remote",
                 "merge.queue_batch": str(arm["batch"]), "merge.queue_parallel": str(arm["parallel"])}
         for key, value in want.items():
             rc, out, _ = talos(binary, ["config", "get", key], c["target"], env)
@@ -358,10 +367,28 @@ def preflight(c, env, binary, arm, base, label, remote=True):
     guard_claude_auth(env)
     guard_home_assets(env, binary)
     guard_talos(binary, c, env, arm)
+    guard_lane_homes(binary, c, env)
     guard_effective(binary, c, env, base, label)
     if remote:
         guard_remote(c, local)
     return local
+
+
+def guard_lane_homes(binary, c, env):
+    """No lane home is left from an earlier attempt. `run --lane auto` counts an
+    auto lane against run.max_lanes and claims a kept one again, so a leftover
+    would cost the arm a lane or start it on another attempt's branch."""
+    rc, out, _ = talos(binary, ["config", "get", "run.lanes_dir"], c["target"], env)
+    if rc != 0:
+        stop("lanes-dir-unreadable")
+    d = out.strip()
+    root = os.path.join(c["target"], d) if d and not os.path.isabs(d) else d or os.path.dirname(c["target"])
+    if not inside(root, c["trial_root"]):
+        stop("lanes-dir-outside-trial-root")
+    names = sorted(os.listdir(root)) if os.path.isdir(root) else []
+    left = [n for n in names if os.path.lexists(os.path.join(root, n, ".talos-lane-home"))]
+    if left:
+        stop("lane-homes-left", "names=%s (remove them once their work is pushed or kept)" % ",".join(left))
 
 
 def cmd_install_home(a):
@@ -497,6 +524,8 @@ def cmd_seed(a):
     os.makedirs(os.path.join(out, ".github", "workflows"))
     with open(os.path.join(out, ".github", "workflows", "test.yml"), "w") as f:
         f.write(WORKFLOW)
+    with open(os.path.join(out, ".gitignore"), "w") as f:
+        f.write("__pycache__/\n*.pyc\n")
     write_json(os.path.join(out, "talos.pipeline.json"), repo_config())
     print("trial: seed=%s files=%d" % (out, sum(len(f) for _, _, f in os.walk(out))))
 
@@ -661,7 +690,7 @@ def session_start(env, s):
         saved = path + ".before-" + s["id"]
         shutil.copy2(path, saved)
     doc = read_json(path, "user-config") if before else {}
-    overlay = {"run": {"max_lanes": s["arm"]["lanes"]},
+    overlay = {"run": {"max_lanes": s["arm"]["lanes"]}, "issues": {"max_parallel": s["arm"]["lanes"]},
                "merge": {"queue": "talos", "queue_lock": "remote", "queue_batch": s["arm"]["batch"],
                          "queue_parallel": s["arm"]["parallel"]}}
     for section, values in overlay.items():

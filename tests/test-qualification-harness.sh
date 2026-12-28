@@ -50,7 +50,7 @@ case "$1 ${2:-}" in
     exit 0 ;;
   "config get")
     case "$3" in
-      run.max_lanes) echo "${FAKE_LANES:-4}" ;; merge.queue) echo talos ;; merge.queue_lock) echo remote ;;
+      run.max_lanes) echo "${FAKE_LANES:-4}" ;; issues.max_parallel) echo "${FAKE_LANES:-4}" ;; merge.queue) echo talos ;; merge.queue_lock) echo remote ;;
       merge.queue_batch) echo 1 ;; merge.queue_parallel) echo 1 ;; *) exit 1 ;;
     esac ;;
   "agents --resolve")
@@ -207,8 +207,8 @@ printf '{"agents":{"model":"claude-sonnet-5-5"},"run":{"max_lanes":4}}\n' > "$RO
 BEFORE="$(shasum -a 256 "$ROOT/home/talos.pipeline.json")"
 trial python3 -I "$TRIAL" session start --config "$ROOT/target.json" --plan "$ROOT/plan.json" --session s02
 assert_contains "$OUT" "session=s02 started arm=L8 lanes=8 batch=1 parallel=1 base=trial/s02 label=trial:s02" "AC5 session start names the arm"
-APPLIED="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["run"]["max_lanes"], d["merge"]["queue_lock"], d["agents"]["model"])' "$ROOT/home/talos.pipeline.json")"
-assert_eq "8 remote claude-sonnet-5-5" "$APPLIED" "AC5 only the arm's keys change"
+APPLIED="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["run"]["max_lanes"], d["issues"]["max_parallel"], d["merge"]["queue_lock"], d["agents"]["model"])' "$ROOT/home/talos.pipeline.json")"
+assert_eq "8 8 remote claude-sonnet-5-5" "$APPLIED" "AC5 only the arm's keys change; the lease cap follows the lane count"
 trial python3 -I "$TRIAL" session start --config "$ROOT/target.json" --plan "$ROOT/plan.json" --session s03
 assert_contains "$OUT" "stop reason=session-open" "AC5 a second open session refused"
 trial python3 -I "$TRIAL" session end --config "$ROOT/target.json" --plan "$ROOT/plan.json" --session s02

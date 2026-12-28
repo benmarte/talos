@@ -24,9 +24,13 @@ For each session, in plan order, an attempt is:
      follow-through ends and the lanes are stopped (`run --stop`, then `--now`);
   6. restore the user config byte for byte and collect the window.
 An attempt is invalid, and the session gets a new attempt with its own base and
-label, when a lane stops on a provider wait (quota, rate limit, cap), another
-run appears during it, the trial home's config changes under it, or the driver
-was lost while it ran. Attempts per session are bounded (--max-attempts).
+label, when a lane stops on a provider wait (quota, rate limit, provider slot),
+another run appears during it, the trial home's config changes under it, or the
+driver was lost while it ran. Attempts per session are bounded (--max-attempts).
+A lane that stops on a wait no provider causes (`cap`: the issue-lease cap,
+which the session sets to the lane count; `no-free-lane`) is a harness fault:
+the attempt is invalid, not counted, and the driver pauses (exit 3) with no
+quota wait and no new attempt until the cause is fixed and it is rerun.
 
 The checkpoint (<state>/state.json) is written atomically at every transition;
 running the same command again resumes from it. One driver at a time holds
@@ -53,8 +57,14 @@ sys.path.insert(0, HERE)
 import trial  # noqa: E402
 
 LIVE = ("Running", "Stop requested")
-PROVIDER_WAITS = {"provider-quota", "rate-limited", "cap", "provider-slot", "identity-unavailable", "quota",
+PROVIDER_WAITS = {"provider-quota", "rate-limited", "provider-slot", "identity-unavailable", "quota",
                   "usage-limit", "provider-failed"}
+# Waits of the trial's own setup. `cap` is the router's issue-lease cap
+# (issues.max_parallel, `held=` the leased issues); the preflight sets it to the
+# lane count and refuses TALOS_RESOURCE_SLOTS, so no provider limit reads as cap.
+HARNESS_WAITS = {"cap", "no-free-lane"}
+# Before the lease cap was set, the driver filed `cap` as a provider wait.
+LEGACY_CAP = re.compile(r"^provider-wait reason=cap\b")
 DRIVER = re.compile(r"(?:^|[/\s])talos(?:\.sh)?\s+run(?:\s|$)")
 STOP_LINE = re.compile(r"^stop\b.*?\breason=([A-Za-z0-9_.-]+)")
 
@@ -228,20 +238,32 @@ def lane_env(c, att):
     env = dict(os.environ)
     env["PIPELINE_BASE_BRANCH"], env["PIPELINE_LABEL_FILTER"] = att["base"], att["label"]
     env["PATH"] = os.path.join(env["TALOS_HOME"], "bin") + os.pathsep + env.get("PATH", "")
+    # The seed's tests are Python: bytecode a verify run writes would leave the
+    # lane dirty (kept, not removed) or end up committed in a PR.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
-def stop_line(path):
-    reason = ""
+def stop_fields(path):
+    """The key=value fields of a lane log's last stop line, {} without one."""
+    fields = {}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                m = STOP_LINE.match(line.strip())
-                if m:
-                    reason = m.group(1)
+                if STOP_LINE.match(line.strip()):
+                    fields = dict(re.findall(r"([A-Za-z_][\w.-]*)=(\S*)", line))
     except OSError:
         pass
-    return reason
+    return fields
+
+
+def stop_line(path):
+    return stop_fields(path).get("reason", "")
+
+
+def harness_fault(att):
+    reason = att.get("reason") or ""
+    return reason.startswith("harness-fault") or bool(LEGACY_CAP.match(reason))
 
 
 def stop_trial_runs(a, c, now_too):
@@ -326,8 +348,13 @@ def run_attempt(a, c, plan, s, st, att):
         for lane in procs:
             if lane["proc"] is not None and lane["proc"].poll() is not None:
                 lane["rc"], lane["proc"] = lane["proc"].returncode, None
-                reason = stop_line(lane["log"])
-                if reason in PROVIDER_WAITS:
+                fields = stop_fields(lane["log"])
+                reason = fields.get("reason", "")
+                if reason in HARNESS_WAITS:
+                    invalid = "harness-fault reason=%s lane=%d" % (reason, lane["n"])
+                    if re.fullmatch(r"[0-9,]+", fields.get("held", "")):
+                        invalid += " held=" + fields["held"]
+                elif reason in PROVIDER_WAITS and not invalid.startswith("harness-fault"):
                     invalid = "provider-wait reason=%s lane=%d" % (reason, lane["n"])
         done = all(l["proc"] is None for l in procs)
         if not invalid and not done:
@@ -354,6 +381,8 @@ def run_attempt(a, c, plan, s, st, att):
         att.update(status="invalid", reason=invalid)
         st.save()
         log("session=%s attempt=%d invalid %s" % (s["id"], att["n"], invalid))
+        if harness_fault(att):
+            trial.stop("harness-fault", "%s; not retried: fix the cause, then rerun" % invalid)
         return False
     att.update(status="windowed", window=[iso(started), iso(window_end)], as_of=iso(max(ended, window_end)))
     st.save()
@@ -457,12 +486,13 @@ def drive(a):
                     st.save()
                     break
                 if att is None or att["status"] == "invalid":
-                    if len(ss["attempts"]) >= a.max_attempts:
+                    if sum(not harness_fault(x) for x in ss["attempts"]) >= a.max_attempts:
                         ss["status"] = "abandoned"
                         st.save()
                         log("session=%s abandoned after %d attempts" % (s["id"], len(ss["attempts"])))
                         break
-                    if att and att.get("reason", "").startswith("provider-wait") and not att.get("waited"):
+                    if att and att.get("reason", "").startswith("provider-wait") and not harness_fault(att) \
+                            and not att.get("waited"):
                         att["resume_after"] = att.get("resume_after") or iso(time.time() + a.quota_wait * 60)
                         st.save()
                         while time.time() < trial.parse_ts(att["resume_after"]):
