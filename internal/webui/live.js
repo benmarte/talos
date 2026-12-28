@@ -216,7 +216,12 @@
     const question = mode === "now"
       ? "Stop now? Interrupt this stage immediately. Unfinished edits may need recovery."
       : "Stop lane? Finish the current stage and stop before dispatching more work.";
-    if (!window.confirm(question + "\n" + card.dataset.label)) return;
+    if (!window.confirm(question + "\n" + card.dataset.label)) {
+      // Cancel sends nothing and changes nothing; the closed menu would drop the focus, so it goes back to this menu's own summary.
+      const summary = button.closest("details")?.querySelector(":scope > summary");
+      if (summary && card.contains(summary)) summary.focus();
+      return;
+    }
     const status = card.querySelector('[role="status"]');
     const live = all(card, "button").filter((item) => !item.disabled);
     for (const item of live) item.disabled = true;

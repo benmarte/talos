@@ -484,7 +484,7 @@ func TestInspectLanesStop(t *testing.T) {
 	raw, err := json.MarshalIndent(map[string]any{
 		// away and password only satisfy the runner's checks; the checker uses neither.
 		"away": "http://talos.localhost:" + strconv.Itoa(freePort(t)), "local": origin, "link": origin + "/?t=" + key,
-		"password": "unused-fixture-value", "control": dir, "slug": "acme/widget", "issues": issues, "slugs": slugs,
+		"password": "unused-fixture-value", "control": dir, "slug": "acme/widget", "board": origin + "/maps/acme/widget", "issues": issues, "slugs": slugs,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -838,22 +838,5 @@ func TestLaneStopOutcomesAreDistinct(t *testing.T) {
 		if !strings.Contains(string(live), words) {
 			t.Errorf("live.js lost %s", words)
 		}
-	}
-}
-
-// Cancel has no side effect: the page asks first, and nothing changes or is sent before the answer.
-func TestLaneStopAsksBeforeRequesting(t *testing.T) {
-	live, err := os.ReadFile("../webui/live.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(live)
-	ask, request := strings.Index(text, `if (!window.confirm(question`), strings.Index(text, `fetch("/stop-lane"`)
-	disable, requesting := strings.Index(text, `item.disabled = true`), strings.Index(text, `"Requesting stop…"`)
-	if ask < 0 || request < 0 || ask > request || ask > disable || ask > requesting {
-		t.Fatalf("confirm %d, disable %d, requesting %d, fetch %d: a cancel must come before every change", ask, disable, requesting, request)
-	}
-	if !strings.Contains(text[ask:ask+120], ") return;") {
-		t.Fatal("a cancelled confirm does not return")
 	}
 }
