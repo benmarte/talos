@@ -298,14 +298,17 @@ func qualityCommand(ctx context.Context, opt qualityOptions, now time.Time, time
 		env.Quality.Installed = len(units) == len(timer.paths)
 		return analytics.Run(env, "quality", []string{"status"}, out, diag), nil
 	}
-	cfg, code := loadConfig(ctx, lanes.GitEnv(pipelineEnvironment(false)), diag, true)
+	gitEnv := lanes.GitEnv(pipelineEnvironment(false))
+	cfg, code := loadConfig(ctx, gitEnv, diag, true)
 	if code != 0 {
 		return pipelineStop(out, "config-unreadable", 1), nil
 	}
-	repo, _ := cfg.Text("vcs.repo")
-	enabled, _ := cfg.Text("events.enabled")
-	if repo == "" || enabled != "true" {
-		return 1, errors.New("set vcs.repo and enable events in this repository")
+	if enabled, _ := cfg.Text("events.enabled"); enabled != "true" {
+		return 1, errors.New("enable events in this repository")
+	}
+	repo := eventRepo(ctx, cfg, gitEnv)
+	if repo == "" {
+		return 1, errors.New("no repository: set vcs.repo or an origin remote that names one")
 	}
 	common, err := events.CommonDir(root)
 	if err != nil {
@@ -496,17 +499,7 @@ func qualityCommand(ctx context.Context, opt qualityOptions, now time.Time, time
 			if err := qualityWrite(claim, append(result, '\n')); err != nil {
 				return 1, err
 			}
-			if reason == "recorded" {
-				j.Recorded++
-			} else {
-				j.Reasons[reason]++
-				if reason != "sample" {
-					j.Failed++
-					break
-				}
-				j.Skipped++
-			}
-			if j.Selected >= p.Limit {
+			if qualityCount(j, reason) || j.Selected >= p.Limit {
 				break
 			}
 		}
@@ -544,6 +537,28 @@ func qualityConfig(cfg *config.Config) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// qualityUnjudged are the skips where no judge ran: the sample left the PR out
+// or the evidence to grade it is missing. No score is not a failing score. A
+// judge that ran and failed, a bad scorer or a missing receipt still fails.
+var qualityUnjudged = map[string]bool{"sample": true, "not-merged": true, "no-spec": true, "no-diff": true,
+	"no-pr": true, "no-role": true, "role-mismatch": true}
+
+// qualityCount books one judging answer; true when judging must stop there.
+func qualityCount(j *analytics.QualityJudging, reason string) bool {
+	switch {
+	case reason == "recorded":
+		j.Recorded++
+	case qualityUnjudged[reason]:
+		j.Reasons[reason]++
+		j.Skipped++
+	default:
+		j.Reasons[reason]++
+		j.Failed++
+		return true
+	}
+	return false
 }
 
 var qualitySkip = regexp.MustCompile(`^score: skipped reason=([a-z-]{1,64})(?:\s|$)`)

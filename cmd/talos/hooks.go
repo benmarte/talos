@@ -159,6 +159,22 @@ type hookRun struct {
 	out, diag  io.Writer
 }
 
+// eventRepo is the repository events are recorded under: repo or vcs.repo
+// (PIPELINE_REPO overrides vcs.repo), else the provider's slug of origin. Readers
+// of the log use it too, so they look for the rows writers made. "" when the
+// origin names no usable repository: never a directory name.
+func eventRepo(ctx context.Context, cfg *config.Config, env []string) string {
+	for _, key := range []string{"repo", "vcs.repo"} {
+		if value, _ := cfg.Text(key); value != "" {
+			return value
+		}
+	}
+	if project, err := projectmap.Resolve(ctx, ".", env, cfg); err == nil {
+		return project.Slug()
+	}
+	return ""
+}
+
 func (h *hookRun) setting(keys ...string) string {
 	for _, key := range keys {
 		if value, _ := h.cfg.Text(key); value != "" {
@@ -220,16 +236,12 @@ func runHooks(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 
 func newHookRun(ctx context.Context, a hookArgs, cfg *config.Config, env []string, in io.Reader, stdout, stderr io.Writer) *hookRun {
 	h := &hookRun{hookArgs: a, cfg: cfg, env: env, in: in, out: stdout, diag: stderr}
-	h.repo = h.setting("repo", "vcs.repo")
-	if h.repo == "" {
-		switch a.verb {
-		case "stage_start", "stage_interrupted", "stage_effect":
-			// Stage markers don't carry the repository.
-		default:
-			if project, err := projectmap.Resolve(ctx, ".", env, cfg); err == nil {
-				h.repo = project.Slug()
-			}
-		}
+	switch a.verb {
+	case "stage_start", "stage_interrupted", "stage_effect":
+		// Stage markers don't carry a derived repository.
+		h.repo = h.setting("repo", "vcs.repo")
+	default:
+		h.repo = eventRepo(ctx, cfg, env)
 	}
 	if a.verb != "pre_dispatch" && h.setting("events.enabled") == "true" {
 		var err error

@@ -31,6 +31,7 @@ developer)
     git -C "$(cat "$KEEP/sibling")" checkout -q feat/issue-7-part
     echo mine >"$(cat "$KEEP/sibling")/mine.txt"
   fi
+  if [ -e "$KEEP/blocked" ]; then echo 'BLOCKED: the fix needs an owner decision'; exit 0; fi
   echo 'PR_OPENED: https://github.com/offline/widget/pull/19'
   ;;
 *)
@@ -161,6 +162,54 @@ func TestLaneAfterPushedFix1756(t *testing.T) {
 			}
 			if r.count("PUT ") != 0 || strings.Contains(s.stages(), "docs") {
 				t.Error("went on past held work")
+			}
+		})
+	}
+	// The field report: a developer that stops blocked after pushing from the
+	// PR branch ends the run there. Clean and on origin, the lane is given back;
+	// dirty or unpushed, it is kept as it is and the warning says what to do.
+	for _, tc := range []struct{ name, flag, why string }{{"blocked, clean", "", ""}, {"blocked, dirty", "dirty", "dirty"}, {"blocked, unpushed", "unpushed", "unpushed"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := laneSide(t)
+			s.redHead()
+			s.rerun(t)
+			s.flag(t, "onbranch", "")
+			s.flag(t, "blocked", "")
+			if tc.flag != "" {
+				s.flag(t, tc.flag, "")
+			}
+			r := s.drive(t, laneRun...)
+			if r.exit != "0" || r.last() != "stop reason=stage-blocked role=developer" || r.count("PUT ") != 0 {
+				t.Fatalf("exit %s %q", r.exit, r.last())
+			}
+			lane := s.stagePwd(t, "developer")
+			if tc.why == "" {
+				// Released, a clean lane may also be put away after the run.
+				if !strings.Contains(r.stderr, "checkout state=released pr=19") {
+					t.Fatalf("not released: %s", r.stderr)
+				}
+				if _, err := os.Stat(lane); err == nil {
+					if branch := s.gitIn(t, lane, "branch", "--show-current"); branch != "" {
+						t.Errorf("the clean lane stays on %q", branch)
+					}
+				}
+				if s.git(t, "rev-parse", "--verify", "-q", "refs/remotes/origin/feat/issue-7-part") == "" {
+					t.Error("the pushed fix is not on origin")
+				}
+				return
+			}
+			branch := s.gitIn(t, lane, "branch", "--show-current")
+			want := "warn reason=checkout-kept pr=19 why=" + tc.why + " path="
+			if branch != "feat/issue-7-part" || !strings.Contains(r.stderr, want) || !strings.Contains(r.stderr, "recovery=save-or-push-the-work-then-talos-worktree-to-base-7") {
+				t.Fatalf("lane on %q, stderr %s", branch, r.stderr)
+			}
+			if tc.flag == "dirty" {
+				if data, err := os.ReadFile(filepath.Join(lane, "wip.txt")); err != nil || string(data) != "wip\n" {
+					t.Errorf("the dirty work is gone: %v", err)
+				}
+			} else if subject := s.gitIn(t, lane, "log", "-1", "--format=%s"); subject != "local" {
+				t.Errorf("the unpushed commit is gone: %s", subject)
 			}
 		})
 	}

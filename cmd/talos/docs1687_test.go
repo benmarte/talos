@@ -31,7 +31,8 @@ func TestDocsWorkAheadOfOriginStops1687(t *testing.T) {
 			if path, err := os.ReadFile(filepath.Join(s.root, "origin.path")); err == nil {
 				os.Chmod(strings.TrimSpace(string(path)), 0o755)
 			}
-			if got.exit == "0" || !strings.HasPrefix(got.last(), "stop reason=docs-work-unpushed issue=7 pr=19") {
+			if got.exit == "0" || !strings.HasPrefix(got.last(), "stop reason=docs-work-unpushed issue=7 pr=19 path=") ||
+				!strings.HasSuffix(got.last(), " recovery=push-the-docs-work-to-the-pr-branch-then-rerun") {
 				t.Fatalf("exit %s %q\n%s", got.exit, got.last(), got.stderr)
 			}
 			if got.count(put19) != 0 {
@@ -55,7 +56,7 @@ func TestDocsWorkAheadOfOriginStops1687(t *testing.T) {
 				}
 				return
 			}
-			if again.count(put19) != 0 || !strings.HasPrefix(again.last(), "stop reason=docs-work-unpushed issue=7 pr=19 saved=refs/talos/wip/7/docs") {
+			if again.count(put19) != 0 || again.last() != "stop reason=docs-work-unpushed issue=7 pr=19 saved=refs/talos/wip/7/docs recovery=push-the-saved-work-to-the-pr-branch-then-rerun" {
 				t.Fatalf("rerun: exit %s %q\n%s", again.exit, again.last(), again.stderr)
 			}
 		})

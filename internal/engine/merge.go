@@ -129,7 +129,8 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 		if ctx.Err() != nil {
 			return f.stopped(ctx)
 		}
-		return loopError("docs-work-unpushed issue=" + strconv.Itoa(a.Issue) + " pr=" + strconv.Itoa(a.PR) + " saved=" + ref)
+		return loopError("docs-work-unpushed issue=" + strconv.Itoa(a.Issue) + " pr=" + strconv.Itoa(a.PR) + " saved=" + ref +
+			" recovery=push-the-saved-work-to-the-pr-branch-then-rerun")
 	}
 	if s := f.beforeWrite(ctx, a.Issue); s.Kind != "" {
 		return s

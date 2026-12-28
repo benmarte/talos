@@ -538,6 +538,8 @@ func (r *fakeRepo) git(_ context.Context, dir string, args []string) (GitResult,
 	switch {
 	case is("rev-parse --show-toplevel"):
 		return ok(dir + "\n")
+	case is("rev-parse --path-format=absolute --git-common-dir"):
+		return ok(filepath.Join(r.dir, ".git") + "\n")
 	case is("rev-parse --verify -q HEAD"):
 		return ok(headSHA + "\n")
 	case is("rev-parse HEAD"):
@@ -694,6 +696,10 @@ func TestQARunFallbackRedTree(t *testing.T) {
 	has(t, "fallback", got.Stdout, "note: red commit 11111111 is not tests-only (README.md); red proof from bbbbbbbb+tests\nAC1 red@bbbbbbbb+tests green@head\n")
 	equal(t, "fallback", got.Verdict, "PASS")
 
+	// A fresh run: the kept evidence of the first would be judged instead (#1743).
+	if err := os.RemoveAll(filepath.Join(r.dir, ".git", "talos")); err != nil {
+		t.Fatal(err)
+	}
 	r.hook = func(call string) *GitResult {
 		if strings.HasPrefix(call, "--literal-pathspecs checkout") {
 			return &GitResult{ExitCode: 128, Stderr: []byte("fatal: no space\n")}

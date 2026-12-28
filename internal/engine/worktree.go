@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/benmarte/talos/internal/bookkeeping"
 	"github.com/benmarte/talos/internal/landing"
@@ -213,6 +216,32 @@ func (f *foreground) releaseCheckout(ctx context.Context, issue, pr int) bookkee
 		return loopError(fmt.Sprintf("worktree-unavailable pr=%d why=%s path=%s recovery=%s", pr, hold.Why, driverLine(hold.Path), heldRecovery(hold.Why, issue)))
 	}
 	return bookkeeping.Step{}
+}
+
+// settleCheckout runs once as the run ends, whatever stopped it: a stage block,
+// a failure, a wait, the iteration cap or a requested stop (#1756). The driver's
+// checkout gives back the branch of each PR this run worked on, under the same
+// rule as releaseCheckout. Work that is dirty, unpushed or in use is not moved:
+// a warning names it and the recovery, and the stop line stays the run's own.
+func (f *foreground) settleCheckout(parent context.Context) {
+	if f.e == nil || f.e.Lanes == nil || len(f.touched) == 0 {
+		return
+	}
+	// A requested stop has cancelled the run; the release is still owed.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Minute)
+	defer cancel()
+	for _, pr := range slices.Sorted(maps.Keys(f.touched)) {
+		hold, err := f.e.Lanes.ReleasePRBranch(ctx, pr)
+		switch {
+		case err != nil:
+			fmt.Fprintf(f.opt.Stderr, "warn reason=pr-branch-unread pr=%d\n", pr)
+		case hold.State == "freed":
+			fmt.Fprintf(f.opt.Stderr, "checkout state=released pr=%d path=%s\n", pr, driverLine(hold.Path))
+		case hold.State == "held":
+			fmt.Fprintf(f.opt.Stderr, "warn reason=checkout-kept pr=%d why=%s path=%s recovery=%s\n", pr, hold.Why,
+				driverLine(hold.Path), heldRecovery(hold.Why, f.touched[pr]))
+		}
+	}
 }
 
 func heldRecovery(why string, issue int) string {

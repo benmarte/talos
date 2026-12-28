@@ -195,7 +195,11 @@ func (d *dashboard) changeProjects(w http.ResponseWriter, r *http.Request) {
 			badProjectRequest(w, "expected an empty JSON object")
 			return
 		}
-		path, err := d.chooseCheckout(ctx)
+		if !holdForChooser(w) {
+			projectProblem(w, 503, "unavailable", "Folder chooser unavailable. Enter the absolute checkout path.")
+			return
+		}
+		path, err := chooseFolder(d, ctx)
 		if err != nil {
 			projectProblem(w, 503, "unavailable", "Folder chooser unavailable. Enter the absolute checkout path.")
 			return
@@ -298,8 +302,31 @@ func (d *dashboard) checkoutAt(ctx context.Context, path string) (dir string, cf
 	return dir, cfg, ""
 }
 
+// chooserLimit is how long the folder chooser may stay open on this screen. A
+// person can take minutes to find a folder; closing the page ends the request,
+// and with it the dialog, sooner (#1746).
+var chooserLimit = 15 * time.Minute
+
+// chooseFolder opens the chooser; a test puts a stand-in here.
+var chooseFolder = (*dashboard).chooseCheckout
+
+// holdForChooser gives this one request the chooser's time. The server's own
+// deadlines end a request after seconds: the read deadline cancels it while the
+// dialog is open, the write deadline drops the answer (#1746). A writer that
+// has no deadlines (a test recorder) has nothing to extend.
+func holdForChooser(w http.ResponseWriter) bool {
+	rc := http.NewResponseController(w)
+	until := time.Now().Add(chooserLimit + time.Minute)
+	for _, set := range []func(time.Time) error{rc.SetReadDeadline, rc.SetWriteDeadline} {
+		if err := set(until); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *dashboard) chooseCheckout(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, chooserLimit)
 	defer cancel()
 	var cmd *exec.Cmd
 	opt := Options{Env: d.projects.env}

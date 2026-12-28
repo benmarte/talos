@@ -42,6 +42,7 @@ type foreground struct {
 	held      []int                                  // issues held for the rest of this run (hold.go)
 	human     map[int]string                         // PR to the head this run handed to a person
 	failed    func(role string, stderr []byte) error // a detached run's class line (#1724)
+	touched   map[int]int                            // PR to issue of each stage this run started (#1756)
 }
 
 func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *control.Driver) RunResult {
@@ -55,6 +56,7 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 		opt.MaxIterations = 20
 	}
 	f := &foreground{e: e, opt: opt, driver: driver, result: RunResult{Issue: opt.Issue}}
+	defer f.settleCheckout(ctx)
 	if driver != nil {
 		f.failed = driver.RunnerFailed
 	}
@@ -274,6 +276,12 @@ func (f *foreground) guard(ctx context.Context) bookkeeping.Step {
 
 func (f *foreground) stage(ctx context.Context, role string, issue, pr int) {
 	f.role = role
+	if pr > 0 {
+		if f.touched == nil {
+			f.touched = map[int]int{}
+		}
+		f.touched[pr] = issue
+	}
 	if f.driver != nil {
 		if err := f.driver.Stage(role, issue); err != nil {
 			fmt.Fprintln(f.opt.Stdout, "warn reason=control-stage-failed")

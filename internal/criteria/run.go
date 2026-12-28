@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1336,11 +1337,22 @@ func (q *qaRun) body(torn bool) int {
 	if label == "" {
 		label = "targeted"
 	}
-	if !torn {
-		q.teardown()
-	}
 	if len(present) > 0 {
 		q.setRed(head, q.req.Base) // the head run already needs its merge-base
+	}
+	inputs := q.inputs(present, missing, stays)
+	if ev, why := q.keptFor(inputs); ev != nil {
+		q.say("qa-run: reused the test outputs of the last complete run at head %s; no test command ran", short(head))
+		q.outputs = maps.Clone(ev.Outputs)
+		return q.judge(judgement{
+			present: present, missing: missing, label: label, note: ev.Note, frozenFiles: ev.FrozenFiles, redOfFrozen: ev.RedOfFrozen,
+			head: ev.Head, rerun: ev.Rerun, regression: ev.Regression, frozen: ev.Frozen,
+		})
+	} else if why != "" {
+		q.say("qa-run: full run: %s", why)
+	}
+	if !torn {
+		q.teardown()
 	}
 
 	// The head run, and once more when it fails: a test that then passes is flaky.
@@ -1378,6 +1390,13 @@ func (q *qaRun) body(torn bool) int {
 	note, frozenFiles, frozenStatus, redOfFrozen, code, ok := q.redRun(present)
 	if !ok {
 		return code
+	}
+	if !q.art.collects() {
+		q.keepEvidence(qaEvidence{
+			Version: evidenceVersion, PR: q.req.PR, Inputs: inputs, Label: label, Note: note,
+			FrozenFiles: frozenFiles, RedOfFrozen: redOfFrozen, Outputs: maps.Clone(q.outputs),
+			Head: headStatus, Rerun: rerunStatus, Regression: staysStatus, Frozen: frozenStatus,
+		})
 	}
 	return q.judge(judgement{
 		present: present, missing: missing, label: label, note: note, frozenFiles: frozenFiles, redOfFrozen: redOfFrozen,

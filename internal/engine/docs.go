@@ -31,7 +31,12 @@ func (f *foreground) docsPublished(ctx context.Context, x *Execution, issue, pr 
 	if ctx.Err() != nil {
 		return f.stopped(ctx)
 	}
-	return loopError("docs-work-unpushed issue=" + strconv.Itoa(issue) + " pr=" + strconv.Itoa(pr))
+	line := "docs-work-unpushed issue=" + strconv.Itoa(issue) + " pr=" + strconv.Itoa(pr)
+	if x.work != nil {
+		line += " path=" + driverLine(x.work.Dir())
+	}
+	// No approval was recorded: once origin has the work, a rerun goes on.
+	return loopError(line + " recovery=push-the-docs-work-to-the-pr-branch-then-rerun")
 }
 
 // docsWorkKept names saved docs work of the issue that the head does not hold:

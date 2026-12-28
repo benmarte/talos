@@ -262,3 +262,63 @@ func TestQualityReservationSurvivesRoundtrip(t *testing.T) {
 		t.Fatal("lost authorization or crash reservation", err)
 	}
 }
+
+// #1758: quality finds the repository the way the event writer does.
+func TestQualityRepositoryFromOrigin(t *testing.T) {
+	configDir(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TALOS_HARNESS", "codex")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q", "--template=")
+	git("remote", "add", "origin", "https://github.com/acme/widget.git")
+	repoOf := func(got string) string {
+		var report struct{ Repo string }
+		if err := json.Unmarshal([]byte(got), &report); err != nil {
+			t.Fatalf("%v: %s", err, got)
+		}
+		return report.Repo
+	}
+	// Events are on by default; nothing is configured but the origin.
+	if got := repoOf(invoke(t, 0, "quality", "run", "--dry-run")); got != "acme/widget" {
+		t.Fatalf("origin: repo %q", got)
+	}
+	t.Setenv("PIPELINE_REPO", "other/name")
+	if got := repoOf(invoke(t, 0, "quality", "run", "--dry-run")); got != "other/name" {
+		t.Fatalf("override: repo %q", got)
+	}
+	t.Setenv("PIPELINE_REPO", "")
+	if err := os.WriteFile("talos.pipeline.json", []byte(`{"events":{"enabled":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, 1, "quality", "run", "--dry-run")
+	if err := os.Remove("talos.pipeline.json"); err != nil {
+		t.Fatal(err)
+	}
+	git("remote", "set-url", "origin", t.TempDir())
+	var out, diag bytes.Buffer
+	if code := run(t.Context(), []string{"quality", "run", "--dry-run"}, &out, &diag); code != 1 || !strings.Contains(diag.String(), "no repository") {
+		t.Fatalf("unusable origin: exit %d %q %q", code, out.String(), diag.String())
+	}
+}
+
+// #1758: a PR the judge never graded is no failing score.
+func TestQualityUnjudgedIsNotFailure(t *testing.T) {
+	for reason, failed := range map[string]bool{"sample": false, "not-merged": false, "no-spec": false, "no-diff": false,
+		"no-pr": false, "no-role": false, "role-mismatch": false, "judge-failed": true, "judge-answer-malformed": true,
+		"scorer-invalid": true, "receipt-missing": true, "unheard-of": true} {
+		j := &analytics.QualityJudging{Reasons: map[string]int{}}
+		if stop := qualityCount(j, reason); stop != failed || (j.Failed == 1) != failed || (j.Skipped == 1) == failed || j.Reasons[reason] != 1 {
+			t.Errorf("%s: stop=%v %+v", reason, stop, j)
+		}
+	}
+	j := &analytics.QualityJudging{Reasons: map[string]int{}}
+	if qualityCount(j, "recorded") || j.Recorded != 1 || j.Failed+j.Skipped != 0 {
+		t.Errorf("recorded: %+v", j)
+	}
+}
