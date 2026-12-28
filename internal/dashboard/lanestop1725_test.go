@@ -72,6 +72,10 @@ func TestLaneStopDriver(t *testing.T) {
 		time.AfterFunc(length, func() { close(ended) })
 	} else {
 		stage = exec.Command("sleep", fmt.Sprintf("%.3f", length.Seconds()))
+		// Its own group, as the runner starts a stage (runner/process.go): the
+		// group TERM of a stop now reaches the driver alone, so the stage cannot
+		// end on that signal before the driver has read the stop now.
+		stage.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := stage.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +156,12 @@ func startLane(t *testing.T, spec laneSpec) *syntheticLane {
 	}
 	l := &syntheticLane{driver: cmd.Process.Pid, exited: make(chan struct{})}
 	go func() { cmd.Wait(); l.code = cmd.ProcessState.ExitCode(); close(l.exited) }()
-	t.Cleanup(func() { syscall.Kill(-l.driver, syscall.SIGKILL) })
+	t.Cleanup(func() {
+		syscall.Kill(-l.driver, syscall.SIGKILL)
+		if l.stage > 0 {
+			syscall.Kill(-l.stage, syscall.SIGKILL) // the stage leads its own group
+		}
+	})
 	line, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "ready ") {
 		t.Fatalf("synthetic lane %d: %q %v", issue, line, err)

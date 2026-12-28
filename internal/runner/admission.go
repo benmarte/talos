@@ -1229,9 +1229,14 @@ func (d DownMarks) QuotaHold(account string) (seconds int, name string) {
 }
 
 // Watch returns the seconds that the named quota mark has left, 0 when it is
-// gone.
+// gone, and -1 when the file cannot be read: a writer that replaces it in place
+// (an editor, a script) leaves it empty or partial for a moment, and that proves
+// no mark gone, so a wait on the mark must not end on it (#1736).
 func (d DownMarks) Watch(name string) int {
-	live, _ := d.live(time.Now())
+	live, err := d.live(time.Now())
+	if err != nil {
+		return -1
+	}
 	if mark := live[strings.TrimPrefix(name, "bare:")]; mark.Reason == quotaReason {
 		return mark.left
 	}

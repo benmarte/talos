@@ -2525,6 +2525,15 @@ var (
 	logControl = regexp.MustCompile(`[\x00-\x08\x0a-\x1f\x7f-\x{9f}]`)
 	logKeep    = regexp.MustCompile(`^(?:FAIL  |RESULT:|` + ws + `*first failure:)`)
 	logFollow  = regexp.MustCompile(`^` + ws + `*(?:expected|actual|missing):`)
+	// Other runners' own failure lines (#1762): Go's `--- FAIL:`, its package
+	// `FAIL <pkg>` summary and a panic; pytest's `FAILED`, collection `ERROR` and
+	// `E ` assertion detail.
+	logRunner = regexp.MustCompile(`^(?:--- FAIL: |FAIL( |$)|panic: |FAILED |ERROR |E {2,}\S)`)
+	// A Go failure's own message lines: `    file_test.go:12: ...`.
+	logGoFollow = regexp.MustCompile(`^ {4,}\S+\.go:[0-9]+: `)
+	// The end of a failed step and the steps GitHub runs after the job's own.
+	logStepFailed = regexp.MustCompile(`^##\[error\]Process completed with exit code `)
+	logPostStep   = regexp.MustCompile(`^(?:##\[group\]Post |Post job cleanup\.|Cleaning up orphan processes)`)
 	// No line may carry a Talos marker or close the fence it is quoted in.
 	logQuote = strings.NewReplacer("<!--", "<!- -", "-->", "- ->", "```", "` ` `")
 	// Shapes of credentials that a log may print despite the provider's masking.
@@ -2542,15 +2551,18 @@ func redactLine(line string) string {
 }
 
 // failureLines are the lines of a log that name a failure, at most limit; for a
-// log without any, its last 20 lines that are not blank.
+// log without any, its last 20 lines that are not blank. A whole job's log is
+// read only as far as its failed step goes (failedStep).
 func failureLines(log string, limit int) []string {
 	const tailLines = 20
-	var out, tail []string
-	afterFail := false
+	var out, tail, lines []string
 	for _, line := range strings.Split(strings.ToValidUTF8(log, "\ufffd"), "\n") {
 		line = strings.ReplaceAll(logStamp.ReplaceAllString(line, ""), "\t", " ")
 		line = logControl.ReplaceAllString(ansiCode.ReplaceAllString(line, ""), "")
-		line = logQuote.Replace(firstRunes(stripRight(redactLine(line)), 300))
+		lines = append(lines, logQuote.Replace(firstRunes(stripRight(redactLine(line)), 300)))
+	}
+	afterFail, afterGo := false, false
+	for _, line := range failedStep(lines) {
 		if line != "" {
 			if tail = append(tail, line); len(tail) > tailLines {
 				tail = tail[1:]
@@ -2559,12 +2571,17 @@ func failureLines(log string, limit int) []string {
 		switch {
 		case logKeep.MatchString(line):
 			out = append(out, line)
-			afterFail = strings.HasPrefix(line, "FAIL  ")
+			afterFail, afterGo = strings.HasPrefix(line, "FAIL  "), false
 		case afterFail && logFollow.MatchString(line):
 			out = append(out, line)
 			afterFail = false
+		case afterGo && logGoFollow.MatchString(line):
+			out = append(out, line)
+		case logRunner.MatchString(line):
+			out = append(out, line)
+			afterFail, afterGo = false, strings.HasPrefix(line, "--- FAIL: ")
 		default:
-			afterFail = false
+			afterFail, afterGo = false, false
 		}
 		if len(out) >= limit {
 			break
@@ -2574,6 +2591,29 @@ func failureLines(log string, limit int) []string {
 		out = tail[max(0, len(tail)-limit):]
 	}
 	return out
+}
+
+// failedStep narrows a whole job's log to its failed step (#1762): from that
+// step's `##[group]Run` header to the first `##[error]Process completed with
+// exit code` line. Without such a line it is everything before the first step
+// that GitHub runs after the job's own (post-job cleanup). A step's own log has
+// neither and is kept whole.
+func failedStep(lines []string) []string {
+	end := slices.IndexFunc(lines, logStepFailed.MatchString)
+	if end < 0 {
+		if post := slices.IndexFunc(lines, logPostStep.MatchString); post >= 0 {
+			return lines[:post]
+		}
+		return lines
+	}
+	start := 0
+	for i := end - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "##[group]Run ") {
+			start = i
+			break
+		}
+	}
+	return lines[start:end]
 }
 
 const queueMarker = "<!-- talos:queue -->"

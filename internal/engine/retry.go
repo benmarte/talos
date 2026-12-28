@@ -333,7 +333,8 @@ func (f *foreground) sleepForRetry(ctx context.Context, a router.Action, driverI
 		keys = quotaDetails(a, seconds, f.retry.quota > 0)
 		if f.leases != nil && a.Account != "" {
 			marks = f.providerMarks()
-			if marked = marks.Watch(a.Account); marked > 0 {
+			// An unreadable file (-1) starts no watch: the wait sleeps in full.
+			if marked = max(marks.Watch(a.Account), 0); marked > 0 {
 				keys += " file=" + marks.Path
 			}
 		}
@@ -379,6 +380,7 @@ func (f *foreground) sleepForRetry(ctx context.Context, a router.Action, driverI
 	fmt.Fprintf(f.opt.Stderr, "wait-retry sleep=%d reason=%s attempt=%d%s\n", seconds, reason, attempt, keys)
 	start := time.Now()
 	err := retrySleep(ctx, f.e.Env, seconds, func() bool {
+		// Only a mark read as gone ends the wait early; an unreadable file (-1) does not.
 		return f.driver != nil && f.driver.StopPending() ||
 			marked > 0 && int(time.Since(start)/time.Second) < marked && marks.Watch(a.Account) == 0
 	})
