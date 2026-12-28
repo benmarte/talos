@@ -267,8 +267,8 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
     });
     expect(`${at}: the current tab is underlined, without a box`, !!got && got.navBorder === '0px' && /rgba\(0, 0, 0, 0\)|transparent/.test(got.navBg) && /rgba\(0, 0, 0, 0\)|transparent/.test(got.bg) && got.shadow === 'none' && got.line >= 2 && !/rgba\(0, 0, 0, 0\)/.test(got.lineBg), got);
   }
-  // The approved order of the signed-in Fleet, measured: the four figures, then Lanes beside Needs you,
-  // then (admin) the access summaries and Run history, and only then the pipeline and the analytics.
+  // The approved order of the signed-in Fleet, measured on the page: the four figures, the live pipeline,
+  // then Lanes beside Needs you, then (admin) the access summaries and Run history, and only then the analytics.
   async function hierarchy(name, admin) {
     await page.setViewport({ width: 1280, height: 900 });
     await sleep(150);
@@ -278,13 +278,15 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       const lanes = document.querySelector('[data-part=lanes]'), needs = document.querySelector('[data-part=needs]');
       const people = document.querySelector('[data-part=people-summary]');
       return { kpis, lanes: top('[data-part=lanes]'), needs: top('[data-part=needs]'), finished: top('[data-part=finished]'), people: top('[data-part=people-summary]'),
-        seen: top('[data-part=visibility-summary]'), analytics: top('[data-part=analytics]'), pipeline: top('[data-part=pipeline]'), fold: innerHeight,
+        seen: top('[data-part=visibility-summary]'), analytics: top('[data-part=analytics]'), pipeline: top('[data-part=pipeline]'),
+        kpisEnd: (() => { const el = document.querySelector('.mc-kpis'); return el ? el.getBoundingClientRect().bottom + scrollY : null; })(),
         side: !!lanes && !!needs && needs.getBoundingClientRect().left > lanes.getBoundingClientRect().right - 1,
         peopleText: people ? people.innerText : '', controls: people ? people.querySelectorAll('form, button, select, input').length : 0 };
     });
     expect(`${name}: the four approved figures`, got.kpis.join() === 'live,lanes,merged,tokens', got.kpis);
-    expect(`${name}: Lanes and Needs you side by side, above the fold`, got.side && got.lanes !== null && got.lanes < got.fold && got.needs < got.fold, got);
-    expect(`${name}: the latest runs come before the pipeline and the analytics`, got.finished !== null && got.analytics !== null && got.finished > got.lanes && got.finished < got.analytics && got.analytics < got.pipeline, got);
+    expect(`${name}: the live pipeline directly under the figures, before Lanes and Needs you`, got.kpisEnd !== null && got.pipeline !== null && got.lanes !== null && got.needs !== null && got.pipeline >= got.kpisEnd - 1 && got.pipeline < got.lanes && got.pipeline < got.needs, got);
+    expect(`${name}: Lanes and Needs you side by side`, got.side, got);
+    expect(`${name}: Run history after the lanes, the analytics after Run history`, got.finished !== null && got.analytics !== null && got.finished > got.lanes && got.finished > got.needs && got.analytics > got.finished, got);
     if (admin) expect(`${name}: who has access and what is public, before the runs, read-only and without names`, got.people !== null && got.seen !== null && got.people < got.finished && got.controls === 0 && !got.peopleText.includes(options.viewer) && !got.peopleText.includes(options.admin), got);
     else expect(`${name}: no access summary for a viewer`, got.people === null && got.seen === null, got);
     await tabs(name);

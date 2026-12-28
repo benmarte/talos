@@ -150,12 +150,12 @@ func (d *Deck) HeaderExtras() string {
 	return `<span data-piece="meta"><span class="meta">updated ` + d.opt.Now.Format("02 Jan 15:04") + `</span></span>` + d.LanesChip()
 }
 func (d *Deck) sharedParts() string {
-	// What the approved layout puts first: the four figures, the lanes and what
-	// needs a person, then the reader's summaries. The pipeline and the analytics
-	// stay on the page, below them.
-	return d.hero() + d.kpis() + d.lanesHTML() + d.side() + d.opt.Overview +
-		part("analytics", "mc-plain mc-below", head("Pipeline and analytics", "every stage, throughput, tokens and gate verdicts")) +
-		d.pipeline() + d.throughput() + d.tokensHTML() + d.gates() + d.quality()
+	// What the approved layout puts first: the four figures, the live pipeline,
+	// the lanes and what needs a person, then the reader's summaries. The
+	// analytics stay on the page, below them.
+	return d.hero() + d.kpis() + d.pipeline() + d.lanesHTML() + d.side() + d.opt.Overview +
+		part("analytics", "mc-plain mc-below", head("Analytics", "throughput, tokens, gate verdicts and quality")) +
+		d.throughput() + d.tokensHTML() + d.gates() + d.quality()
 }
 
 // Run details can also occur in free text (a block summary, for example).
