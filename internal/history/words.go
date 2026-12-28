@@ -55,6 +55,7 @@ var reasons = map[string]struct {
 	"spec-stamp-unread":      {"", "The issue's spec could not be read"},
 	"state-unavailable":      {"", "The issues and pull requests could not be read"},
 	"merge-failed":           {"", "A merge failed"},
+	"bookkeeping-pending":    {"", "Merged; labels or the board are updated on the next run"},
 	"auto-merge-armed":       {"", "Merges by itself once the provider's rules allow it"},
 	"merge-policy-unread":    {"", "The repository's merge settings could not be read"},
 	"handoff-unconfirmed":    {"", "The hand-over to a person was not confirmed"},

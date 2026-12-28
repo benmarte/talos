@@ -101,6 +101,7 @@ type Evidence struct {
 	DesignGates   map[int]string // the DesignGate.Key of each issue the owner's gate judged
 	DesignMembers map[int]string // for a batch lead: one `<member> <key>` line per member
 	SpecDeclined  []int          // the PM runs again on these, to repair an unusable spec
+	Bodies        map[int]string // the body of each issue document read while routing
 }
 
 // Result is one decision. Stop is nil when there is an action.
@@ -961,6 +962,16 @@ func (w *walker) document(n string, spec, dependency bool) (object, error) {
 			return nil, nil
 		}
 		return nil, &Stop{Reason: StopStateUnavailable}
+	}
+	if w.o.Evidence {
+		if number, err := strconv.Atoi(n); err == nil {
+			if body := text(d["body"]); body != "" {
+				if w.evidence.Bodies == nil {
+					w.evidence.Bodies = map[int]string{}
+				}
+				w.evidence.Bodies[number] = body
+			}
+		}
 	}
 	if spec && w.o.Evidence {
 		if w.evidence.Specs == nil {

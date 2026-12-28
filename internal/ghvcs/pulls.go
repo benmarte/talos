@@ -2099,6 +2099,9 @@ func (r *run) failureExcerpt() error {
 
 func (r *run) excerpt() (out, why string) {
 	const usage = "usage: ci-failure-excerpt <pr|sha>"
+	if len(r.args) > 0 && r.args[0] == "--run" {
+		return r.runExcerpt()
+	}
 	required := itemLines(r.cfg("merge.required_checks"))
 	if len(r.args) != 1 {
 		return "", usage
@@ -2164,6 +2167,180 @@ func (r *run) excerpt() (out, why string) {
 		}
 	}
 	return b.String(), ""
+}
+
+// Bounds of the evidence a linked run gives (#1754).
+const (
+	runJobs     = 4
+	runLines    = 60
+	runBytes    = 8 << 10
+	runDeadline = 45 * time.Second
+	runMeta     = 1 << 20  // a run or job listing answer
+	runLogRead  = 32 << 20 // the most of one job's log that is read
+	runLogKeep  = 1 << 20  // the end of it that is searched
+)
+
+// runLog reads the end of one job's log, at most runLogRead bytes in all: the
+// API's own answer or the one short-lived address it redirects to, over https
+// and without the token.
+func (r *run) runLog(job string) (string, reply, bool) {
+	res := r.send(query{method: http.MethodGet, path: r.api + "/actions/jobs/" + job + "/logs", limit: runLogRead})
+	data := res.body
+	if !res.ok {
+		u, err := url.Parse(res.moved)
+		if err != nil || res.status < 300 || res.status > 399 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+			return "", res, false
+		}
+		req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, res.moved, nil)
+		if err != nil {
+			return "", res, false
+		}
+		req.Header.Set("User-Agent", "talos")
+		resp, err := r.a.client.Do(req)
+		if err != nil {
+			return "", reply{}, false
+		}
+		defer resp.Body.Close()
+		if data, err = io.ReadAll(io.LimitReader(resp.Body, runLogRead)); err != nil || resp.StatusCode != http.StatusOK {
+			return "", reply{status: resp.StatusCode}, false
+		}
+	}
+	if len(data) > runLogKeep {
+		data = data[len(data)-runLogKeep:]
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+		}
+	}
+	return string(data), res, true
+}
+
+// runExcerpt reads the failure lines of one Actions run of this repository, the
+// one an issue links to: `ci-failure-excerpt --run <run> [--job <job>]`. Only
+// the repository's own runs are read (the path is the repository's, and the
+// run must say so), a few failed jobs, in bounded lines, bytes and time.
+// Unavailable evidence says why and never that the run passed.
+func (r *run) runExcerpt() (string, string) {
+	const usage = "usage: ci-failure-excerpt --run <run> [--job <job>]"
+	args := r.args[1:]
+	if len(args) != 1 && (len(args) != 3 || args[1] != "--job") {
+		return "", usage
+	}
+	runID, jobID := args[0], ""
+	if len(args) == 3 {
+		jobID = args[2]
+	}
+	if !idDigits(runID) || jobID != "" && !idDigits(jobID) {
+		return "", usage
+	}
+	if r.init() != nil {
+		return "", "the excerpt could not be read"
+	}
+	outer := r.ctx
+	ctx, stop := context.WithTimeout(outer, runDeadline)
+	defer func() { stop(); r.ctx = outer }()
+	r.ctx = ctx
+	unread := func(res reply, what string) string {
+		switch {
+		case ctx.Err() != nil:
+			return "reading " + what + " took too long"
+		case res.status == http.StatusNotFound:
+			return what + " was not found in this repository"
+		case res.status == http.StatusGone:
+			return what + " has expired"
+		case res.status == http.StatusUnauthorized || res.status == http.StatusForbidden && !res.limited:
+			return "no permission to read " + what
+		case res.limited:
+			return "rate limited reading " + what
+		}
+		return "could not read " + what
+	}
+	res := r.send(query{method: http.MethodGet, path: r.api + "/actions/runs/" + runID, limit: runMeta})
+	if res.tooLarge {
+		return "", "the answer for run " + runID + " is too large"
+	}
+	if !res.ok {
+		return "", unread(res, "run "+runID)
+	}
+	doc, _ := decodeJSON(res.body)
+	if id, _ := intOf(field(doc, "id")); strconv.FormatInt(id, 10) != runID ||
+		!strings.EqualFold(text(field(field(doc, "repository"), "full_name")), r.repository()) {
+		return "", "run " + runID + " is not a run of this repository"
+	}
+	if text(field(doc, "status")) != "completed" {
+		return "", "run " + runID + " has not finished"
+	}
+	conclusion := text(field(doc, "conclusion"))
+	// One page of the run's latest jobs: a run with more is read in part.
+	listed := r.send(query{method: http.MethodGet, path: r.api + "/actions/runs/" + runID + "/jobs?filter=latest&per_page=100", limit: runMeta})
+	if listed.tooLarge {
+		return "", "the job list of run " + runID + " is too large"
+	}
+	if !listed.ok {
+		return "", unread(listed, "the jobs of run "+runID)
+	}
+	jobsDoc, _ := decodeJSON(listed.body)
+	var logs []*jobLog
+	why := "run " + runID + " has no failed job (conclusion " + safeWord(conclusion) + "); that is not proof the reported failure is gone"
+	for _, j := range listOf(field(jobsDoc, "jobs")) {
+		id, _ := intOf(field(j, "id"))
+		job := failedJob{name: text(field(j, "name")), run: runID, job: strconv.FormatInt(id, 10)}
+		if jobID != "" && job.job != jobID {
+			continue
+		}
+		if run, _ := intOf(field(j, "run_id")); strconv.FormatInt(run, 10) != runID {
+			continue
+		}
+		switch text(field(j, "conclusion")) {
+		case "failure", "timed_out", "startup_failure":
+		default:
+			continue
+		}
+		if len(logs) == runJobs {
+			break
+		}
+		log, answer, ok := r.runLog(job.job)
+		if !ok {
+			why = unread(answer, "the log of job "+job.job)
+			continue
+		}
+		lines := failureLines(r.s.redact(log), jobLines)
+		if len(lines) == 0 {
+			why = "the log of job " + job.job + " is empty"
+			continue
+		}
+		logs = append(logs, &jobLog{failedJob: job, log: r.s.redact(log), lines: lines})
+	}
+	if jobID != "" && len(logs) == 0 && strings.HasPrefix(why, "run ") {
+		why = "job " + jobID + " is not a failed job of run " + runID
+	}
+	if len(logs) == 0 {
+		return "", why
+	}
+	for _, l := range logs {
+		l.share = min(len(l.lines), runLines/len(logs))
+		l.lines = failureLines(l.log, l.share)
+	}
+	var b strings.Builder
+	b.WriteString("run " + runID + " conclusion=" + safeWord(conclusion) + " head=" + safeWord(firstRunes(text(field(doc, "head_sha")), 12)) + "\n")
+	for _, l := range logs {
+		b.WriteString("job " + logQuote.Replace(firstRunes(controls.ReplaceAllString(l.name, ""), 100)) + " (" + l.job + "):\n" + strings.Join(l.lines, "\n") + "\n")
+	}
+	out := b.String()
+	if len(out) > runBytes {
+		out = strings.ToValidUTF8(out[:runBytes], "") + "\n[excerpt cut at " + strconv.Itoa(runBytes) + " bytes]\n"
+	}
+	return out, ""
+}
+
+func idDigits(s string) bool { return len(s) > 0 && len(s) <= 20 && allDigits(s) && s[0] != '0' }
+
+var wordOnly = regexp.MustCompile(`^[a-z0-9_]{1,40}$`)
+
+func safeWord(s string) string {
+	if wordOnly.MatchString(s) {
+		return s
+	}
+	return "unknown"
 }
 
 // shareLines divides what the headers leave: a job that needs less than an equal
@@ -2350,7 +2527,19 @@ var (
 	logFollow  = regexp.MustCompile(`^` + ws + `*(?:expected|actual|missing):`)
 	// No line may carry a Talos marker or close the fence it is quoted in.
 	logQuote = strings.NewReplacer("<!--", "<!- -", "-->", "- ->", "```", "` ` `")
+	// Shapes of credentials that a log may print despite the provider's masking.
+	logSecret = regexp.MustCompile(`(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})|\b(bearer|token|password|passwd|secret|api[_-]?key)(\s*[:=]\s*|\s+)[^\s'"]{6,}`)
 )
+
+// redactLine hides credential shapes in a log line.
+func redactLine(line string) string {
+	return logSecret.ReplaceAllStringFunc(line, func(m string) string {
+		if sub := logSecret.FindStringSubmatch(m); sub[1] != "" {
+			return sub[1] + sub[2] + "[redacted]"
+		}
+		return "[redacted]"
+	})
+}
 
 // failureLines are the lines of a log that name a failure, at most limit; for a
 // log without any, its last 20 lines that are not blank.
@@ -2361,7 +2550,7 @@ func failureLines(log string, limit int) []string {
 	for _, line := range strings.Split(strings.ToValidUTF8(log, "\ufffd"), "\n") {
 		line = strings.ReplaceAll(logStamp.ReplaceAllString(line, ""), "\t", " ")
 		line = logControl.ReplaceAllString(ansiCode.ReplaceAllString(line, ""), "")
-		line = logQuote.Replace(firstRunes(stripRight(line), 300))
+		line = logQuote.Replace(firstRunes(stripRight(redactLine(line)), 300))
 		if line != "" {
 			if tail = append(tail, line); len(tail) > tailLines {
 				tail = tail[1:]

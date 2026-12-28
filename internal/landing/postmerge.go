@@ -569,6 +569,13 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 		return b.mark(n, step)
 	}
 	b.warn(reason, n)
+	// The merge is confirmed and the board is not critical: its move is kept
+	// for housekeeping, outside the receipt, which settles and frees the base
+	// for the next landing (#1755). The board is never reported as moved.
+	if step == StepBoard && b.manual == nil && keepBoardRepair(b.lock.paths, b.lock.lock, n, board) == nil && b.mark(n, StepBoard+"-last") {
+		b.out.Warnings = append(b.out.Warnings, Warning{Reason: "board-deferred", Issue: n, Detail: "status=" + board})
+		return true
+	}
 	again := "landing-retry"
 	if try == "-last" {
 		again = "landing-retries-exhausted"

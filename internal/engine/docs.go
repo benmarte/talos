@@ -75,7 +75,11 @@ func (f *foreground) docs(ctx context.Context, req *prompt.Request, head string)
 			return s
 		}
 	}
-	// Full docs may commit. Never put it on the driver's base checkout.
+	// Full docs may commit. Never put it on the driver's base checkout, and
+	// never let the driver's checkout keep the branch it needs (#1756).
+	if s := f.releaseCheckout(ctx, req.Issue, req.PR); s.Kind != "" {
+		return s
+	}
 	worktree, err := f.e.Lanes.PRWorktree(ctx, req.Issue, req.PR)
 	if err != nil || worktree == "" {
 		return loopError("worktree-unavailable role=docs")

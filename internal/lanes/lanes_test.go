@@ -1306,3 +1306,56 @@ func TestDeletedBranchesAreNamed(t *testing.T) {
 	check(t, err)
 	equal(t, "after the merge", back.State+" "+back.Deleted, "returned Deleted branch "+issueBranch+" (was "+short+").")
 }
+
+// #1756: a pushed developer fix (or a QA checkout, or a CI wait) leaves the
+// lane on the PR branch. The lane is returned to origin's base only when it is
+// clean and wholly pushed; then the next stage gets its own PR worktree. Dirty
+// or unpushed work, a person's checkout and a sibling's branch are left alone.
+func TestReleasePRBranchAfterPushedFix(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.provider.head = issueBranch
+	lane := f.home("one")
+	r := f.open(lane)
+	f.git(f.l2, "checkout", "-q", "-b", "feat/issue-8-sibling")
+	sibling := f.state(f.l2)
+	release := func() string {
+		t.Helper()
+		hold, err := r.ReleasePRBranch(ctx, 1)
+		check(t, err)
+		return hold.State + ":" + hold.Why
+	}
+	equal(t, "not on the branch", release(), "free:")
+
+	f.git(lane, "checkout", "-q", issueBranch) // the developer pushed its fix from here
+	write(t, lane+"/f", "edited\n")
+	equal(t, "dirty", release(), "held:dirty")
+	equal(t, "dirty work kept", f.git(lane, "symbolic-ref", "--short", "HEAD")+":"+f.git(lane, "diff", "--name-only"), issueBranch+":f")
+	f.git(lane, "checkout", "-q", "--", "f")
+	write(t, lane+"/g", "local\n")
+	f.git(lane, "add", "g")
+	f.git(lane, "commit", "-qm", "not pushed")
+	local := f.git(lane, "rev-parse", "HEAD")
+	equal(t, "unpushed", release(), "held:unpushed")
+	equal(t, "unpushed commit kept", f.git(lane, "rev-parse", "HEAD"), local)
+	f.git(lane, "reset", "-q", "--hard", "origin/"+issueBranch)
+
+	equal(t, "clean and pushed", release(), "freed:")
+	equal(t, "detached at origin's base", strings.HasPrefix(f.state(lane), "|"+f.base+"|"), true)
+	equal(t, "the branch is kept", f.git(lane, "rev-parse", "--verify", "-q", "refs/heads/"+issueBranch), f.git(lane, "rev-parse", "origin/"+issueBranch))
+	equal(t, "a restart finds it free", release(), "free:")
+	equal(t, "the sibling is untouched", f.state(f.l2), sibling)
+
+	docs, err := r.PRWorktree(ctx, 9, 1)
+	check(t, err)
+	if realPath(docs) == realPath(lane) {
+		t.Fatal("the next stage got the driver's checkout")
+	}
+
+	f.git(f.main, "checkout", "-q", "-b", "fix/issue-9-mine", "origin/main")
+	f.provider.head = "fix/issue-9-mine"
+	hold, err := f.open(f.main).ReleasePRBranch(ctx, 1)
+	check(t, err)
+	equal(t, "a person's checkout", hold.State+":"+hold.Why, "held:not-a-lane")
+	equal(t, "still on it", f.git(f.main, "symbolic-ref", "--short", "HEAD"), "fix/issue-9-mine")
+}

@@ -263,6 +263,31 @@ func (f *foreground) tell(ctx context.Context, text string) {
 
 // settleArmed looks at what became of the pull requests that earlier runs
 // armed. A changed one is disarmed before anything else runs.
+// repairBoards retries the board moves that earlier landings left (#1755). It
+// never stops the run and never blocks a landing: a failure is a warning.
+func (f *foreground) repairBoards(ctx context.Context) {
+	if f.e.Landing == nil {
+		return
+	}
+	found, err := f.e.Landing.RepairBoards(ctx)
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintln(f.opt.Stdout, "warn reason=board-repair-unread")
+	}
+	for _, one := range found {
+		switch one.State {
+		case landing.BoardMoved:
+			fmt.Fprintf(f.opt.Stdout, "board-repaired issue=%d tries=%d\n", one.Issue, one.Tries)
+		case landing.BoardPending:
+			fmt.Fprintf(f.opt.Stdout, "warn reason=board-repair-pending issue=%d tries=%d max=%d\n", one.Issue, one.Tries, landing.BoardRepairTries)
+		case landing.BoardExhausted:
+			fmt.Fprintf(f.opt.Stdout, "warn reason=board-repair-exhausted issue=%d tries=%d\n", one.Issue, one.Tries)
+			f.tell(ctx, fmt.Sprintf("the board card of issue #%d could not be moved after %d tries; move it by hand (the merge and the rest of its bookkeeping are done)", one.Issue, one.Tries))
+		default:
+			fmt.Fprintf(f.opt.Stdout, "warn reason=board-repair-unreadable issue=%d\n", one.Issue)
+		}
+	}
+}
+
 func (f *foreground) settleArmed(ctx context.Context) bookkeeping.Step {
 	var notes landingTrouble
 	found, err := f.e.Landing.SettleArmed(context.WithValue(notes.keep(ctx), landingDriverKey{}, f), f.opt.Issue)

@@ -393,10 +393,15 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 		if !github(name) {
 			return []byte("ci-failure-excerpt: unavailable (the " + name + " provider has no CI log reader)\n"), nil
 		}
-		if len(pos) != 1 || !digits.MatchString(pos[0]) && !sha.MatchString(pos[0]) {
+		if len(args) > 0 && args[0] == "--run" {
+			// A linked run of this repository (#1754): any failed job, no
+			// required-check list needed. The adapter checks the identity.
+			if len(args) != 2 && (len(args) != 4 || args[2] != "--job") || !digits.MatchString(args[1]) || len(args) == 4 && !digits.MatchString(args[3]) {
+				return []byte("ci-failure-excerpt: unavailable (usage: ci-failure-excerpt --run <run> [--job <job>])\n"), nil
+			}
+		} else if len(pos) != 1 || !digits.MatchString(pos[0]) && !sha.MatchString(pos[0]) {
 			return []byte("ci-failure-excerpt: unavailable (usage: ci-failure-excerpt <pr|sha>)\n"), nil
-		}
-		if len(c.checks) == 0 {
+		} else if len(c.checks) == 0 {
 			return []byte("ci-failure-excerpt: unavailable (merge.required_checks is empty)\n"), nil
 		}
 	}

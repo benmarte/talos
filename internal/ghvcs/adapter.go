@@ -581,14 +581,16 @@ type query struct {
 	payload      []byte // nil: no body
 	paged        bool   // a page of a list: the failure names the page
 	quiet403     bool   // the caller has a line of its own for a refusal
+	limit        int64  // >0: an answer longer than this is refused as too large
 }
 
 type reply struct {
-	ok     bool
-	status int // 0: no answer arrived
-	body   []byte
-	next   string // Link: rel="next"
-	moved  string // Location of a redirect, which is never followed as it is
+	ok       bool
+	tooLarge bool // the answer was over query.limit and was not kept
+	status   int  // 0: no answer arrived
+	body     []byte
+	next     string // Link: rel="next"
+	moved    string // Location of a redirect, which is never followed as it is
 
 	limited    bool // a rate limit: 429, or 403 with a sign of one
 	signed     bool // ... that carries a sign of one
@@ -638,9 +640,16 @@ func (r *run) once(q query) reply {
 		return r.noAnswer(q, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	var reader io.Reader = resp.Body
+	if q.limit > 0 {
+		reader = io.LimitReader(resp.Body, q.limit+1)
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return r.noAnswer(q, err)
+	}
+	if q.limit > 0 && int64(len(data)) > q.limit {
+		return reply{status: resp.StatusCode, tooLarge: true}
 	}
 	res := reply{ok: resp.StatusCode < 300, status: resp.StatusCode, body: data}
 	for _, link := range resp.Header.Values("Link") {

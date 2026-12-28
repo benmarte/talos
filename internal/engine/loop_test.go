@@ -208,3 +208,19 @@ func TestRunDocsAndInflightEvidence(t *testing.T) {
 		t.Fatalf("stale issue label alongside an open PR: %v", got)
 	}
 }
+
+// #1755: a confirmed merge whose board update failed is reported as merged with
+// bookkeeping pending, not as a failed merge; the landing receipt keeps the
+// steps for the next run, which never merges again.
+func TestMergedWithPendingBoardIsNotAMergeFailure(t *testing.T) {
+	r := landing.Result{Outcome: landing.OutcomeIncomplete, Merged: true, Pending: true, Sent: true, Reason: "bookkeeping-incomplete",
+		Warnings: []landing.Warning{{Reason: "board-failed", Issue: 5}, {Reason: "landing-retry", Issue: 5, Detail: "step=board"}}}
+	s := landingStep(13, false, r, nil)
+	if s.Kind != bookkeeping.StepStop || s.Exit != 0 || s.Line != "merged pr=13 reason=bookkeeping-pending steps=board" {
+		t.Fatalf("%+v", s)
+	}
+	r.Outcome, r.Warnings = landing.OutcomeUnverified, nil
+	if s := landingStep(13, false, r, nil); !strings.Contains(s.Line, "reason=merge-failed recovery=unverified") {
+		t.Fatalf("an unverified merge lost its warning: %+v", s)
+	}
+}

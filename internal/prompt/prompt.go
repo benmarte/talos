@@ -155,9 +155,12 @@ type Request struct {
 	// SpecSource is "pm" (or empty) or "issue-body".
 	SpecSource string
 
-	Prior         []byte // the earlier stage's report
-	Title         []byte // the planner's epic
-	Body          []byte
+	Prior []byte // the earlier stage's report
+	Title []byte // the planner's epic
+	Body  []byte
+	// IssueText is the issue's body as routing read it: a validator's linked CI
+	// runs come from it, so it costs no read of its own (#1754).
+	IssueText     []byte
 	CIFailure     []byte // a fix round's failed checks
 	DocsPaths     []byte // changed doc-relevant paths, one per line
 	RestampInputs []byte

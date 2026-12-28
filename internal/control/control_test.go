@@ -502,6 +502,8 @@ func TestHistoryIsBounded(t *testing.T) {
 func TestEndResult(t *testing.T) {
 	for want, end := range map[string]End{
 		"ok:merged":              {StopLine: "stop merged pr=4"},
+		"ok:bookkeeping-pending": {StopLine: "stop merged pr=4 reason=bookkeeping-pending steps=board"}, // #1755
+		"ok:merge-failed":        {StopLine: "stop merged pr=4 reason=merge-failed recovery=unverified"},
 		"ok:finished":            {StopLine: "stop something else"},
 		"ok:ask-owner":           {StopLine: "stop action=ask-owner issue=4"},
 		"ok:ci-pending":          {StopLine: "stop action=wait reason=ci-pending pr=4"},

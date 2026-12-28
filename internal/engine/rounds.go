@@ -89,6 +89,11 @@ func (f *foreground) dispatch(ctx context.Context, result router.Result) bookkee
 		return loopError("state-unavailable")
 	}
 	req := prompt.Request{Role: a.Stage, Issue: a.Issue, PR: a.PR, Shape: prompt.Shape(a.Shape)}
+	if a.Stage == router.StageValidator {
+		if body, ok := result.Evidence.Bodies[a.Issue]; ok {
+			req.IssueText = []byte(body)
+		}
+	}
 	if a.Stage == router.StagePM && a.Reason == "spec-repair" {
 		report, s := f.refusal(ctx, result)
 		if s.Kind != "" {
@@ -1224,6 +1229,10 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 }
 
 func (f *foreground) parkQA(ctx context.Context, run bookkeeping.StageRun, gate, checks string) bookkeeping.Step {
+	// A CI wait leaves the lane as a restart or a sibling needs it (#1756).
+	if s := f.releaseCheckout(ctx, run.Issue, run.PR); s.Kind != "" {
+		fmt.Fprintf(f.opt.Stderr, "warn reason=checkout-kept pr=%d detail=%s\n", run.PR, strings.TrimPrefix(s.Line, "reason="))
+	}
 	ci, err := f.e.ciRun(ctx, "pr")
 	if err != nil || ci == nil || !landing.ValidHead(run.Head) || ci.Park(run.PR, run.Issue, run.Head, gate) != nil {
 		return loopError("state-unavailable")

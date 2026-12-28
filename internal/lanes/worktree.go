@@ -1249,6 +1249,11 @@ func (r *Repo) PRWorktree(ctx context.Context, issue, pr int) (string, error) {
 			if busy := r.at(w.Path).StageWriter(ctx, 0); busy.Held() {
 				return refuse("pr-worktree", "%s has %s and is in use (%s)", w.Path, branch, busy.Reason)
 			}
+			// Only a stage worktree of Talos's own is reused: a person's checkout
+			// or another lane keeps its branch and its work (#1756).
+			if w.Main || isLaneHome(w.Path) {
+				return refuse("pr-worktree", "%s has %s and is another checkout; it is left as it is", w.Path, branch)
+			}
 			path = w.Path
 			return nil
 		}
@@ -1385,6 +1390,67 @@ func (r *Repo) freeBranch(ctx context.Context, branch, top string, trees []Workt
 		r.warn("lanes: branch %s is kept: %v", branch, err)
 	}
 	return BranchHold{State: "freed", Path: w.Path}, nil
+}
+
+// ReleasePRBranch moves this checkout off the head branch of a pull request
+// that a stage left it on (a pushed fix, a QA checkout, a CI wait), so that a
+// stage worktree can have the branch and the next stage or run starts clean
+// (#1756). It detaches at origin's base and keeps the local branch. Only this
+// checkout is touched, and only when it is idle, clean and wholly on origin;
+// otherwise the answer names why and nothing changes. "free": this checkout
+// does not have the branch.
+func (r *Repo) ReleasePRBranch(ctx context.Context, pr int) (BranchHold, error) {
+	var hold BranchHold
+	err := r.worktreeLock(ctx, func(ctx context.Context) error {
+		// A detached or base checkout has no branch to give: no provider read.
+		current, err := r.branch(ctx)
+		hold.State = "free"
+		if err != nil || current == "" {
+			return err
+		}
+		if base, err := r.baseBranch(ctx); err != nil || current == base {
+			return err
+		}
+		branch, err := r.prHead(ctx, pr)
+		if err != nil || current != branch {
+			return err
+		}
+		top, err := r.top(ctx)
+		if err != nil {
+			return err
+		}
+		held := func(why string) error { hold = BranchHold{State: "held", Why: why, Path: top}; return nil }
+		if !isLaneHome(top) {
+			return held("not-a-lane") // a person's own checkout is never moved
+		}
+		if r.StageWriter(ctx, 0).Held() {
+			return held("in-use")
+		}
+		dirty, err := r.dirtyPaths(ctx, "--untracked-files=normal")
+		if err != nil {
+			return held("status-failed")
+		}
+		if len(dirty) > 0 {
+			return held("dirty")
+		}
+		// A failed fetch proves nothing pushed; local commits stay where they are.
+		if r.fetchBranch(ctx, branch) != nil {
+			return held("unpushed")
+		}
+		if count, err := r.line(ctx, "rev-list", "--count", "refs/remotes/origin/"+branch+"..HEAD"); err != nil || count != "0" {
+			return held("unpushed")
+		}
+		base, err := r.baseBranch(ctx)
+		if err != nil || base == "" || r.fetchBranch(ctx, base) != nil {
+			return held("base-unread")
+		}
+		if _, err := r.git(ctx, "checkout", "-q", "--detach", "refs/remotes/origin/"+base, "--"); err != nil {
+			return held("switch-failed")
+		}
+		hold = BranchHold{State: "freed", Path: top}
+		return nil
+	})
+	return hold, err
 }
 
 // ── Back to the base ────────────────────────────────────────────────────────

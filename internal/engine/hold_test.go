@@ -195,3 +195,24 @@ func TestDesignFailureScope(t *testing.T) {
 		t.Error("the shared-account failure lost its stop or its hint")
 	}
 }
+
+// #1756: a held driver checkout names a recovery the operator can run; with no
+// pull request or no lanes there is nothing to release.
+func TestReleaseCheckoutRecovery(t *testing.T) {
+	for why, want := range map[string]string{
+		"dirty": "save-or-push-the-work-then-talos-worktree-to-base-7", "unpushed": "save-or-push-the-work-then-talos-worktree-to-base-7",
+		"in-use": "wait-for-the-running-stage", "not-a-lane": "talos-worktree-to-base-7-once-the-checkout-is-checked",
+	} {
+		if got := heldRecovery(why, 7); got != want {
+			t.Errorf("%s: %s", why, got)
+		}
+	}
+	f, _ := holdFixture(0)
+	if s := f.releaseCheckout(t.Context(), 7, 0); s.Kind != "" {
+		t.Fatalf("no PR: %+v", s)
+	}
+	f.e.Lanes = nil
+	if s := f.releaseCheckout(t.Context(), 7, 19); s.Kind != "" {
+		t.Fatalf("no lanes: %+v", s)
+	}
+}

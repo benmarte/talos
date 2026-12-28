@@ -706,22 +706,68 @@ func TestRequeuedAndReopenedIssuesAreLeftAlone(t *testing.T) {
 	}
 }
 
-func TestBoardGetsThreeTries(t *testing.T) {
+// #1755: a board move that fails after a confirmed merge does not keep the
+// receipt: the base is free for the next landing at once, the move is kept
+// outside the receipt and housekeeping retries it a bounded number of times.
+// The board is never reported as moved before it is.
+func TestBoardFailureDoesNotHoldTheBase(t *testing.T) {
 	w := newWorld(t)
 	w.boardErr = errors.New("board unverified")
-	if res := land(t, w); res.Outcome != OutcomeIncomplete || !hasReason(res.Post.Warnings, "landing-retry") {
-		t.Fatalf("first try: %+v", res.Post)
+	res := land(t, w)
+	if res.Outcome != OutcomeLanded || !res.Merged || res.Pending || !hasReason(res.Post.Warnings, "board-deferred") || hasReason(res.Post.Warnings, "landing-retry") {
+		t.Fatalf("landing: %+v, warnings %+v", res, res.Post.Warnings)
 	}
-	w.set("list-issues", "[]")
-	if got := recoverLanding(t, w, 0); got.State != RecoveryUnverified || w.recordText() == "" {
-		t.Fatalf("second try: %+v", got)
+	if w.recordText() != "" || len(w.removed) != 1 {
+		t.Fatalf("the receipt %q is kept or later work skipped (removed %v)", w.recordText(), w.removed)
 	}
-	got := recoverLanding(t, w, 0)
-	if got.State != RecoveryDone || !hasReason(got.Post.Warnings, "landing-retries-exhausted") || w.recordText() != "" {
-		t.Fatalf("last try: %+v", got)
+	if got := recoverLanding(t, w, 0); got.State != RecoveryNone {
+		t.Fatalf("the next landing would be held: %+v", got)
 	}
-	if len(w.board) != 3 || len(w.due) != 6 {
-		t.Fatalf("board %q, %d due actions", w.board, len(w.due))
+	s := w.service()
+	for try := 1; try <= 2; try++ {
+		got, err := s.RepairBoards(context.Background())
+		if err != nil || len(got) != 1 || got[0].State != BoardPending || got[0].Tries != try || got[0].Issue != 9 {
+			t.Fatalf("try %d: %+v %v", try, got, err)
+		}
+	}
+	w.boardErr = nil
+	got, err := s.RepairBoards(context.Background())
+	if err != nil || len(got) != 1 || got[0].State != BoardMoved {
+		t.Fatalf("repair: %+v %v", got, err)
+	}
+	if again, _ := s.RepairBoards(context.Background()); len(again) != 0 || len(w.board) != 4 {
+		t.Fatalf("repaired more than once: %+v, board %q", again, w.board)
+	}
+}
+
+func TestBoardRepairIsBounded(t *testing.T) {
+	w := newWorld(t)
+	w.boardErr = errors.New("board unverified")
+	land(t, w)
+	s := w.service()
+	var last []BoardRepair
+	for range BoardRepairTries {
+		last, _ = s.RepairBoards(context.Background())
+	}
+	if len(last) != 1 || last[0].State != BoardExhausted || last[0].Tries != BoardRepairTries {
+		t.Fatalf("last try: %+v", last)
+	}
+	if again, err := s.RepairBoards(context.Background()); err != nil || len(again) != 0 || len(w.board) != 1+BoardRepairTries {
+		t.Fatalf("tried past the bound: %+v %v, board %q", again, err, w.board)
+	}
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(w.record()), "board-*.exhausted"))
+	if len(matches) != 1 {
+		t.Fatalf("the exhausted repair is not kept: %v", matches)
+	}
+}
+
+// An unverified merge keeps its receipt whatever the board does.
+func TestUnverifiedMergeStillHoldsWithBoardDown(t *testing.T) {
+	w := newWorld(t)
+	w.boardErr = errors.New("board unverified")
+	w.checkout = CheckoutFailed
+	if res := land(t, w); res.Outcome != OutcomeIncomplete || w.recordText() == "" {
+		t.Fatalf("a held checkout let the receipt go: %+v", res)
 	}
 }
 

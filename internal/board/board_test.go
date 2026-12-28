@@ -200,9 +200,9 @@ func TestGitHubUnverified(t *testing.T) {
 		{"missing option still adds", "Done", []string{page("[]", lastPage), added}},
 		{"missing add receipt", "Blocked", []string{page("[]", lastPage), `{}`}},
 		{"ambiguous add", "Blocked", []string{page("[]", lastPage), ""}},
-		{"ambiguous edit", "Blocked", []string{page(matching, lastPage), ""}},
-		{"wrong result", "Blocked", []string{page(matching, lastPage), strings.Replace(moved, `"O"`, `"wrong"`, 1)}},
-		{"partial write", "Blocked", []string{page(matching, lastPage), `{"errors":[{}],` + moved[1:]}},
+		{"ambiguous edit", "Blocked", []string{page(matching, lastPage), "", page(matching, lastPage)}},
+		{"wrong result", "Blocked", []string{page(matching, lastPage), strings.Replace(moved, `"O"`, `"wrong"`, 1), page(matching, lastPage)}},
+		{"partial write", "Blocked", []string{page(matching, lastPage), `{"errors":[{}],` + moved[1:], page(matching, lastPage)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fixture(t, githubConfig, "TALOS_BOARD_MAX_PAGES=1")
@@ -426,5 +426,59 @@ func TestAzureUnverifiedAndDisabled(t *testing.T) {
 		if err := b.Move(t.Context(), 3, "Done"); err == nil {
 			t.Fatal("unsafe organization accepted")
 		}
+	}
+}
+
+// #1755: a board failure names the operation and GitHub's error codes, never
+// its messages; an uncertain write is confirmed by one read and never resent.
+func TestGitHubBoardDiagnosis(t *testing.T) {
+	const inPlace = `[{"id":"M","project":{"id":"P"},"fieldValueByName":{"field":{"id":"F"},"optionId":"O"}}]`
+	found, shown := page(matching, lastPage), page(inPlace, lastPage)
+	secret := `"message":"private-repo-name token ghp_fixture"`
+	for _, tc := range []struct {
+		name, status string
+		replies      []string
+		want         string // empty for a verified move
+	}{
+		{"already applied", "Blocked", []string{shown}, ""},
+		{"write error but landed", "Blocked", []string{found, `{"data":null,"errors":[{"type":"INTERNAL",` + secret + `,"path":["updateProjectV2ItemFieldValue"]}]}`, shown}, ""},
+		{"write error not landed", "Blocked", []string{found, `{"data":null,"errors":[{"type":"INTERNAL",` + secret + `,"path":["updateProjectV2ItemFieldValue"]}]}`, found},
+			"errors=INTERNAL path=updateProjectV2ItemFieldValue (operation=set-status)"},
+		{"partial read", "Blocked", []string{`{"errors":[{"type":"SERVICE_UNAVAILABLE",` + secret + `,"path":["repository","issue","projectItems"]}],` + found[1:]},
+			"errors=SERVICE_UNAVAILABLE path=repository.issue.projectItems partial-data (operation=read-item)"},
+		{"odd code is not echoed", "Blocked", []string{`{"data":null,"errors":[{"type":"ghp_fixture secret!",` + secret + `}]}`}, "errors=untyped (operation=read-item)"},
+		{"missing permission is not read again", "Blocked", []string{found, `{"data":null,"errors":[{"type":"FORBIDDEN",` + secret + `}]}`}, "refused access (operation=set-status)"},
+		{"rate limit is not read again", "Blocked", []string{found, `{"data":null,"errors":[{"type":"RATE_LIMITED",` + secret + `}]}`}, "rate limited (operation=set-status)"},
+		{"unmapped status", "Nowhere", []string{found}, "(operation=map-status)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fixture(t, githubConfig)
+			b.pauses = nil
+			calls, writes := 0, 0
+			b.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				var q struct{ Query string }
+				if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(q.Query, "updateProjectV2ItemFieldValue") {
+					writes++
+				}
+				calls++
+				if calls > len(tc.replies) {
+					t.Fatalf("unexpected request %d", calls)
+				}
+				return response(tc.replies[calls-1])
+			})
+			err := b.Move(t.Context(), 3, tc.status)
+			if calls != len(tc.replies) || writes > 1 {
+				t.Fatalf("calls=%d writes=%d: %v", calls, writes, err)
+			}
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("error %v, want %q", err, tc.want)
+			}
+			if err != nil && (strings.Contains(err.Error(), "ghp_") || strings.Contains(err.Error(), "private")) {
+				t.Fatalf("private text in %v", err)
+			}
+		})
 	}
 }

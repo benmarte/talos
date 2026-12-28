@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/benmarte/talos/internal/bookkeeping"
 	"github.com/benmarte/talos/internal/landing"
 	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/leases"
@@ -192,6 +193,36 @@ func (e *Engine) FreePRBranch(ctx context.Context, issue, pr int, leased bool) (
 		}
 	}
 	return e.Lanes.FreePRBranch(ctx, pr, leased)
+}
+
+// releaseCheckout returns the driver's own clean checkout from a pull request's
+// branch that an earlier stage left it on (#1756). Work that is dirty, unpushed
+// or in use stays where it is and is named with a recovery the operator can run.
+func (f *foreground) releaseCheckout(ctx context.Context, issue, pr int) bookkeeping.Step {
+	if pr <= 0 || f.e.Lanes == nil {
+		return bookkeeping.Step{}
+	}
+	hold, err := f.e.Lanes.ReleasePRBranch(ctx, pr)
+	switch {
+	case err != nil:
+		fmt.Fprintf(f.opt.Stderr, "warn reason=pr-branch-unread pr=%d\n", pr)
+		return bookkeeping.Step{}
+	case hold.State == "freed":
+		fmt.Fprintf(f.opt.Stderr, "checkout state=released pr=%d path=%s\n", pr, driverLine(hold.Path))
+	case hold.State == "held":
+		return loopError(fmt.Sprintf("worktree-unavailable pr=%d why=%s path=%s recovery=%s", pr, hold.Why, driverLine(hold.Path), heldRecovery(hold.Why, issue)))
+	}
+	return bookkeeping.Step{}
+}
+
+func heldRecovery(why string, issue int) string {
+	switch why {
+	case "dirty", "unpushed":
+		return fmt.Sprintf("save-or-push-the-work-then-talos-worktree-to-base-%d", issue)
+	case "in-use":
+		return "wait-for-the-running-stage"
+	}
+	return fmt.Sprintf("talos-worktree-to-base-%d-once-the-checkout-is-checked", issue)
 }
 
 // ErrLandingPending means the base journal, not a sweep, owns reconciliation.

@@ -3,8 +3,11 @@ package board
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -82,16 +85,21 @@ type discovery struct {
 	}
 }
 
+var errDenied = errors.New("board: GitHub refused access")
+
 func (b *Board) denied() error {
 	vcs, _ := b.cfg.Get("vcs.token_command")
 	board, _ := b.cfg.Get("board.token_command")
 	if vcs != "" && board == "" {
-		return errors.New("board: reason=board-token-needed")
+		return fmt.Errorf("%w: reason=board-token-needed", errDenied)
 	}
-	return errors.New("board: GitHub refused access")
+	return errDenied
 }
 
-type graphqlError struct{ Type, Message string }
+type graphqlError struct {
+	Type, Message string
+	Path          []any
+}
 
 // GitHub answers a query it gave up on with HTTP 200 and this untyped error. It
 // says nothing about the request, so the same read can succeed a moment later.
@@ -99,14 +107,17 @@ const gaveUp = "Something went wrong while executing your query"
 
 var errTransient = errors.New("board: GraphQL response unverified: GitHub did not finish the request")
 
+var errRateLimited = errors.New("board: GraphQL response unverified: rate limited")
+
 // unverified names a refused answer in fixed words, never in GitHub's own. It
-// is transient only when every error in it is.
-func unverified(refused []graphqlError) error {
+// is transient only when every error in it is. Error codes and field paths are
+// GitHub's schema words, kept only when they look like one (#1755).
+func unverified(refused []graphqlError, data bool) error {
 	transient := len(refused) > 0
 	for _, e := range refused {
 		switch e.Type {
 		case "RATE_LIMITED":
-			return errors.New("board: GraphQL response unverified: rate limited")
+			return errRateLimited
 		case "NOT_FOUND":
 			return errors.New("board: GraphQL response unverified: owner, project, repository or issue not found")
 		}
@@ -115,7 +126,46 @@ func unverified(refused []graphqlError) error {
 	if transient {
 		return errTransient
 	}
-	return errors.New("board: GraphQL response unverified")
+	if len(refused) == 0 {
+		return errors.New("board: GraphQL response unverified: no data")
+	}
+	var types, paths []string
+	for _, e := range refused {
+		kind := "untyped"
+		if schemaWord.MatchString(e.Type) {
+			kind = e.Type
+		}
+		if !slices.Contains(types, kind) {
+			types = append(types, kind)
+		}
+		var path []string
+		for _, part := range e.Path {
+			if s, ok := part.(string); ok && schemaWord.MatchString(s) {
+				path = append(path, s)
+			}
+		}
+		if p := strings.Join(path, "."); p != "" && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	why := "board: GraphQL response unverified: errors=" + strings.Join(types[:min(len(types), 4)], ",")
+	if len(paths) > 0 {
+		why += " path=" + strings.Join(paths[:min(len(paths), 2)], ",")
+	}
+	if data {
+		why += " partial-data"
+	}
+	return errors.New(why)
+}
+
+var schemaWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// during names the board operation that failed, keeping the error itself.
+func during(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w (operation=%s)", err, op)
 }
 
 func (b *Board) graphql(ctx context.Context, auth, query string, variables map[string]any, result any) error {
@@ -135,7 +185,7 @@ func (b *Board) graphql(ctx context.Context, auth, query string, variables map[s
 		}
 	}
 	if len(answer.Errors) != 0 || answer.Data == nil {
-		return unverified(answer.Errors)
+		return unverified(answer.Errors, answer.Data != nil)
 	}
 	return nil
 }
@@ -276,42 +326,44 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 	target := map[string]any{"owner": ownerName, "project": b.project, "field": fieldName, "org": org, "repo": repo, "number": number}
 	at, err := b.locate(ctx, auth, target, slug, status)
 	if err != nil {
-		return err
+		return during("read-item", err)
 	}
 	if at.item.ID == "" {
 		// Even a board missing an option should receive the issue in its
 		// default column. An ambiguous add must never be followed by an edit.
 		var added struct{ AddProjectV2ItemByContentID struct{ Item item } }
 		if err := b.graphql(ctx, auth, addItem, map[string]any{"project": at.project, "issue": at.issue}, &added); err != nil {
-			return err
+			return during("add-item", err)
 		}
 		at.item = added.AddProjectV2ItemByContentID.Item
 		if !valid(at.item.ID) || at.item.Project.ID != at.project || at.item.Content.ID != at.issue {
-			return errors.New("board: unverified item addition")
+			return during("add-item", errors.New("board: unverified item addition"))
 		}
 	}
 	if at.option == "" {
-		return errNoOption
+		return during("map-status", errNoOption)
 	}
 	if at.shown() {
 		return nil
 	}
 	var updated struct{ UpdateProjectV2ItemFieldValue struct{ ProjectV2Item item } }
 	set := map[string]any{"project": at.project, "item": at.item.ID, "field": at.field, "option": at.option, "name": fieldName}
-	if err := b.graphql(ctx, auth, setItem, set, &updated); err != nil {
-		if errors.Is(err, errTransient) {
-			// The write may have landed. It is never sent again: only a new
-			// read that shows the same card in its column makes this a success.
-			if now, readErr := b.locate(ctx, auth, target, slug, status); readErr == nil && now.shown() && now.same(at) {
-				return nil
-			}
-		}
-		return err
-	}
+	err = b.graphql(ctx, auth, setItem, set, &updated)
 	got := updated.UpdateProjectV2ItemFieldValue.ProjectV2Item
-	if got.ID != at.item.ID || got.Project.ID != at.project || got.Content.ID != at.issue ||
-		got.FieldValueByName.Field.ID != at.field || got.FieldValueByName.OptionID != at.option {
-		return errors.New("board: unverified project status")
+	if err == nil && (got.ID != at.item.ID || got.Project.ID != at.project || got.Content.ID != at.issue ||
+		got.FieldValueByName.Field.ID != at.field || got.FieldValueByName.OptionID != at.option) {
+		err = errors.New("board: unverified project status")
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	// The write may have landed. It is never sent again: only a new read that
+	// shows the same card in its column makes this a success. A refusal or a
+	// rate limit is not read again.
+	if ctx.Err() == nil && !errors.Is(err, errRateLimited) && !errors.Is(err, errDenied) {
+		if now, readErr := b.locate(ctx, auth, target, slug, status); readErr == nil && now.shown() && now.same(at) {
+			return nil
+		}
+	}
+	return during("set-status", err)
 }

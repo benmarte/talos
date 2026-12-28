@@ -101,6 +101,7 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 	if s := f.settleArmed(ctx); s.Kind != bookkeeping.StepNext {
 		return f.finish(s)
 	}
+	f.repairBoards(ctx)
 	if s := f.startupQuota(ctx); s.Kind != "" {
 		return f.finish(s)
 	}

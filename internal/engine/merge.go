@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -359,6 +360,21 @@ func (f *foreground) land(ctx context.Context, a router.Action, head string, gat
 	return s
 }
 
+// pendingSteps names the bookkeeping steps a confirmed merge left for later.
+func pendingSteps(warnings []landing.Warning) string {
+	var steps []string
+	for _, w := range warnings {
+		step, ok := strings.CutPrefix(w.Detail, "step=")
+		if ok && (w.Reason == "landing-retry" || w.Reason == "landing-retries-exhausted") && !slices.Contains(steps, step) {
+			steps = append(steps, step)
+		}
+	}
+	if len(steps) == 0 {
+		return ""
+	}
+	return " steps=" + strings.Join(steps, ",")
+}
+
 func landingStep(pr int, targeted bool, r landing.Result, err error) bookkeeping.Step {
 	if r.Merged {
 		merged := "merged pr=" + strconv.Itoa(pr)
@@ -369,6 +385,11 @@ func landingStep(pr int, targeted bool, r landing.Result, err error) bookkeeping
 						return loopStop(merged + " reason=checkout-return-failed")
 					}
 				}
+			}
+			if err == nil && r.Outcome == landing.OutcomeIncomplete {
+				// The merge is confirmed; only bookkeeping is left, and the next
+				// run settles those steps from the receipt without merging (#1755).
+				return loopStop(merged + " reason=bookkeeping-pending" + pendingSteps(r.Warnings))
 			}
 			return loopStop(merged + " reason=merge-failed recovery=unverified")
 		}
