@@ -532,6 +532,10 @@ type Attempt struct {
 	// and ReportedModels says how many there were.
 	ReportedModel  string
 	ReportedModels int
+	// PromptBytes is the size of the prompt handed to the runner, set only when
+	// the runner actually started; nil means no launch, so unknown, never zero.
+	// Only the size is kept, never the text or a digest of it.
+	PromptBytes *int64
 }
 
 // Result is a finished stage.
@@ -1231,6 +1235,10 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 		Timeout: c.Timeout, WaitDir: getenv(s.env, "TALOS_ADMISSION_WAIT_DIR"), Record: mark,
 	})
 	a.ExitCode, a.Launched, a.Elapsed = out.ExitCode, out.Started, out.Elapsed
+	if out.Started {
+		n := int64(len(s.prompt)) // on stdin or as an argument, the same bytes
+		a.PromptBytes = &n
+	}
 	a.TimedOut, a.Canceled, a.GroupAlive = out.TimedOut, out.Canceled, out.GroupAlive
 	if out.GroupAlive {
 		s.groups = append(s.groups, out.Group)

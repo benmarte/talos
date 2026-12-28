@@ -56,7 +56,7 @@ var rowOrder = []string{
 	"summary", "details", "body", "attempt", "model", "runner", "duration_s", "tokens", "tool_uses", "run_id",
 	"attempt_index", "dispatch_id", "input_sha", "result_version", "base_sha", "spec_key", "policy_digest",
 	"environment_digest", "result_digest", "effect", "state", "verified", "observed_writes", "observed_criteria",
-	"ci_runs", "input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "pool", "batch_size",
+	"ci_runs", "input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "prompt_bytes", "pool", "batch_size",
 	"ci", "effort", "finding", "text", "outcome", "note", "cause", "scorer", "score", "pass", "stage_profile",
 	"quality_batch", "source", "agent_id",
 }
@@ -464,7 +464,10 @@ type Stage struct {
 	// ReportedModel is the busiest. Only a plain model name is written.
 	ReportedModel  string
 	ReportedModels int64
-	BatchSize      *int64
+	// PromptBytes is the size of the prompt one launch was given: a count,
+	// never content. Absent when the launch did not say, so unknown, not zero.
+	PromptBytes *int64
+	BatchSize   *int64
 	// CI is the gate a queued PR waits on: pr or candidate.
 	CI string
 	// Effort is low, medium, high or max. A pointer to anything else records null.
@@ -529,6 +532,7 @@ func PostStage(s Stage, id Identity, at time.Time) Event {
 	for key, n := range map[string]*int64{
 		"ci_runs": s.CIRuns, "input_tokens": s.InputTokens, "output_tokens": s.OutputTokens,
 		"cache_write_tokens": s.CacheWriteTokens, "cache_read_tokens": s.CacheReadTokens, "batch_size": s.BatchSize,
+		"prompt_bytes": s.PromptBytes,
 	} {
 		if v := figure(n); v != nil {
 			e[key] = v
@@ -635,6 +639,8 @@ type Interrupted struct {
 	AttemptIndex int64
 	Runner       string
 	DurationS    *int64
+	// PromptBytes is the launch's prompt size, as on a stage_attempt.
+	PromptBytes *int64
 	// WritesFile and QAResultsFile are files the stage could write itself. Only
 	// words of a fixed vocabulary are taken from them.
 	WritesFile    string
@@ -669,6 +675,9 @@ func StageInterrupted(s Interrupted, id Identity, at time.Time) (Event, error) {
 	e["attempt_index"] = figure(&s.AttemptIndex)
 	e["runner"] = orNull(s.Runner)
 	e["duration_s"] = figure(s.DurationS)
+	if n := figure(s.PromptBytes); n != nil {
+		e["prompt_bytes"] = n
+	}
 	e["verified"] = false
 	e["observed_writes"], e["observed_criteria"] = nil, nil
 	if lines, ok := observed(s.WritesFile); ok {
