@@ -3,8 +3,10 @@ package board
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Ask for this repository's issue, not the first matching number on a project
@@ -89,11 +91,38 @@ func (b *Board) denied() error {
 	return errors.New("board: GitHub refused access")
 }
 
+type graphqlError struct{ Type, Message string }
+
+// GitHub answers a query it gave up on with HTTP 200 and this untyped error. It
+// says nothing about the request, so the same read can succeed a moment later.
+const gaveUp = "Something went wrong while executing your query"
+
+var errTransient = errors.New("board: GraphQL response unverified: GitHub did not finish the request")
+
+// unverified names a refused answer in fixed words, never in GitHub's own. It
+// is transient only when every error in it is.
+func unverified(refused []graphqlError) error {
+	transient := len(refused) > 0
+	for _, e := range refused {
+		switch e.Type {
+		case "RATE_LIMITED":
+			return errors.New("board: GraphQL response unverified: rate limited")
+		case "NOT_FOUND":
+			return errors.New("board: GraphQL response unverified: owner, project, repository or issue not found")
+		}
+		transient = transient && e.Type == "" && strings.HasPrefix(e.Message, gaveUp)
+	}
+	if transient {
+		return errTransient
+	}
+	return errors.New("board: GraphQL response unverified")
+}
+
 func (b *Board) graphql(ctx context.Context, auth, query string, variables map[string]any, result any) error {
 	payload := map[string]any{"query": query, "variables": variables}
 	var answer struct {
 		Data   any
-		Errors []struct{ Type, Message string }
+		Errors []graphqlError
 	}
 	answer.Data = result
 	if err := b.request(ctx, http.MethodPost, "https://api.github.com/graphql", auth, payload, &answer); err != nil {
@@ -106,9 +135,105 @@ func (b *Board) graphql(ctx context.Context, auth, query string, variables map[s
 		}
 	}
 	if len(answer.Errors) != 0 || answer.Data == nil {
-		return errors.New("board: GraphQL response unverified")
+		return unverified(answer.Errors)
 	}
 	return nil
+}
+
+// discover reads one page of the lookup. Only this read is ever repeated, only
+// after errTransient, and each time into an empty answer: nothing of a refused
+// one is kept, and the last refusal stands.
+func (b *Board) discover(ctx context.Context, auth string, vars map[string]any) (discovery, error) {
+	for attempt := 0; ; attempt++ {
+		var data discovery
+		err := b.graphql(ctx, auth, lookup, vars, &data)
+		if err == nil {
+			return data, nil
+		}
+		if !errors.Is(err, errTransient) || attempt >= len(b.pauses) {
+			return discovery{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return discovery{}, ctx.Err()
+		case <-time.After(b.pauses[attempt]):
+		}
+	}
+}
+
+// place is where one complete discovery saw the issue on the project.
+type place struct {
+	project, issue, field, option string
+	item                          item // no ID when the issue is not on the project
+}
+
+// shown reports that the card is in the wanted column.
+func (p place) shown() bool {
+	value := p.item.FieldValueByName
+	return p.item.ID != "" && p.option != "" && value.Field.ID == p.field && value.OptionID == p.option
+}
+
+// same reports that q is the same card and the same wanted column.
+func (p place) same(q place) bool {
+	return p.project == q.project && p.issue == q.issue && p.field == q.field && p.option == q.option && p.item.ID == q.item.ID
+}
+
+// locate finds the project, its status option and the issue's card, page by
+// page, and refuses an answer that is incomplete, ambiguous or changing.
+func (b *Board) locate(ctx context.Context, auth string, target map[string]any, slug, status string) (place, error) {
+	refuse := func(why string) (place, error) { return place{}, errors.New("board: " + why) }
+	vars := maps.Clone(target)
+	var at place
+	for page := 0; ; page++ {
+		if page >= b.pages {
+			return refuse("project item pagination capped")
+		}
+		data, err := b.discover(ctx, auth, vars)
+		if err != nil {
+			return place{}, err
+		}
+		project, issue := data.RepositoryOwner.ProjectV2, data.Repository.Issue
+		if project.Number != b.project || !valid(project.ID) || project.Field.Name != vars["field"] || !valid(project.Field.ID) || project.Field.Options == nil ||
+			!strings.EqualFold(data.Repository.NameWithOwner, slug) || issue.Number != vars["number"] || !valid(issue.ID) {
+			return refuse("project, single-select field or issue unverified")
+		}
+		var option string
+		for _, opt := range project.Field.Options {
+			if opt.Name == status {
+				if option != "" || !valid(opt.ID) {
+					return refuse("invalid or ambiguous status option")
+				}
+				option = opt.ID
+			}
+		}
+		if page > 0 && (at.project != project.ID || at.issue != issue.ID || at.field != project.Field.ID || at.option != option) {
+			return refuse("project or issue changed during discovery")
+		}
+		at.project, at.issue, at.field, at.option = project.ID, issue.ID, project.Field.ID, option
+		items := issue.ProjectItems
+		if items.Nodes == nil || items.PageInfo.HasNextPage == nil {
+			return refuse("unreadable project items")
+		}
+		for _, it := range items.Nodes {
+			if !valid(it.ID) || !valid(it.Project.ID) {
+				return refuse("invalid item identity")
+			}
+			if it.Project.ID == at.project {
+				if at.item.ID != "" {
+					return refuse("ambiguous project item")
+				}
+				at.item = it
+			}
+		}
+		if at.item.ID != "" || !*items.PageInfo.HasNextPage {
+			return at, nil
+		}
+		cursor := items.PageInfo.EndCursor
+		if !valid(cursor) || vars["after"] == cursor {
+			return refuse("invalid project item cursor")
+		}
+		vars["after"] = cursor
+	}
 }
 
 func (b *Board) github(ctx context.Context, number int, status string) error {
@@ -148,85 +273,44 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 		return err
 	}
 	auth := "Bearer " + token
-	vars := map[string]any{"owner": ownerName, "project": b.project, "field": fieldName, "org": org, "repo": repo, "number": number}
-	var projectID, issueID, fieldID, optionID string
-	var found item
-	for page := 0; ; page++ {
-		if page >= b.pages {
-			return errors.New("board: project item pagination capped")
-		}
-		var data discovery
-		if err := b.graphql(ctx, auth, lookup, vars, &data); err != nil {
-			return err
-		}
-		project, issue := data.RepositoryOwner.ProjectV2, data.Repository.Issue
-		if project.Number != b.project || !valid(project.ID) || project.Field.Name != fieldName || !valid(project.Field.ID) || project.Field.Options == nil ||
-			!strings.EqualFold(data.Repository.NameWithOwner, slug) || issue.Number != number || !valid(issue.ID) {
-			return errors.New("board: project, single-select field or issue unverified")
-		}
-		var option string
-		for _, opt := range project.Field.Options {
-			if opt.Name == status {
-				if option != "" || !valid(opt.ID) {
-					return errors.New("board: invalid or ambiguous status option")
-				}
-				option = opt.ID
-			}
-		}
-		if page > 0 && (projectID != project.ID || issueID != issue.ID || fieldID != project.Field.ID || optionID != option) {
-			return errors.New("board: project or issue changed during discovery")
-		}
-		projectID, issueID, fieldID, optionID = project.ID, issue.ID, project.Field.ID, option
-		items := issue.ProjectItems
-		if items.Nodes == nil || items.PageInfo.HasNextPage == nil {
-			return errors.New("board: unreadable project items")
-		}
-		for _, it := range items.Nodes {
-			if !valid(it.ID) || !valid(it.Project.ID) {
-				return errors.New("board: invalid item identity")
-			}
-			if it.Project.ID == projectID {
-				if found.ID != "" {
-					return errors.New("board: ambiguous project item")
-				}
-				found = it
-			}
-		}
-		if found.ID != "" || !*items.PageInfo.HasNextPage {
-			break
-		}
-		cursor := items.PageInfo.EndCursor
-		if !valid(cursor) || vars["after"] == cursor {
-			return errors.New("board: invalid project item cursor")
-		}
-		vars["after"] = cursor
+	target := map[string]any{"owner": ownerName, "project": b.project, "field": fieldName, "org": org, "repo": repo, "number": number}
+	at, err := b.locate(ctx, auth, target, slug, status)
+	if err != nil {
+		return err
 	}
-	if found.ID == "" {
+	if at.item.ID == "" {
 		// Even a board missing an option should receive the issue in its
 		// default column. An ambiguous add must never be followed by an edit.
 		var added struct{ AddProjectV2ItemByContentID struct{ Item item } }
-		if err := b.graphql(ctx, auth, addItem, map[string]any{"project": projectID, "issue": issueID}, &added); err != nil {
+		if err := b.graphql(ctx, auth, addItem, map[string]any{"project": at.project, "issue": at.issue}, &added); err != nil {
 			return err
 		}
-		found = added.AddProjectV2ItemByContentID.Item
-		if !valid(found.ID) || found.Project.ID != projectID || found.Content.ID != issueID {
+		at.item = added.AddProjectV2ItemByContentID.Item
+		if !valid(at.item.ID) || at.item.Project.ID != at.project || at.item.Content.ID != at.issue {
 			return errors.New("board: unverified item addition")
 		}
 	}
-	if optionID == "" {
+	if at.option == "" {
 		return errNoOption
 	}
-	if value := found.FieldValueByName; value.Field.ID == fieldID && value.OptionID == optionID {
+	if at.shown() {
 		return nil
 	}
 	var updated struct{ UpdateProjectV2ItemFieldValue struct{ ProjectV2Item item } }
-	set := map[string]any{"project": projectID, "item": found.ID, "field": fieldID, "option": optionID, "name": fieldName}
+	set := map[string]any{"project": at.project, "item": at.item.ID, "field": at.field, "option": at.option, "name": fieldName}
 	if err := b.graphql(ctx, auth, setItem, set, &updated); err != nil {
+		if errors.Is(err, errTransient) {
+			// The write may have landed. It is never sent again: only a new
+			// read that shows the same card in its column makes this a success.
+			if now, readErr := b.locate(ctx, auth, target, slug, status); readErr == nil && now.shown() && now.same(at) {
+				return nil
+			}
+		}
 		return err
 	}
 	got := updated.UpdateProjectV2ItemFieldValue.ProjectV2Item
-	if got.ID != found.ID || got.Project.ID != projectID || got.Content.ID != issueID ||
-		got.FieldValueByName.Field.ID != fieldID || got.FieldValueByName.OptionID != optionID {
+	if got.ID != at.item.ID || got.Project.ID != at.project || got.Content.ID != at.issue ||
+		got.FieldValueByName.Field.ID != at.field || got.FieldValueByName.OptionID != at.option {
 		return errors.New("board: unverified project status")
 	}
 	return nil

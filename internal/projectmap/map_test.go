@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/router"
+	"github.com/benmarte/talos/internal/webui"
 )
 
 func mapFile(t *testing.T, name, data string) {
@@ -322,5 +324,54 @@ func TestProviderNamesAndLinks(t *testing.T) {
 		if p.Slug() != tc.slug || p.issueBase != tc.issue || p.prBase != tc.pr {
 			t.Errorf("unexpected %s identity: %s %s %s", tc.provider, p.Slug(), p.issueBase, p.prBase)
 		}
+	}
+}
+
+func TestHeaderFitsAPhone(t *testing.T) {
+	// The tabs of an admin are 600 px in one row, so the row has to break, and its place in the header to shrink.
+	at := strings.Index(webui.MissionCSS, "header [data-piece=tabs]{flex:0 1 auto}header .tabs{flex-wrap:wrap}")
+	if at < 0 || at < strings.LastIndex(webui.MissionCSS, "header [data-piece]{flex:none}") {
+		t.Error("the tabs stay in one row")
+	}
+	// The menu of an account hangs at the edge of the page's header, wherever its button lands in a header of several rows.
+	for _, want := range []string{"header:has(.tx-who):not(.top){position:relative}", ".tx-who,.tx-who[open]{position:static;",
+		".tx-who .mc-pop{position:absolute;z-index:31;top:calc(100% + 8px);right:32px;margin:0;width:min(300px,calc(100vw - 32px))}"} {
+		if !strings.Contains(webui.AccessCSS, want) {
+			t.Error("no rule", want)
+		}
+	}
+}
+
+// A closed menu has no boxes. Chromium lays the content of a closed <details> out all the same, against a box
+// that is as narrow as the button: what hangs from the page's header while open then lands beyond the page.
+func TestClosedMenusHaveNoBoxes(t *testing.T) {
+	const shut = ".mc-menu:not([open])>.mc-pop{display:none}"
+	at := strings.Index(webui.MissionCSS, shut)
+	if at < 0 || strings.Count(webui.MissionCSS[:at], "{") != strings.Count(webui.MissionCSS[:at], "}") {
+		t.Fatal("no rule, or one for some widths only")
+	}
+	// Nothing else may say how a menu's content is shown but the one weaker rule for the open one.
+	if n := len(regexp.MustCompile(`mc-pop\{[^}]*display:`).FindAllString(webui.MissionCSS+webui.AccessCSS+webui.ServedCSS, -1)); n != 2 {
+		t.Error(n, "rules show or hide a menu")
+	}
+}
+
+// The tables under the map stay inside a phone's width: a cell of words may break,
+// and only numbers and names stay whole.
+func TestTablesFitAPhone(t *testing.T) {
+	sheet := webui.MissionCSS
+	const narrow = "@media (max-width:980px){" // where the layout has one column
+	at := strings.Index(sheet, narrow+".mc-below td{overflow-wrap:anywhere}.mc-below td.num .muted{white-space:normal;")
+	if at < 0 || strings.Count(sheet, ".mc-below td.num .muted{white-space:normal") != 1 || !strings.Contains(sheet[at:], "@media (max-width:640px){.mc-below tr>*{padding:10px 6px}") {
+		t.Fatal("the sheet has no rule for them")
+	}
+	v := mapView{page: &page{}}
+	one := &issue{Elsewhere: true}
+	one.Issue, one.Title = 123456, strings.Repeat("x", 200)
+	v.Merged = []*issue{one}
+	v.mergedHTML()
+	// The rule speaks of exactly this cell.
+	if !strings.Contains(v.String(), `<td class="nw num"><span class="muted">merged elsewhere</span></td>`) {
+		t.Error(v.String())
 	}
 }

@@ -113,6 +113,8 @@ Usage:
   talos ui [--repo DIR] [--events FILE] [--port N] [--edit=false] [--no-open] [--service]
   talos ui --stop | --install-service | --uninstall-service
   talos settings [--repo DIR] [--port N] [--no-open]
+  talos access setup https://NAME --admin NAME | status | add | projects | role | email | reset |
+               disable | enable | signout | remove | public | trust | url | client-header | migrate [ARGS...]
 
 --profiles appends profile names when no prefix is given. --has checks
 files only, without printing a value (0 present, 1 absent, 3 unreadable).
@@ -141,11 +143,17 @@ error and no other one is opened. --port 0 takes any free port.
 --edit=false serves the same status without any settings, forms or controls.
 Stop with Ctrl+C or talos ui --stop.
 
-dashboard.remote in the user file opens a second, read-only listener (usually
-127.0.0.1:7411) for a tunnel or proxy that signs people in. It never edits and
-is off by default. Use team, aud and emails for Cloudflare Access (talos tunnel
-setup writes them), or issuer, aud, emails, certs_url and assertion_header for
-another edge. Point the tunnel at that port, never at the editor's.
+The dashboard has one port for everybody. talos access setup gives it one https
+name for a tunnel or proxy, with accounts: a viewer reads the projects you give
+them, an admin has every control, and somebody without an account gets the
+sign-in, or the public status of projects that you share (talos access public).
+Point the tunnel at that port, and let it pass the Host on unchanged. Any other
+name is refused, and the private link of talos ui works on this machine only.
+
+dashboard.remote in the user file still opens the older second, read-only
+listener (usually 127.0.0.1:7411) for those who have it, with team, aud and
+emails for Cloudflare Access, or issuer, aud, emails, certs_url and
+assertion_header for another edge. talos access migrate moves it to the one port.
 ` + auxiliaryUsage + toolsUsage
 
 func main() {
@@ -190,7 +198,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "version", "--version", "config", "agents", "vcs", "events", "ui", "settings", "run", "status", "template",
 		"summary", "cost", "scoreboard", "retro", "quality", "score", "bench", "evidence", "replay", "effectiveness", "queue",
 		"env", "docs-gate", "test-audit", "map", "doctor", "tunnel", "git-credential", "github-app",
-		"state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify":
+		"state", "prompt", "gate", "lease", "claim", "next", "done", "criteria", "worktree", "sweep", "post-merge", "verify", "access":
 	default:
 		return pipelineStop(stdout, "unknown-verb", 2)
 	}
@@ -237,6 +245,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runContextCommand(ctx, args, stdout, stderr)
 	case "map":
 		return runMap(ctx, args[1:], stdout, stderr)
+	case "access":
+		return runAccess(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "tunnel", "doctor":
 		return runTunnel(ctx, args, stdout, stderr)
 	case "git-credential", "github-app":

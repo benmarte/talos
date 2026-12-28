@@ -165,7 +165,8 @@ func accessObject(encoded string) map[string]any {
 
 func (g *accessGate) claimsOK(claims map[string]any) bool {
 	email, _ := claims["email"].(string)
-	if claims["iss"] != g.cfg.issuer || !g.cfg.emails[strings.ToLower(strings.TrimSpace(email))] {
+	// Without a list, the accounts of the dashboard decide about the address.
+	if claims["iss"] != g.cfg.issuer || email == "" || g.cfg.emails != nil && !g.cfg.emails[strings.ToLower(strings.TrimSpace(email))] {
 		return false
 	}
 	// Cloudflare Access only writes addresses that it verified. Another issuer
@@ -241,13 +242,15 @@ func (g *accessGate) signIn(ctx context.Context, values []string) *signIn {
 		return nil
 	}
 	expires, _ := claims["exp"].(float64)
-	return &signIn{expires: expires, now: g.now, after: g.after}
+	email, _ := claims["email"].(string)
+	return &signIn{email: email, expires: expires, now: g.now, after: g.after}
 }
 
 // signIn is the lifetime of one checked assertion. A stream ends at the time
 // that the assertion names. accessSkew is for clocks that differ when a request
 // arrives, and does not prolong an answer that is already going out.
 type signIn struct {
+	email   string
 	expires float64 // seconds, as the claim has it
 	now     func() time.Time
 	after   func(time.Duration) <-chan time.Time

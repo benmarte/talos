@@ -89,7 +89,15 @@ func (f *foreground) recoverLanding(ctx context.Context) bookkeeping.Step {
 	if r.State == landing.RecoveryBusy {
 		return loopError("merge-failed recovery=busy")
 	}
-	return loopError("merge-failed recovery=unverified")
+	if r.Record == nil {
+		if r.Reason != "" {
+			f.tell(ctx, "the receipt of an unfinished landing cannot be read ("+r.Reason+"); it is kept, and nothing was sent")
+			return loopError("merge-failed recovery=unverified detail=" + r.Reason)
+		}
+		return loopError("merge-failed recovery=unverified")
+	}
+	f.tell(ctx, landing.Result{Holder: r.Record, Detail: r.Reason}.Explain())
+	return loopError(fmt.Sprintf("merge-failed recovery=unverified pending_pr=%d pending_issue=%d detail=%s", r.Record.PR, r.Record.Lead, r.Reason))
 }
 
 func (f *foreground) head(ctx context.Context, pr int) (string, bookkeeping.Step) {
@@ -116,7 +124,7 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 	if s := f.beforeWrite(ctx, a.Issue); s.Kind != "" {
 		return s
 	}
-	gate, err := f.e.MergeGate(withoutNotes(ctx), a.PR, a.Issue, head)
+	gate, err := f.e.MergeGate(driverGate(withoutNotes(ctx)), a.PR, a.Issue, head)
 	if err != nil {
 		if ctx.Err() != nil {
 			return f.stopped(ctx)
@@ -145,8 +153,16 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 			return f.keeper.ConflictRound(ctx, a.PR, a.Issue)
 		case "queue-ejected":
 			return f.queueRound(ctx, gate)
+		case "ci-failed":
+			return f.ciRound(ctx, a, gate)
 		}
 	case landing.VerdictWait:
+		switch gate.Reason {
+		case "ci-failed":
+			return f.ciRound(ctx, a, gate)
+		case "awaiting-human-merge":
+			return f.humanMerge(ctx, a, gate)
+		}
 		if gate.Reason == "queued" {
 			return f.drainQueue(ctx, gate)
 		}
@@ -164,7 +180,9 @@ func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Ste
 				return loopError("state-unavailable")
 			}
 		}
-	case landing.VerdictHandoff, landing.VerdictBlock:
+	case landing.VerdictHandoff:
+		return f.humanMerge(ctx, a, gate)
+	case landing.VerdictBlock:
 	default:
 		return loopError("state-unavailable")
 	}
@@ -286,11 +304,22 @@ func (f *foreground) land(ctx context.Context, a router.Action, head string, gat
 	// merge request. Only a proven non-write may restart routing.
 	var notes landingTrouble
 	r, err := f.e.Landing.Land(context.WithValue(notes.keep(ctx), landingDriverKey{}, f), auth, f.opt.Issue, f.opt.WaitRetry)
-	if r.Outcome != landing.OutcomeLanded || r.Pending || err != nil {
+	if r.Holder == nil && (r.Outcome != landing.OutcomeLanded || r.Pending || err != nil) {
 		notes.tell(f.e.Warn)
 	}
 	f.warnings(r.Warnings)
 	f.postMerge(r.Post)
+	if r.Holder != nil && err == nil {
+		return f.holder(ctx, r, &notes)
+	}
+	switch {
+	case err != nil:
+	case r.Outcome == landing.OutcomeArmed:
+		return loopStop(fmt.Sprintf("action=wait reason=auto-merge-armed pr=%d issue=%d head=%s", a.PR, a.Issue, head))
+	case r.Outcome == landing.OutcomeHumanMerge && !r.Pending:
+		// The refusal is stored for this head: the same gate now labels it.
+		return f.merge(ctx, a)
+	}
 	if r.Merged {
 		fmt.Fprintf(f.opt.Stdout, "merged=pr=%d\n", a.PR)
 	}
@@ -346,7 +375,11 @@ func landingStep(pr int, targeted bool, r landing.Result, err error) bookkeeping
 		return loopNext()
 	}
 	if r.Pending || err != nil || r.Outcome == landing.OutcomeUnverified {
-		return loopError("merge-failed recovery=unverified")
+		detail := r.Reason
+		if detail == "merge-failed" || detail == "" {
+			detail = "outcome-unknown"
+		}
+		return loopError("merge-failed recovery=unverified detail=" + detail)
 	}
 	switch r.Outcome {
 	case landing.OutcomeWait, landing.OutcomeRegate:
@@ -356,6 +389,6 @@ func landingStep(pr int, targeted bool, r landing.Result, err error) bookkeeping
 	case landing.OutcomeRateLimited:
 		return loopStop(fmt.Sprintf("action=wait reason=rate-limited retry_after_s=%d", r.RetryAfter/time.Second))
 	default:
-		return loopError("merge-failed")
+		return loopError("merge-failed" + refusalDetail(r))
 	}
 }

@@ -792,7 +792,11 @@ func (j *job) finish(guide string) (string, error) {
 		b.WriteString(j.docsRefusal())
 	}
 	if shape == SpecRepair {
-		b.WriteString("\nCorrect only the Tests: mapping in the latest `view-issue --spec`. Preserve requirements, criterion IDs, kinds, branch and existing PR. Verify and prefer matching existing coverage; never invent tests or downgrade to prose. Post the complete corrected PM spec. Parser diagnostic:\n")
+		task := "\nCorrect only the Tests: mapping in the latest `view-issue --spec`. Preserve requirements, criterion IDs, kinds, branch and existing PR. Verify and prefer matching existing coverage; never invent tests or downgrade to prose. Post the complete corrected PM spec. Parser diagnostic:\n"
+		if prior := string(j.req.Prior); strings.Contains(prior, "refused criteria-missing:") || strings.Contains(prior, "refused spec-unusable:") {
+			task = "\nThe issue has no spec that QA can use. Write the complete PM spec from the issue and its thread, with a criteria checklist and the Tests: line its test criteria need. Keep every requirement and criterion ID already stated. An open PR stays as it is: take no requirement from its diff, and leave its branch alone. Verify and prefer matching existing coverage; never invent tests. Post the complete PM spec. Parser diagnostic:\n"
+		}
+		b.WriteString(task)
 		b.WriteString(j.priorBlock)
 	}
 	if j.designMode != "" && j.designMode != "prompt" && j.design != "" {

@@ -49,10 +49,42 @@ PORT_ROW = ('<tr data-key="dashboard.port"><th><code>dashboard.port</code></th><
             '<input type="number" step="1" value="" placeholder="%s"><button type="button" class="clear" title="remove from this file">'
             '&times;</button></span></td></tr>')
 PORT_RELEASE, PORT_NATIVE = PORT_ROW % ('unset', 'unset'), PORT_ROW % ('7410', '7410')
+# The fourth, asked for: native draws the Lanes panel its own way. take_lanes()
+# takes the release's panel apart, every character of it, writes the native one
+# from the same facts and asks for that text whole. The style sheet is the
+# release's with lanes.css and below.css put in. The rest of each page is compared as before.
+LANES_CSS = ''.join((ROOT / 'internal/webui' / name).read_text().rstrip('\n') for name in ('lanes.css', 'below.css'))
+LANES_PART = re.compile(r'(<section class="mc-part mc-sec-lanes mc-panel wide" data-part="lanes" id="part-lanes">)(.*?)(</section>)', re.S)
+LANE_STAGES = ['Validate', 'Spec', 'Build', 'QA', 'Review']
+LANE_ROLES = dict(validator=0, pm=1, developer=2, qa=3, reviewer=4)
+_FOOT = 'Tokens count finished stages; the running stage reports when it ends.'
+LANES_RELEASE = re.compile(
+    r'<div class="mc-head"><h2>Lanes</h2><span class="mc-note">(\d+) of (\d+) slots held</span></div>'
+    r'((?:<p class="mc-note"[^>]*>(?:(?!</p>).)*</p>)*)<div class="mc-lanes">((?:<article class="mc-lane c-(?:(?!</article>).)*</article>)*)'
+    r'((?:<article class="mc-lane free" data-lane="free"><svg (?:(?!</svg>).)*</svg><div class="mc-lane-main"><h3><b>free</b>'
+    r'<span>Waiting for the next issue</span></h3></div></article>)*)</div>(?:<p class="mc-foot">and (\d+) more free slots?</p>)?'
+    r'<p class="mc-foot">' + _FOOT + '</p>', re.S)
+LANE_RELEASE = re.compile(
+    r'<article class="mc-lane c-[a-z]+" data-lane="(?P<at>\d+)" data-issue="(?P<issue>\d+)" data-progress="(?P<progress>\d+)">'
+    r'(?P<ring><svg (?:(?!</svg>).)*</svg>)<div class="mc-lane-main"><h3>(?P<link>(?:(?!<span>).)*)<span>(?P<title>[^<]*)</span>'
+    r'(?:<em class="mc-tag c-amber">fix round (?P<round>\d+)</em>)?</h3><p class="mc-pills"><span>lane \d+</span><span>(?P<slug>[^<]*)</span>'
+    r'<span class="tone">(?P<role>[a-z]+)</span>(?:<span>[^<]*</span>)*</p>(?P<badge><span class="mc-obs-badge"(?:(?!<p |<div ).)*)?'
+    r'(?:<p class="mc-note" data-state="(?P<state>[a-z]+)">(?P<words>[^<]*)</p>)?<div class="mc-track">(?P<track>(?:<i(?: class="(?:at|on)")?></i>)*)</div></div>'
+    r'<dl><div><dt>In stage</dt><dd data-figure="stage">(?P<since>(?:(?!</dd>).)*)</dd></div><div><dt>Tokens</dt>'
+    r'<dd data-figure="tokens" data-value="(?P<value>\d+)">(?P<tokens>[^<]*)</dd></div></dl></article>', re.S)
+# The fifth, asked for: the editor's Fleet and Dashboard pages lead to native's Run
+# history, with one tab and one box under Needs you. take_history() asks for both
+# texts whole, takes them out and allows the history's address nowhere else: not on
+# another page, a saved one or a remote one.
+HISTORY_PAGES = {'fleet': '/history', 'fleet, list': '/history', 'dashboard': '/history?project=acme/widget', 'idle': '/history?project=acme/idle'}
+HISTORY_TAB = '<a class="tab" data-tab="run" href="%s">Run history</a>'
+HISTORY_SIDE = '<div class="mc-side" style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px"><section class="mc-part mc-sec-needs '
+HISTORY_BOX = ('<section class="mc-part mc-panel" style="flex:0 0 auto" data-part="finished" id="part-finished"><h2>Finished runs</h2><p class="mc-sub">'
+               'Results and logs have their own page.</p><a href="%s" style="display:inline-flex;align-items:center">Open Run history \u203a</a></section></div>')
 CHECKOUTS = {'fleet': ('widget', 'idle', 'old'), 'acme-widget': ('widget',), 'acme-idle': ('idle',)}
 REMOTE = {'fleet': '/', 'acme-widget': '/map/acme-widget.html', 'acme-idle': '/map/acme-idle.html'}
 # What native remote pages leave out besides, in page order: settings links and
-# menus that are 404 or refused there, the local file's path and model names. It
+# menus that are 404 or refused there and the local file's path. It
 # is hardening that the Go tests require. A change to any of it is a mismatch.
 _OFF = ("Settings Runs start in a terminal: cd $BOX/%s && talos run \u22ef Removes this project from this list only: "
         'no file and no config is deleted. Remove from list')
@@ -70,12 +102,12 @@ REMOTE_HIDES = {
                '2026-12-02 acme/old github \u00b7 no file yet \u00b7 last active 2026-12-01 All projects (3) \u2192 '
                '+ Add a project\u2026', 'Global settings',
                "Add a project Run the queue Runs start in a terminal, in the project's folder: talos run",
-               'qwen3.8 custom', 'qwen3.8 custom', 'local', _OFF % 'widget', 'claude', _OFF % 'idle', 'claude',
+               'local', _OFF % 'widget', 'claude', _OFF % 'idle', 'claude',
                _OFF % 'old', _LIST, _LIST, _LIST]),
     'acme-widget': dict(
         pieces=['profile'], controls=['a /global', 'a /project/acme/widget, summary', 'summary'],
         words=['Global', 'Settings Profile: local A run is in flight; switch when it ends',
-               'Run the queue Runs start in a terminal: cd $BOX/widget && talos run', 'qwen3.8 custom', 'qwen3.8 custom']),
+               'Run the queue Runs start in a terminal: cd $BOX/widget && talos run']),
     'acme-idle': dict(
         pieces=['profile'], controls=['a /global', 'a /project/acme/idle, summary', 'summary'],
         words=['Global', 'Settings Profile: claude', 'Run the queue Runs start in a terminal: cd $BOX/idle && talos run'])}
@@ -254,6 +286,64 @@ def take_path(box, name, markup, native, saved):
     return markup
 
 
+def lane_card(m, live):
+    at = LANE_ROLES[m['role']]
+    assert m['track'] == '<i class="on"></i>' * at + '<i class="at"></i>' + '<i></i>' * (len(LANE_STAGES) - at - 1), m['track']
+    title = '' if m['title'] == 'in ' + LANE_STAGES[at] else f'<span>{m["title"]}</span>'
+    figures = [] if m['since'] == '-' else [f'<span data-figure="stage" title="In this stage">{m["since"]}</span>']
+    if m['value'] != '0':
+        figures.append(f'<span data-figure="tokens" data-value="{m["value"]}">{m["tokens"]} tokens</span>')
+    assert (m['state'], m['words']) in ([('working', 'Working'), ('held', 'Lane held: stage not confirmed')] if live else [(None, None)])
+    held = '<p class="mc-lane-state">Lane held, stage not confirmed</p>' if m['state'] == 'held' else ''
+    steps = ''.join('<li%s><i></i><span>%s</span></li>' % (' class="on"' if j < at else ' class="at" aria-current="step"' if j == at else '', one)
+                    for j, one in enumerate(LANE_STAGES))
+    return (f'<article class="mc-lane c-{"amber" if m["round"] else "cyan"} held" data-lane="{m["at"]}" data-issue="{m["issue"]}" '
+            f'data-progress="{m["progress"]}"' + (f' data-state="{m["state"]}"' if live else '') + f'>{m["ring"]}<div class="mc-lane-main"><h3>{m["link"]}{title}</h3>'
+            f'<p class="mc-lane-line"><span>{m["slug"]} · {LANE_STAGES[at]}</span>' + (f'<em class="mc-tag">Fix round {m["round"]}</em>' if m['round'] else '')
+            + (m['badge'] or '') + f'</p>{held}</div><div class="mc-lane-side">' + (f'<p>{" · ".join(figures)}</p>' if figures else '')
+            + f'</div><ol class="mc-stages">{steps}</ol></article>')
+
+
+def take_lanes(name, markup, native, live=True):
+    """The accepted Lanes panel, exactly. Returns the page to compare, with the
+    panel that native must have in place of the release's, and that panel."""
+    found = LANES_PART.findall(markup)
+    assert len(found) == ('id="part-lanes"' in markup) and markup.count('data-part="lanes"') == len(found), (name, 'Lanes panels')
+    if native or not found:
+        return markup, found[0][1] if found else ''
+    whole = LANES_RELEASE.fullmatch(found[0][1])
+    assert whole, (name, 'the release draws its Lanes panel another way')
+    held, slots, notes, cards, drawn, more = whole.groups()
+    held, slots = int(held), int(slots)
+    lanes = list(LANE_RELEASE.finditer(cards))
+    assert ''.join(m[0] for m in lanes) == cards and len(lanes) == held, (name, 'a lane card')
+    free = max(0, slots - held)
+    assert drawn.count('<article ') + int(more or 0) == free, (name, 'free slots')
+    # No run in this fixture goes without a lane, so live is what is held.
+    panel = (f'<div class="mc-head"><h2>Lanes</h2><span class="mc-note">' + (f'{held} live · ' if live else '')
+             + f'{held} of {slots} lanes held · {free} free</span></div>' + (f'<div class="mc-lane-notes">{notes}</div>' if notes else '')
+             + '<div class="mc-lanes">' + ''.join(lane_card(m, live) for m in lanes)
+             + (f'<p class="mc-lane-free" data-lane="free"><b>{free} lane{"s" * (free != 1)} free</b> <span>Waiting for the next issue.</span></p>' if free else '')
+             + '</div>' + (f'<p class="mc-foot">{_FOOT}</p>' if any(m['value'] != '0' for m in lanes) else ''))
+    return LANES_PART.sub(lambda m: m[1] + panel + m[3], markup), panel
+
+
+def take_sheet(css, native):
+    assert css.count(LANES_CSS) == int(native) and len(LANES_CSS) > 1000, 'the style of the Lanes panel'
+    return css.replace(LANES_CSS, '')
+
+
+def take_history(name, markup, native):
+    """The accepted way to the finished runs, exactly, on the pages that have it."""
+    href = HISTORY_PAGES.get(name) if native else None
+    if href:
+        for text, left in [(HISTORY_TAB % href, ''), (HISTORY_SIDE, HISTORY_SIDE.partition('>')[2]), (HISTORY_BOX % href, '')]:
+            assert markup.count(text) == 1, (name, text[:60], markup.count(text))
+            markup = markup.replace(text, left)
+    assert '/history' not in markup and 'Run history' not in markup and 'Finished runs' not in markup, (name, 'the history is named elsewhere')
+    return markup
+
+
 def take_port(name, markup, native):
     """The other accepted difference, exactly: one row of the global form."""
     ours, theirs = (PORT_NATIVE, PORT_RELEASE) if native else (PORT_RELEASE, PORT_NATIVE)
@@ -337,7 +427,7 @@ def verify_routes(box, url, opener, native, exercise_writes):
         except urllib.error.HTTPError as error:
             reply = error
         with reply:
-            assert reply.status == status, (path, reply.status, status)
+            assert status is None or reply.status == status, (path, reply.status, status)
             answer = reply.read()
         if native:
             assert not any(value.encode() in answer for value in SECRETS), (path, 'secret in the answer')
@@ -347,6 +437,8 @@ def verify_routes(box, url, opener, native, exercise_writes):
         escaped = urllib.parse.quote(path, safe='')
         assert json.loads(request('/changed?page=' + escaped))['stamp']
     request('/changed?page=%2Fglobal', 404)
+    for href in sorted(set(HISTORY_PAGES.values())):
+        request(href, 200 if native else 404 if '?' not in href else None)
     request('/map/unlisted.html', 404)
     request('/project/acme/missing', 404)
     rows = answered('/picker fleet', 200, request('/picker?q=wid&fleet=1'))['projects']
@@ -458,9 +550,10 @@ def verify_routes(box, url, opener, native, exercise_writes):
     for text, problem in [('{oops', 'unreadable (JSONDecodeError)'), ('', 'unreadable (JSONDecodeError)'), ('[]', 'not a JSON object')]:
         put(registry, text)
         problem = f'{registry}: {problem}'
-        page = Surface(request('/').decode(), box)
+        markup, lanes = take_lanes('fleet, list', take_history('fleet, list', request('/').decode(), native), native)
+        page = Surface(markup, box)
         assert f'<p class="banner">{problem}</p>' in request('/').decode(), (text, 'the page does not name the problem')
-        answers.append(('fleet, list ' + text, 200, json.dumps([page.words, page.facts, page.parts, page.pieces])))
+        answers.append(('fleet, list ' + text, 200, json.dumps([page.words, page.facts, page.parts, page.pieces, lanes])))
         for route, data in [('/forget', dict(slug='acme/widget')), ('/add', dict(path=str(box / 'old')))]:
             assert post(route, data, 422)['errors'][0]['message'] == problem + ', fix it first', (route, text)
         assert registry.read_text() == text, 'a refusal changed the list'
@@ -513,8 +606,10 @@ def capture(box, url, exercise_writes):
             assert response.status == 200, (name, response.status)
             text = response.read().decode()
         if name not in PAGES:
-            result[name] = text
+            result[name] = take_sheet(text, box.name == 'native') if name == 'css' else text
             continue
+        text = take_history(name, text, box.name == 'native')
+        text, result['lanes panel of ' + name] = take_lanes(name, text, box.name == 'native')
         if name in RAW_VALUES:
             secret, mask = html.escape(RAW_VALUES[name]), html.escape(MASK)
             if box.name == 'native':
@@ -533,6 +628,8 @@ def capture(box, url, exercise_writes):
         if file == 'fleet':
             assert '<form' not in markup
         assert all(value not in markup for value in SECRETS), file
+        markup = take_history('saved-' + file, markup, box.name == 'native')
+        markup, result['lanes panel of saved-' + file] = take_lanes(file, markup, box.name == 'native', live=False)
         result['saved-' + file] = Surface(take_path(box, file, markup, box.name == 'native', True), box)
     if box.name == 'native':
         for page in (box / 'talos-home/maps').glob('*.html'):
@@ -586,20 +683,21 @@ def capture_remote(box, binary, settings, token):
 
         for path in [*REMOTE.values(), '/ui.js']:
             ask(path, 403, signed=False)
-        for path in ['/global', '/project/acme/widget', '/json', '/map/unlisted.html']:
+        for path in ['/global', '/project/acme/widget', '/json', '/map/unlisted.html', '/history', '/history.js', '/api/history', '/api/history/log']:
             ask(path, 404)
         ask('/json?file=global', 403 if binary else 404)  # native refuses the query first
         for path in ['/save', '/shutdown', '/profile']:
             ask(path, 404, body=b'{}')
         for name, path in REMOTE.items():
-            markup = take_path(box, name, ask(path), bool(binary), False)
+            markup = take_history('remote ' + name, take_path(box, name, ask(path), bool(binary), False), bool(binary))
+            markup, result['lanes panel of ' + name] = take_lanes(name, markup, bool(binary))
             assert not re.search(r'<form\b[^>]*\bmethod="post"', markup, re.I), ('remote', name, 'a form that writes')
             result[name] = page = Surface(markup, box, path)
             if binary:
                 assert 'Runs start in a terminal' not in markup, ('remote', name, 'run command')
                 for link in page.links:
                     ask(link.partition('#')[0])
-        result['assets'] = [ask(path) for path in ['/style.css', '/ui.js']]
+        result['assets'] = [take_sheet(ask('/style.css'), bool(binary)), ask('/ui.js')]
         # The editor beside it, turned off with its own button as a browser
         # presses it: the answer arrives, and then nothing listens any more.
         editor = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -623,6 +721,9 @@ def compare_remote(original, candidate):
         failures += 1
         print('Turn off answers differ', str(original['turned-off'])[:300], str(candidate['turned-off'])[:300])
     for name in REMOTE:
+        if original['lanes panel of ' + name] != candidate['lanes panel of ' + name]:
+            failures += 1
+            print('remote', name, 'Lanes panel differs from what the release\'s facts make it')
         for field in ['parts', 'pieces', 'facts', 'controls', 'words']:
             left, right = getattr(original[name], field), getattr(candidate[name], field)
             edits = [op for op in difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes() if op[0] != 'equal']
@@ -679,6 +780,9 @@ def compare(original, candidate):
                   'native prints "talos run" in the project\'s folder and no path')
     print('accepted difference, asked for: global: without dashboard.port the release says "unset", native says "7410", its port; '
           'the rest of that row is the same')
+    print('accepted difference, asked for: the Lanes panel, held whole to the text that the release\'s own panel makes of it, and lanes.css with below.css')
+    print('accepted difference, asked for: the Run history tab and the Finished runs box on Fleet and on both Dashboard pages, each held whole; '
+          'no other, saved or remote page names the history')
     print(f'{len(PAGES)} live pages, 2 saved pages, 2 assets, '
           f'{len(original["answers"])} answers, {failures} mismatched groups', flush=True)
     return failures

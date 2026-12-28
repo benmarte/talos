@@ -449,6 +449,10 @@ type PR struct {
 	Open         []string // the roles with no current approval on this head
 	HandoffDue   bool     // a human-merge PR that was not handed off yet
 
+	// Intake is the label of the spec stage the PR's issue still waits for, or
+	// empty. Like CI it is never part of the state's JSON.
+	Intake string
+
 	// CI is the recorded CI wait that ApplyCIWaits put on this copy of the
 	// state. It is never part of the state's JSON.
 	CI *PRWait
@@ -1320,6 +1324,20 @@ func labelSet(item object) Labels {
 		}
 	}
 	return out
+}
+
+// intake is the spec-stage label an issue still carries: ready before the
+// validator, confirmed before the PM. pipeline:dev says that both are done.
+func (l Labels) intake() string {
+	switch {
+	case l[DevLabel]:
+		return ""
+	case l[ConfirmedLabel]:
+		return ConfirmedLabel
+	case l[ReadyLabel]:
+		return ReadyLabel
+	}
+	return ""
 }
 
 func toList(v any) ([]any, bool) {

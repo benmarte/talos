@@ -47,7 +47,7 @@ func newGateHost(t *testing.T, policy string) *gateHost {
 	}
 	h := &gateHost{t: t, dir: dir, answers: map[string]string{
 		"view-pr": `{"baseRefName":"main","labels":[]}`, "view-issue": `{"labels":[]}`,
-		"pr-head": gatePin, "pr-is-draft": "ready", "pr-ci-runs": "3", "current-user": "bot",
+		"pr-head": gatePin, "pr-is-draft": "ready", "pr-ci-runs": "3", "current-user": "bot", "auto-merge-allowed": "allowed",
 		"list-prs": `[]`, "read-comments": `{"comments":[]}`, "upsert-pr-comment": "upserted pr=9 comment=created",
 		"enqueue-pr": "Queued PR #9",
 	}, fail: map[string]error{"pr-is-draft": &review.ExitError{Code: 1}}}
@@ -77,7 +77,7 @@ func (h *gateHost) Do(ctx context.Context, verb string, args []string, body []by
 	h.calls = append(h.calls, strings.TrimSpace(verb+" "+strings.Join(args, " ")))
 	switch verb {
 	case "view-pr", "view-issue", "pr-head", "pr-is-draft", "check-approval-sha", "check-pr-files", "check-closing-keyword",
-		"batch-members", "conflict-files", "pr-checks-required", "pr-mergeable", "pr-behind", "pr-ci-runs", "current-user",
+		"batch-members", "conflict-files", "pr-checks-required", "pr-mergeable", "pr-behind", "pr-ci-runs", "current-user", "auto-merge-allowed",
 		"read-comments", "list-prs", "enqueue-pr", "rerun-ci", "draft-pr", "label-pr":
 	case "post-approval":
 		if h.fail[verb] == nil {

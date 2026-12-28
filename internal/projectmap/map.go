@@ -620,7 +620,7 @@ type metric struct {
 }
 type page struct {
 	facts
-	Remote                               bool
+	Remote, History                      bool
 	Slug, Profile, When, Next, Log       string
 	collected                            bool
 	run                                  Run

@@ -53,7 +53,7 @@ func (p *Project) render(ctx context.Context, pg *page, env []string, writable b
 	v := mapView{page: pg, project: p, live: stamp != "", writable: writable && !pg.Remote}
 	entry := pg.Projects[p.slug]
 	entry.Root, entry.Config, entry.File = pg.Root, pg.Config, pg.File
-	deck := mission.Build(ctx, mission.Options{Home: p.home, Only: p.slug, Root: p.root, State: p.StateDir(), Log: pg.Log, DisableLog: pg.Log == "", Env: env, Now: p.now, Remote: pg.Remote, Writable: v.writable, Live: v.live, Shared: shared, Entries: map[string]mission.Entry{p.slug: entry}})
+	deck := mission.Build(ctx, mission.Options{Home: p.home, Only: p.slug, Root: p.root, State: p.StateDir(), Log: pg.Log, DisableLog: pg.Log == "", Env: env, Now: p.now, Remote: pg.Remote, Writable: v.writable, Live: v.live, History: v.live && pg.History, Shared: shared, Entries: map[string]mission.Entry{p.slug: entry}})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -118,6 +118,9 @@ func (v *mapView) header(entries map[string]mission.Entry, lanes string) {
 	}
 	v.WriteString(pill)
 	tabs := []webui.Tab{{Label: "Dashboard", Href: "/map/" + v.File, Active: true}}
+	if v.live && v.History {
+		tabs = append(tabs, webui.Tab{Label: "Run history", Href: mission.HistoryLink(v.Slug)})
+	}
 	if v.editor() {
 		tabs = append(tabs, webui.Tab{Label: "Settings", Href: "/project/" + v.Slug})
 	}

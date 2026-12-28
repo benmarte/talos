@@ -91,8 +91,8 @@ func (d *dashboard) shutdown(w http.ResponseWriter, r *http.Request) {
 		if len(csrf)!=0||len(tokens)!=0||r.Header.Get("Content-Type")!="application/x-www-form-urlencoded"||r.ParseForm()!=nil||len(r.PostForm)!=1 {refuse(w,403);return}
 		csrf=r.PostForm["csrf_token"]
 	}
-	cli := len(tokens) == 1 && len(r.Header.Values("Origin")) == 0 && d.bootstrap != "" && subtle.ConstantTimeCompare([]byte(d.bootstrap), []byte(tokens[0])) == 1
-	page := d.info.Writable && len(tokens) == 0 && d.authorized(r) && r.Header.Get("Origin") == "http://"+r.Host && len(csrf) == 1 && d.info.CSRF != "" && subtle.ConstantTimeCompare([]byte(d.info.CSRF), []byte(csrf[0])) == 1
+	cli := d.local(r) && len(tokens) == 1 && len(r.Header.Values("Origin")) == 0 && d.bootstrap != "" && subtle.ConstantTimeCompare([]byte(d.bootstrap), []byte(tokens[0])) == 1
+	page := d.info.Writable && len(tokens) == 0 && d.authorized(r) && r.Header.Get("Origin") == d.origin(r) && sameToken(csrf, d.csrf(r))
 	if !cli && !page {
 		refuse(w, http.StatusForbidden)
 		return
@@ -111,6 +111,14 @@ func (d *dashboard) shutdown(w http.ResponseWriter, r *http.Request) {
 // Called only by the separate, authenticated Access listener. Never route a
 // remote request through the operator handler or issue a local credential.
 func (d *dashboard) readOnly(w http.ResponseWriter, r *http.Request) {
+	if draws(r) {
+		d.inTime("older port", w, r, d.serveReadOnly)
+		return
+	}
+	d.serveReadOnly(w, r)
+}
+
+func (d *dashboard) serveReadOnly(w http.ResponseWriter, r *http.Request) {
 	privacy(w.Header())
 	if r.Method != "GET" || !remoteQuery(r) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		w.WriteHeader(http.StatusForbidden)
@@ -125,9 +133,9 @@ func (d *dashboard) readOnly(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		d.streamFrom(w, r, d.logPath, who)
+		d.streamFrom(w, r, d.logPath, who, true)
 	case "/api/maps":
-		d.listProjects(w)
+		d.listProjects(w, r)
 	default:
 		slug, ok := strings.CutPrefix(r.URL.Path, "/maps/")
 		if !ok || !projectName(slug) {

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/benmarte/talos/internal/access"
 )
 
 const (
@@ -107,23 +109,34 @@ func TestSetupAndRetryRemove(t *testing.T) {
 		t.Fatalf("backup: %v %v", backups, err)
 	}
 	cfg := get(t, op.configPath())
-	if !strings.Contains(cfg, "service: http://127.0.0.1:7411") || !strings.HasSuffix(cfg, "  - service: http_status:404\n") {
+	if !strings.Contains(cfg, "service: http://127.0.0.1:8300") || !strings.HasSuffix(cfg, "  - service: http_status:404\n") {
 		t.Fatal(cfg)
 	}
 	dash, port, err := dashboardConfig([]byte(get(t, op.userPath())))
 	if err != nil || port != 8300 || string(dash["autostart"]) != "false" {
 		t.Fatalf("dashboard: %v %d %v", dash, port, err)
 	}
-	r, err := readRemote(dash["remote"], port)
-	if err != nil || !slices.Equal(r.Emails, []string{"me@example.com", "two@example.com"}) || r.Port != 7411 {
-		t.Fatalf("remote: %v %v", r, err)
+	// One port: no second listener, and people who may look and change nothing.
+	state, err := op.access().State()
+	if err != nil || dash.Has("remote") || state.Config.URL != "https://dash.example.com" || state.Config.Public.Enabled ||
+		state.Config.Trusted == nil || *state.Config.Trusted != (access.Trusted{Only: true, Team: "acme", Audience: "tag"}) {
+		t.Fatalf("access: %+v %v", state, err)
 	}
+	for _, email := range []string{"me@example.com", "two@example.com"} {
+		if u := state.ByEmail(email); u == nil || u.Role != access.Viewer || u.Password != "" || u.Invite != nil {
+			t.Fatalf("%s: %+v", email, u)
+		}
+	}
+	run(0, "configured")
 	run(1, "remove")
 	if cfg := get(t, op.configPath()); !strings.Contains(cfg, header) || strings.Contains(cfg, "hostname:") || !strings.Contains(cfg, "http_status:404") {
 		t.Fatal(cfg)
 	}
 	run(3, "configured")
 	busy = false
+	if state, err := op.access().State(); err != nil || state.Config.URL != "" || state.Config.Trusted != nil || len(state.Users) != 2 {
+		t.Fatalf("after remove: %+v %v", state, err)
+	}
 	run(0, "remove")
 	if strings.Contains(get(t, op.configPath()), "dash.example.com") || !strings.Contains(buf.String(), "DNS record dash.example.com") || calls[len(calls)-1] != "delete "+id {
 		t.Fatalf("retry: %s %v", buf, calls)
@@ -149,6 +162,9 @@ func TestSetupPreflightNoEffects(t *testing.T) {
 	}
 	if _, err := os.Stat(op.userPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("user settings: %v", err)
+	}
+	if _, err := os.Stat(op.access().Dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("access files: %v", err)
 	}
 }
 
@@ -288,5 +304,8 @@ func TestConcurrentEditRestoresIngress(t *testing.T) {
 	got := op.run(t.Context(), []string{"tunnel", "setup", "dash.example.com", "--team", "acme", "--email", "me@example.com", "--aud", "tag"})
 	if got != 1 || !strings.Contains(buf.String(), "changed-on-disk") || get(t, op.userPath()) != edited || get(t, op.configPath()) != "old: true\n" {
 		t.Fatalf("status=%d: %s", got, buf)
+	}
+	if state, err := op.access().State(); err != nil || state.Config.URL != "" {
+		t.Fatalf("a failed setup gave the dashboard an address: %+v %v", state, err)
 	}
 }

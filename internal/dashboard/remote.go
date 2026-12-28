@@ -150,6 +150,12 @@ func (g *accessGate) protect(readOnly http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if r.URL.Path == "/" && r.URL.RawQuery == staleMark && !r.URL.ForceQuery && r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+			// Signed in, whatever Cloudflare's mark says: the clean address.
+			w.Header().Set("Location", "/")
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
 		if !remoteQuery(r) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			w.WriteHeader(http.StatusForbidden)
 			return

@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -43,8 +42,8 @@ func (d *dashboard) allowControl(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	csrf := r.Header.Values(settings.CSRFHeader)
-	if !d.info.Writable || !d.authorized(r) || r.Header.Get("Origin") != "http://"+r.Host ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || len(csrf) != 1 || d.info.CSRF == "" || subtle.ConstantTimeCompare([]byte(csrf[0]), []byte(d.info.CSRF)) != 1 {
+	if !d.info.Writable || !d.authorized(r) || r.Header.Get("Origin") != d.origin(r) ||
+		r.URL.RawQuery != "" || r.URL.ForceQuery || !sameToken(csrf, d.csrf(r)) {
 		w.WriteHeader(403)
 		return false
 	}

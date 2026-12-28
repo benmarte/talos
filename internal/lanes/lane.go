@@ -1770,7 +1770,7 @@ var (
 
 // The ends that park an issue and let the lane go on, by kind and reason.
 var parkedEnds = map[string][]string{
-	"action=wait": {"blocked", "owner", "unassigned", "theirs", "dependency", "batched", "human-merge", "lease",
+	"action=wait": {"blocked", "owner", "unassigned", "theirs", "dependency", "batched", "human-merge", "auto-merge-armed", "lease",
 		"ci", "ci-pending", "none", "base-synced"},
 	"verdict=wait": {"base-synced", "ci-rerun", "ci-pending"},
 	"reason": {"blocked", "stage-blocked", "spec-unusable", "qa-flaky", "duplicate-pr", "fix-round-unchanged-head",

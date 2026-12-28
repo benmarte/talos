@@ -26,6 +26,7 @@ type Options struct {
 	Now                                      time.Time
 	Remote, Writable, Live                   bool
 	DisableLog                               bool
+	History                                  bool // link to the finished runs: only where the reader may open them
 	Shared                                   []SharedLane
 	Unlinked                                 []string
 	Entries                                  map[string]Entry
@@ -99,6 +100,8 @@ type Deck struct {
 	lanes                  []laneRef
 	waits, blocked         []issueRef
 	controls               []control.Record
+	drivers                []*control.Record // the run of each held lane, or nil
+	loose                  []looseRun
 	maxLanes, cached, runs int
 	running                bool
 	latest                 time.Time
@@ -233,7 +236,9 @@ func Build(ctx context.Context, opt Options) *Deck {
 		opt.Links = nil
 	}
 	d := &Deck{opt: opt, home: envValue(opt.Env, "HOME"), byRole: map[string]int{}, durations: map[string]average{}, when: map[string][]string{}}
-	if opt.Live && opt.Writable {
+	if opt.Live {
+		// Records only, never a log. A page that only shows gets the same rows
+		// without the ID or a way to stop one; see stop().
 		d.controls = control.Store{Home: opt.Home}.List(opt.Only, true)
 	}
 	meta := map[string]metadata{}
@@ -292,6 +297,11 @@ func Build(ctx context.Context, opt Options) *Deck {
 			}()
 		}
 		wg.Wait()
+	}
+	if opt.Remote { // only what the list of projects shows anyway
+		d.controls = slices.DeleteFunc(d.controls, func(r control.Record) bool {
+			return !slices.ContainsFunc(loaded, func(p *project) bool { return p != nil && p.slug == r.Slug })
+		})
 	}
 	seen := map[string]bool{}
 	var extras []string
@@ -363,6 +373,7 @@ func Build(ctx context.Context, opt Options) *Deck {
 			d.lanes = append(d.lanes, laneRef{p, l})
 		}
 	}
+	d.placeRuns()
 	slices.SortStableFunc(d.all, func(a, b eventRef) int { return strings.Compare(text(a.e, "ts"), text(b.e, "ts")) })
 	slices.SortStableFunc(d.blocked, func(a, b issueRef) int {
 		x, y := a.p.issues[a.n].since, b.p.issues[b.n].since

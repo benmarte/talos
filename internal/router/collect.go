@@ -583,6 +583,10 @@ type CollectOptions struct {
 
 	CI *CIRun
 
+	// HumanMerge holds the PRs that a person merges although merge.auto is on:
+	// the driver's gate learned it from the repository.
+	HumanMerge []int
+
 	// Titles receives the titles the issue list already read, for a cache. It
 	// can change nothing about the collect.
 	Titles func([]IssueTitle)
@@ -1153,7 +1157,7 @@ func (c *collector) readPRs(eligible []candidate, issues map[int]Labels, ignored
 		}
 		pr := PR{
 			N: e.n, Issue: e.issue, Head: head, Stage: found.stage, QAApplicable: found.qaApplicable, CIExempt: found.ciExempt,
-			OwnerOn: onWord(e.labels[NeedsOwnerLabel], issueLabels[NeedsOwnerLabel]),
+			OwnerOn: onWord(e.labels[NeedsOwnerLabel], issueLabels[NeedsOwnerLabel]), Intake: issueLabels.intake(),
 		}
 		pr.Owner = pr.OwnerOn != ""
 		switch found.stage {
@@ -1293,8 +1297,8 @@ func (c *collector) conflicting(n int) (bool, error) {
 	return err == nil && r.code == 1, err
 }
 
-func (c *collector) landing() string {
-	if c.o.MergeAuto {
+func (c *collector) landing(n int) string {
+	if c.o.MergeAuto && !slices.Contains(c.o.HumanMerge, n) {
 		return PRMerge
 	}
 	return PRHumanMerge
@@ -1441,7 +1445,7 @@ func (c *collector) nextStage(in stageInput) (found stageFound, err error) {
 			return at(PRCI)
 		}
 	}
-	return at(c.landing())
+	return at(c.landing(in.n))
 }
 
 // probe reads CI once for a wait that is due, one process at a time. The
@@ -1490,7 +1494,7 @@ func (c *collector) probe(in stageInput, qa bool) (stage string, unmet unmetChec
 				return "", unmet, ciFailed(err)
 			}
 		}
-		return c.landing(), unmet, nil
+		return c.landing(in.n), unmet, nil
 	}
 	unmet = parseUnmet(r)
 	if unmet.state == "unread" {

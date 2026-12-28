@@ -1,5 +1,5 @@
-// Package tunnel manages and checks the Cloudflare Tunnel to the read-only
-// dashboard listener. It does not start services or change Access policies, and
+// Package tunnel manages and checks the Cloudflare Tunnel to the dashboard's one
+// port, and to the older read-only listener where somebody still has that. It does not start services or change Access policies, and
 // it only checks, never writes, the settings of another secure edge.
 package tunnel
 
@@ -19,25 +19,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/benmarte/talos/internal/access"
 	"github.com/benmarte/talos/internal/edge"
 	"github.com/benmarte/talos/internal/settings"
 )
 
-const usage = `usage: talos tunnel setup <hostname> --team <T> --aud <A> --email <E> [--email ...] [--port N]
+const usage = `usage: talos tunnel setup <hostname> --team <T> --aud <A> --email <E> [--email ...]
        talos tunnel verify | remove | configured
        talos doctor
 
-setup points the tunnel at the separate read-only port (--port, default 7411),
-never at the editor (dashboard.port, default 7410). It refuses to replace a
-dashboard.remote that belongs to another secure edge (issuer, assertion_header);
-verify and doctor check that kind too, and remove leaves it alone.`
+setup points the tunnel at the dashboard's one port (dashboard.port, default
+7410) and gives the dashboard that address. Cloudflare Access signs people in, and
+without its signed word nobody gets in. Every --email becomes an account that may
+look and change nothing; talos access role NAME admin changes that. Somebody who
+still has the separate read-only port (dashboard.remote) moves with talos access
+migrate: setup does not replace it. verify and doctor check both.`
 
 var (
 	hostname = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$`)
 	teamName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 	audTag   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	address  = regexp.MustCompile(`^[a-zA-Z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[a-zA-Z0-9.-]+$`)
-	portText = regexp.MustCompile(`^[0-9]{1,18}$`)
 	// Other spellings of an address, such as 0x7f.1, that a resolver may accept.
 	numericHost = regexp.MustCompile(`^[0-9][0-9a-fx.]*$`)
 	identifier  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
@@ -180,6 +182,7 @@ func (t *operator) execute(ctx context.Context, action string, args []string) (i
 		local = edge.EditorPort
 	}
 	secure, isEdge, edgeErr := secureEdge(dashboard, local)
+	state, stateErr := t.access().State()
 	if action == "setup" || action == "remove" {
 		if isEdge && action == "setup" {
 			return 1, fmt.Errorf("dashboard.remote in %s belongs to another secure edge (issuer, assertion_header); setup does not replace it. Nothing was changed. Delete that section yourself to move to Cloudflare", t.userPath())
@@ -191,12 +194,40 @@ func (t *operator) execute(ctx context.Context, action string, args []string) (i
 			return 1, err
 		}
 		if action == "setup" {
+			if dashboard.Has("remote") {
+				return 1, fmt.Errorf("dashboard.remote in %s opens the older second port; setup does not replace it. Nothing was changed. talos access migrate moves it to the one port, step by step", t.userPath())
+			}
 			return t.setup(ctx, args[1:], data, local, unset)
 		}
 		if isEdge {
 			fmt.Fprintf(t.out, "tunnel: left dashboard.remote in %s: it belongs to another secure edge, not to talos tunnel setup\n", t.userPath())
 		}
 		return 0, t.remove(ctx, data, dashboard.Has("remote") && !isEdge)
+	}
+	if stateErr != nil {
+		return 1, stateErr
+	}
+	if state.Config.URL != "" {
+		if action == "configured" {
+			return 0, nil
+		}
+		if err := safeDir(t.home); err != nil {
+			return 1, err
+		}
+		status := t.verifyOne(ctx, state, local)
+		if dashboard.Has("remote") {
+			fmt.Fprintln(t.out, "verify old-port still open (talos access migrate --finish closes it)")
+			r, err := readRemote(dashboard["remote"], local)
+			if isEdge && edgeErr == nil {
+				r, err = remote{Port: secure.Port}, nil
+			}
+			if err != nil {
+				return 1, err
+			}
+			old := t.reporter(&status)
+			t.oldListener(ctx, r.Port, old)
+		}
+		return status, nil
 	}
 	if !dashboard.Has("remote") {
 		switch action {
@@ -230,7 +261,7 @@ func (t *operator) execute(ctx context.Context, action string, args []string) (i
 
 func setupArgs(args []string) (string, remote, bool) {
 	var host string
-	r := remote{Port: edge.RemotePort}
+	var r remote
 	for len(args) > 0 {
 		key := args[0]
 		args = args[1:]
@@ -254,10 +285,7 @@ func setupArgs(args []string) (string, remote, bool) {
 		case "--email":
 			r.Emails = append(r.Emails, value)
 		case "--port":
-			r.Port = 0
-			if len(value) <= 5 && portText.MatchString(value) {
-				r.Port, _ = strconv.Atoi(value)
-			}
+			r.Port = -1 // there is no second port any more: setup says so
 		default:
 			return "", r, false
 		}
@@ -286,24 +314,33 @@ func (t *operator) setup(ctx context.Context, args []string, data []byte, local 
 		fmt.Fprintf(t.out, "tunnel: no --aud: create the Access application first. Nothing was written.\n  1. Cloudflare dashboard: Zero Trust > Access > Applications > Add an application > Self-hosted.\n  2. Application domain: %s. Add an Allow policy for your --email addresses.\n  3. Save, then copy the Application Audience (AUD) Tag from Overview.\n  4. Repeat setup with --aud <AUD tag>. Your team is <team> in <team>.cloudflareaccess.com.\n", host)
 		return 2, nil
 	}
-	if err := r.validate(local); err != nil {
+	if r.Port != 0 {
+		return 1, errors.New("--port is gone: the dashboard has one port, dashboard.port in the user file, and the tunnel uses that")
+	}
+	r.Port = local
+	if err := r.validate(0); err != nil {
 		return 1, err
 	}
-	// The editor may be running on a port given on its command line.
-	if live, _, _ := t.live(); live == r.Port {
-		return 1, fmt.Errorf("the editor is running on port %d now; the tunnel needs a port of its own", live)
+	// The dashboard may be running on a port given on its command line.
+	if live, _, _ := t.live(); live != 0 && live != local {
+		return 1, fmt.Errorf("the dashboard is running on port %d now, not on %d; restart it without --port, or set dashboard.port", live, local)
 	}
-	payload, err := json.Marshal(r)
+	trusted := access.Trusted{Only: true, Team: r.Team, Audience: r.Aud}
+	state, err := t.access().State()
 	if err != nil {
 		return 1, err
 	}
-	changes := []settings.Change{{Op: "set", Key: "dashboard.remote", Value: payload}}
+	// Try it on a copy first, so that a refusal comes before any effect.
+	if _, err := expose(state.Copy(), strings.ToLower(host), trusted, r.Emails, time.Now()); err != nil {
+		return 1, err
+	}
+	var d draft
 	if needsPort {
-		changes = append(changes, settings.Change{Op: "set", Key: "dashboard.port", Value: json.RawMessage(strconv.Itoa(edge.EditorPort))})
-	}
-	d, err := t.prepare(ctx, data, changes...)
-	if err != nil {
-		return 1, err
+		// Say the port in the file, so that the tunnel's rule and the dashboard
+		// cannot drift apart.
+		if d, err = t.prepare(ctx, data, settings.Change{Op: "set", Key: "dashboard.port", Value: json.RawMessage(strconv.Itoa(edge.EditorPort))}); err != nil {
+			return 1, err
+		}
 	}
 	unlock, err := t.lock(true)
 	if err != nil {
@@ -356,10 +393,18 @@ func (t *operator) setup(ctx context.Context, args []string, data []byte, local 
 		return 1, err
 	}
 	after := renderConfig(name, host, id, creds, r)
+	var made []string
 	if err := t.apply(ctx, d, before, after); err != nil {
 		return 1, err
 	}
-	fmt.Fprintf(t.out, "tunnel: wrote %s (tunnel %s, %s to 127.0.0.1:%d behind Access) and dashboard.remote in %s\n", t.configPath(), name, host, r.Port, t.userPath())
+	if err := t.access().Update(func(s *access.State) (err error) {
+		made, err = expose(s, strings.ToLower(host), trusted, r.Emails, time.Now())
+		return err
+	}); err != nil {
+		return 1, errors.Join(err, t.replace(after, before))
+	}
+	t.told(made)
+	fmt.Fprintf(t.out, "tunnel: wrote %s (tunnel %s, %s to 127.0.0.1:%d behind Access) and gave the dashboard that address\n", t.configPath(), name, host, r.Port)
 	t.serviceInstructions(bin, r.Port)
 	return 0, nil
 }
@@ -649,6 +694,14 @@ func (t *operator) remove(ctx context.Context, data []byte, configured bool) err
 	if configured {
 		fmt.Fprintln(t.out, "tunnel: removed dashboard.remote from", t.userPath())
 	}
+	if state, err := t.access().State(); err != nil {
+		return err
+	} else if c.name != "" && state.Config.URL == "https://"+strings.ToLower(c.host) {
+		if err := t.access().Update(func(s *access.State) error { s.Close(); return nil }); err != nil {
+			return err
+		}
+		fmt.Fprintln(t.out, "tunnel: the dashboard answers this machine only again; the accounts are kept")
+	}
 	host := c.host
 	if host == "" {
 		host = "of the tunnel"
@@ -785,15 +838,21 @@ func (t *operator) page(ctx context.Context, remotePort int) string {
 	if port == 0 || port == remotePort {
 		return "not-running"
 	}
-	// Whatever answers on that port is not this dashboard's listener.
-	if open != remotePort {
+	// Whatever answers on that port is not this dashboard's listener. 0 is the
+	// one port alone.
+	if remotePort != 0 && open != remotePort {
 		return "remote-port-not-open"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	base := "http://127.0.0.1:" + strconv.Itoa(port) + "/"
 	code, h := t.probe(ctx, "GET", base+"?t="+bootstrap, nil)
-	if code == http.StatusSeeOther && len(h.Values("Location")) == 1 && h.Get("Location") == "/" {
+	if code == 200 {
+		// With an address of its own the dashboard asks for the key again, in a
+		// request that only a page on this machine can send.
+		code, h = t.unlock(ctx, base, bootstrap)
+	}
+	if code == http.StatusNoContent || code == http.StatusSeeOther && len(h.Values("Location")) == 1 && h.Get("Location") == "/" {
 		resp := http.Response{Header: h}
 		cookies := resp.Cookies()
 		if len(cookies) == 1 && cookies[0].Name == "talos_settings" && token.MatchString(cookies[0].Value) {
@@ -820,9 +879,33 @@ func (t *operator) reporter(status *int) func(check, failure string) {
 	}
 }
 
+func (t *operator) unlock(ctx context.Context, base, bootstrap string) (int, http.Header) {
+	req, err := http.NewRequestWithContext(ctx, "POST", base+"local", nil)
+	if err != nil {
+		return 0, nil
+	}
+	req.Header.Set("Origin", strings.TrimSuffix(base, "/"))
+	req.Header.Set("X-Talos-Token", bootstrap)
+	resp, err := t.http.RoundTrip(req)
+	if err != nil {
+		return 0, nil
+	}
+	resp.Body.Close()
+	return resp.StatusCode, resp.Header
+}
+
 // listener checks from this machine that the read-only port refuses a request
 // without an assertion, takes no write, and that the editor itself still works.
 func (t *operator) listener(ctx context.Context, port int, report func(string, string)) {
+	t.oldListener(ctx, port, report)
+	page := t.page(ctx, port)
+	if page != "" {
+		page += ": restart the dashboard service (" + restart() + ")"
+	}
+	report("page", page)
+}
+
+func (t *operator) oldListener(ctx context.Context, port int, report func(string, string)) {
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
 	code, _ := t.probe(ctx, "GET", base+"/", nil)
 	switch {
@@ -844,11 +927,6 @@ func (t *operator) listener(ctx context.Context, port int, report func(string, s
 	default:
 		report("remote-write", "")
 	}
-	page := t.page(ctx, port)
-	if page != "" {
-		page += ": restart the dashboard service (" + restart() + ")"
-	}
-	report("page", page)
 }
 
 // Talos does not know the proxy of a provider-neutral edge, so it checks its own

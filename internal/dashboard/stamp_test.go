@@ -140,13 +140,26 @@ func TestLiveStampPrivateOverlays(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	check("admission")
-	for _, file := range []string{"stage", "log", "stop", "now"} {
+	// Every page draws the live runs. None draws a log.
+	both := func(what string) {
+		t.Helper()
+		next, away := poll(false), poll(true)
+		if next == local || away == remote || next != poll(false) || away != poll(true) {
+			t.Fatalf("%s must invalidate each view, once", what)
+		}
+		local, remote = next, away
+	}
+	both("admission")
+	for _, file := range []string{"stage", "stop", "now"} {
 		stampWrite(t, filepath.Join(dir, file), "qa 3\n")
-		check(file)
+		both(file)
+	}
+	stampWrite(t, filepath.Join(dir, "log"), "qa 3\n")
+	if poll(false) != local || poll(true) != remote {
+		t.Fatal("a line in a log fetched the pages again")
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	check("watcher exit without a write")
+	both("watcher exit without a write")
 }

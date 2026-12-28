@@ -125,6 +125,11 @@ func (e *Engine) Collect(ctx context.Context, issue int) (*router.State, error) 
 		return nil, err
 	}
 	o.PRDraft, o.ReadyGate, o.QueueCI = d.Draft, d.ReadyGate, d.QueueCI
+	for id := range strings.SplitSeq(envValue(e.Env, "TALOS_HUMAN_MERGE"), ",") {
+		if pr, err := router.ParseIssue(id); err == nil {
+			o.HumanMerge = append(o.HumanMerge, pr)
+		}
+	}
 	o.CI, err = e.ciRun(ctx, d.QueueCI)
 	if err != nil {
 		return nil, err

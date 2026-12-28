@@ -39,6 +39,7 @@ type foreground struct {
 	reviews   []reviewAnswer
 	candidate string
 	deferred  []deferredStage
+	human     map[int]string // PR to the head this run handed to a person
 }
 
 func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *control.Driver) RunResult {
@@ -94,6 +95,9 @@ func runForeground(ctx context.Context, e *Engine, opt RunOptions, driver *contr
 		}
 	}
 	if s := f.recoverLanding(ctx); s.Kind != bookkeeping.StepNext {
+		return f.finish(s)
+	}
+	if s := f.settleArmed(ctx); s.Kind != bookkeeping.StepNext {
 		return f.finish(s)
 	}
 	if s := f.startupQuota(ctx); s.Kind != "" {
@@ -394,6 +398,9 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 				f.retry.pr = a.PR
 				return f.draft(ctx, a)
 			}
+			if a.Reason == router.WaitHumanMerge && a.PR > 0 && a.Issue > 0 && (target == 0 || target == a.Issue) && !f.handedOff(state, a.PR) {
+				return f.humanWait(ctx, a)
+			}
 			if f.opt.Issue > 0 {
 				if f.retry.canResumeBlock(state, a, f.opt) {
 					// Admission checks closure before reading any saved finding.
@@ -613,7 +620,28 @@ func specRefusal(previous, current []byte, fault string) string {
 		check.Slug == criteria.SlugCriteriaMissing && !bookkeeping.HasPostedSpec(current) {
 		return ""
 	}
-	return strings.ReplaceAll(check.Line(), "<!--", "<!- -")
+	return refusalLine(check)
+}
+
+// intakeRefusal is specRefusal for an issue still at its intake with an open
+// PR, where a spec nobody posted is a fault too. It needs the same evidence:
+// the text the router judged, on an issue that still carries the label.
+func (s *routeSpec) intakeRefusal(ctx context.Context, previous []byte) (string, error) {
+	want, err := criteria.SpecText(previous)
+	if err != nil {
+		return "", nil
+	}
+	if text, err := criteria.SpecText(s.doc); err != nil || text != want {
+		return "", nil
+	}
+	if label, err := router.Intake(s.doc); err != nil || label == "" {
+		return "", nil
+	}
+	check, err := s.usable(ctx, true)
+	if err != nil || check.OK {
+		return "", err
+	}
+	return refusalLine(check), nil
 }
 
 func (f *foreground) refusal(ctx context.Context, r router.Result) (string, bookkeeping.Step) {
@@ -624,6 +652,11 @@ func (f *foreground) refusal(ctx context.Context, r router.Result) (string, book
 		return "", f.readFailure(ctx, err)
 	}
 	line := specRefusal(r.Evidence.Specs[a.Issue], doc, a.Fault)
+	if line == "" {
+		if line, err = spec.intakeRefusal(ctx, r.Evidence.Specs[a.Issue]); err != nil {
+			return "", f.readFailure(ctx, err)
+		}
+	}
 	if line == "" {
 		return "", loopError("state-unavailable detail=spec-changed")
 	}

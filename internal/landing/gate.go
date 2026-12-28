@@ -23,7 +23,8 @@ const (
 	VerdictRedispatch
 	// VerdictBlock: a human has to act.
 	VerdictBlock
-	// VerdictHandoff: merge.auto is off, so a human merges.
+	// VerdictHandoff: merge.auto is off, or the repository or its provider does
+	// not allow auto-merge, so a human merges.
 	VerdictHandoff
 	// VerdictEnqueue: every gate passed, and merge.queue says that the pull
 	// request goes to a merge queue instead.
@@ -129,6 +130,8 @@ type GateResult struct {
 	Recovered []string
 	// Conflicts are the paths that conflict with the base, where they are known.
 	Conflicts []string
+	// FailedChecks are the names of the required checks that failed.
+	FailedChecks string
 	// Attempt is the number of the CI re-run that is due.
 	Attempt int
 	// CIRuns is the CI run count to record, read while the head branch exists.
@@ -136,6 +139,8 @@ type GateResult struct {
 	RetryAfter time.Duration
 	// Queue is the effective queue of VerdictEnqueue: "talos" or "provider".
 	Queue string
+	// HumanMerge says why a human merges, empty when the merge is automatic.
+	HumanMerge string
 	// QueueAuthors is the resolved trust set for a Talos queue read. Empty
 	// means the author check is off; an unresolved required identity stops.
 	QueueAuthors []string
@@ -575,6 +580,8 @@ func (g *gate) draft(ctx context.Context) error {
 	return nil
 }
 
+var failedChecks = regexp.MustCompile(`pr-checks-required: failed: ([^\n]*)`)
+
 // 6. Required CI. A red check is re-run at most twice per head.
 func (g *gate) checks(ctx context.Context) error {
 	r, err := g.call(ctx, "pr-checks-required", g.pr)
@@ -593,6 +600,9 @@ func (g *gate) checks(ctx context.Context) error {
 		return nil
 	case !strings.Contains(failure, "pr-checks-required: failed:"):
 		return stop("ci-unverified")
+	}
+	if m := failedChecks.FindStringSubmatch(failure); m != nil {
+		g.res.FailedChecks = m[1]
 	}
 	head, err := g.liveHead(ctx)
 	if err != nil {
@@ -680,7 +690,14 @@ func (g *gate) baseState(ctx context.Context) error {
 
 // 8. A human merge, a queue, or the merge.
 func (g *gate) handoff(ctx context.Context) error {
-	if g.s.cfg.str("merge.auto") != "true" {
+	why, err := g.humanMerge(ctx)
+	if err != nil {
+		return err
+	}
+	if g.res.HumanMerge = why; why != "" {
+		if why != HumanMergeConfig {
+			g.res.Notes = append(g.res.Notes, "human_merge="+why)
+		}
 		if has(g.res.PRLabels, labelApproved) {
 			g.end(VerdictWait, "awaiting-human-merge")
 			return nil

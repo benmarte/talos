@@ -87,6 +87,7 @@ func newWorld(t *testing.T) *world {
 	w.set("current-user", "bot")
 	w.set("list-prs", "[]")
 	w.set("pr-merge-commit", mergeSHA)
+	w.set("auto-merge-allowed", "allowed")
 	w.hooks["merge-pr"] = func([]string, []byte) { w.set("pr-state", "merged") }
 	return w
 }

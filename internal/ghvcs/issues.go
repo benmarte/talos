@@ -27,11 +27,11 @@ import (
 
 // readVerbs change nothing; TALOS_RESULT_READONLY=1 allows only these.
 var readVerbs = []string{
-	"base-protection", "capabilities", "check-approval-sha", "check-attempt", "check-closing-keyword", "check-epic-acceptance",
+	"auto-merge-allowed", "base-protection", "capabilities", "check-approval-sha", "check-attempt", "check-closing-keyword", "check-epic-acceptance",
 	"check-pr-body", "check-pr-files", "ci-failure-excerpt", "current-user", "diff-pr", "find-pr", "has-spec",
 	"issue-assignees", "list-assignees", "list-default-commits", "list-issues", "list-merged-prs", "list-prs",
 	"list-regresses", "list-sprint", "pr-behind", "pr-checks", "pr-checks-required", "pr-ci-runs",
-	"pr-closes-issue", "pr-files", "pr-head", "pr-head-ref", "pr-is-draft", "pr-merge-commit", "pr-mergeable",
+	"pr-auto-merge", "pr-closes-issue", "pr-files", "pr-head", "pr-head-ref", "pr-is-draft", "pr-merge-commit", "pr-mergeable",
 	"pr-state", "previous-comment", "rate-limit", "read-attempt", "read-comments", "ref-checks-required",
 	"required-roles", "resolve-repo", "slug-for", "user-id", "view-issue", "view-pr",
 }
@@ -69,6 +69,8 @@ func (r *run) handler() func() error {
 		return r.attachDesign
 	case "attach-files":
 		return r.attachFiles
+	case "auto-merge-allowed":
+		return r.autoMergeAllowed
 	case "base-protection":
 		return r.baseProtection
 	case "batch-members":
@@ -105,6 +107,8 @@ func (r *run) handler() func() error {
 		return r.printUser
 	case "diff-pr":
 		return r.diffPR
+	case "disarm-pr":
+		return r.disarmPR
 	case "draft-pr", "ready-pr":
 		return r.setDraft
 	case "edit-pr-body":
@@ -143,6 +147,8 @@ func (r *run) handler() func() error {
 		return r.mergePR
 	case "post-threat-model", "post-design":
 		return r.postSection
+	case "pr-auto-merge":
+		return r.prAutoMerge
 	case "pr-behind":
 		return r.prBehind
 	case "pr-checks":
@@ -537,7 +543,7 @@ func (r *run) designGuard() error {
 func (r *run) landingLock() (release func(), err error) {
 	release = func() {}
 	switch r.verb {
-	case "merge-pr", "label-pr", "label-issue":
+	case "merge-pr", "label-pr", "label-issue", "disarm-pr":
 	case "list-needs-owner":
 		if !slices.Contains(r.args, "--clear-answered") {
 			return release, nil

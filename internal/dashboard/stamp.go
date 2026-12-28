@@ -69,6 +69,7 @@ type stampPoll struct {
 	h     hash.Hash
 	now   time.Time
 	cache *stampCache
+	sees  func(slug string) bool // nil for everything
 }
 
 func (p stampPoll) mark(path string, info os.FileInfo) stampFile {
@@ -348,11 +349,11 @@ func (p stampPoll) run(dir *os.Root, id, slug string) {
 		PID      int
 	}
 	data, err := ownedBytes(dir, "info", false)
-	if err != nil || json.Unmarshal(data, &r) != nil || !r.Visible || r.ID != id || slug != "" && r.Slug != slug {
+	if err != nil || json.Unmarshal(data, &r) != nil || !r.Visible || r.ID != id || slug != "" && r.Slug != slug || p.sees != nil && !p.sees(r.Slug) {
 		return
 	}
 	fmt.Fprintf(p.h, "control %q\n", id)
-	for _, name := range []string{"info", "stage", "live", "result", "log", "stop", "now", "ended", "stop-failed", "escalated"} {
+	for _, name := range []string{"info", "stage", "live", "result", "stop", "now", "ended", "stop-failed", "escalated"} {
 		info, _ := dir.Lstat(name)
 		p.mark(name, info)
 		if name == "escalated" && info != nil && r.PID > 1 && r.PID < 1<<31 {
@@ -367,13 +368,27 @@ func (p stampPoll) run(dir *os.Root, id, slug string) {
 }
 
 func (d *dashboard) liveStamp(ctx context.Context, slug string, remote bool) string {
-	p := stampPoll{sha256.New(), d.pageTime(), &d.stamps}
+	return d.liveStampOf(ctx, nil, slug, remote)
+}
+
+// liveStampOf covers what the person v may see. For somebody who sees only some
+// projects it leaves out every file that the other projects, or the machine as a
+// whole, share: a stamp that changes says that something happened.
+func (d *dashboard) liveStampOf(ctx context.Context, v *visit, slug string, remote bool) string {
+	p := stampPoll{h: sha256.New(), now: d.pageTime(), cache: &d.stamps}
 	// Elapsed counters tick in the browser. An hour boundary also covers UTC
 	// day changes and stages becoming stalled without another journal write.
 	fmt.Fprintf(p.h, "page %q %d\n", slug, p.now.Unix()/3600)
 	home := d.runs.Home
-	p.file(filepath.Join(home, "maps", "index.json"))
+	limited := v.limited()
+	if !limited {
+		p.file(filepath.Join(home, "maps", "index.json"))
+	}
 	entries, err := projectmap.MissionEntries(home)
+	entries = v.only(entries)
+	if limited {
+		p.sees = func(slug string) bool { _, there := entries[slug]; return there }
+	}
 	fmt.Fprintln(p.h, "registry", err == nil)
 	env := Options{Env: d.projects.env}
 	user := env.variable("HOME")
@@ -381,7 +396,7 @@ func (d *dashboard) liveStamp(ctx context.Context, slug string, remote bool) str
 	if meta == "" && filepath.IsAbs(user) {
 		meta = filepath.Join(user, ".cache")
 	}
-	if filepath.IsAbs(meta) {
+	if filepath.IsAbs(meta) && !limited {
 		titles := filepath.Join(meta, "talos", "meta")
 		if info := p.file(titles); info != nil && info.IsDir() {
 			fmt.Fprintln(p.h, info.ModTime().UnixNano())
@@ -406,15 +421,23 @@ func (d *dashboard) liveStamp(ctx context.Context, slug string, remote bool) str
 			}
 		}
 	}
-	p.layers(home)
-	global := p.config(filepath.Join(home, "talos.pipeline.json"))
+	quiet := p
+	if limited {
+		quiet.h = sha256.New() // read it for the journal's path, and say nothing of it
+	}
+	quiet.layers(home)
+	global := quiet.config(filepath.Join(home, "talos.pipeline.json"))
 	files, _ := os.ReadDir(home)
+	if limited {
+		files = nil
+	}
 	for _, file := range files {
 		if name := file.Name(); name != "talos.pipeline.json" && strings.HasSuffix(name, ".pipeline.json") {
 			p.file(filepath.Join(home, name))
 		}
 	}
 	var links map[string]string
+	p.controls(ctx, home, slug) // every page draws the live runs
 	if !remote {
 		if d.projects.store != nil {
 			links = d.projects.store.Links()
@@ -424,7 +447,6 @@ func (d *dashboard) liveStamp(ctx context.Context, slug string, remote bool) str
 				_ = json.NewEncoder(p.h).Encode(lane)
 			}
 		}
-		p.controls(ctx, home, slug)
 		if path := filepath.Join(home, "bin", "talos"); slug == "" {
 			if info, err := os.Lstat(path); err == nil {
 				p.mark(path, info)

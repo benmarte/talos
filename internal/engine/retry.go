@@ -43,7 +43,7 @@ func (r *retryState) reset() {
 // Transient CI exclusions belong to this walk, not to another run or to a
 // child agent. Feed them to both routing and SleepCap through the same view.
 func (f *foreground) routeEngine() *Engine {
-	if len(f.retry.visited) == 0 && len(f.qaPending) == 0 {
+	if len(f.retry.visited) == 0 && len(f.qaPending) == 0 && len(f.human) == 0 {
 		return f.e
 	}
 	e := *f.e
@@ -54,6 +54,13 @@ func (f *foreground) routeEngine() *Engine {
 			fmt.Fprintf(&ids, ",%d", pr)
 		}
 		e.Env = append(e.Env, "TALOS_CI_VISITED="+ids.String())
+	}
+	if len(f.human) > 0 {
+		var ids strings.Builder
+		for pr := range f.human {
+			fmt.Fprintf(&ids, ",%d", pr)
+		}
+		e.Env = append(e.Env, "TALOS_HUMAN_MERGE="+ids.String())
 	}
 	if len(f.qaPending) > 0 {
 		var ended strings.Builder

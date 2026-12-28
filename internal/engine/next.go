@@ -329,6 +329,9 @@ func (e *Engine) handoffProven(ctx context.Context, state *router.State, policy 
 	if check, err := s.mapping(ctx, state, policy); err != nil || !check.OK {
 		return false
 	}
+	if owed, _, err := s.intake(ctx, state, policy); err != nil || owed != "" {
+		return false
+	}
 	out, err := e.Gate.Do(ctx, "pr-head", []string{n}, nil)
 	return err == nil && strings.TrimRight(string(out), "\n") == pr.Head
 }
@@ -670,8 +673,77 @@ func (s *routeSpec) mapping(ctx context.Context, state *router.State, policy *ro
 	return check, nil
 }
 
+// usable judges the spec of an issue whose spec stages were skipped, where the
+// question is not only whether a posted mapping parses but whether QA could use
+// the spec at all. A failed read is an error, never an unusable spec.
+func (s *routeSpec) usable(ctx context.Context, qa bool) (criteria.SpecCheckResult, error) {
+	doc, err := s.document(ctx)
+	if err != nil {
+		return criteria.SpecCheckResult{}, err
+	}
+	text, err := criteria.SpecText(doc)
+	if err != nil {
+		return criteria.SpecCheckResult{}, &router.Stop{Reason: router.StopStateUnavailable}
+	}
+	if check := criteria.SpecCheck([]byte(text)); !check.OK && (qa || check.Slug == criteria.SlugCriteriaMissing) {
+		return check, nil
+	}
+	spec := (&criteria.Engine{Client: s.e.Gate}).SpecUsable(ctx, strconv.Itoa(s.issue), doc, !qa)
+	switch {
+	case ctx.Err() != nil:
+		return criteria.SpecCheckResult{}, ctx.Err()
+	case spec.Why == "":
+		return criteria.SpecCheckResult{OK: true}, nil
+	case strings.HasPrefix(spec.Why, "batch members unreadable"):
+		return criteria.SpecCheckResult{}, &router.Stop{Reason: router.StopStateUnavailable}
+	}
+	return criteria.SpecCheckResult{Slug: router.WaitSpecFault, Reason: spec.Why}, nil
+}
+
+// intake is the spec stage that the issue of an open PR still owes: the
+// validator while it is only ready, else the PM. It is empty when the issue is
+// past its intake, has a spec QA can use, or has neither stage in its flow.
+func (s *routeSpec) intake(ctx context.Context, state *router.State, policy *router.StagePolicy) (string, criteria.SpecCheckResult, error) {
+	var check criteria.SpecCheckResult
+	label := ""
+	for _, p := range state.PRs {
+		if p.N == s.pr {
+			label = p.Intake
+		}
+	}
+	if label == "" {
+		return "", check, nil
+	}
+	qa, err := s.qaApplies(ctx, state, policy)
+	if err != nil {
+		return "", check, err
+	}
+	if check, err = s.usable(ctx, qa); err != nil || check.OK {
+		return "", check, err
+	}
+	stages := []string{router.StagePM}
+	if label == router.ReadyLabel {
+		stages = []string{router.StageValidator, router.StagePM}
+	}
+	for _, stage := range stages {
+		on, err := policy.StageApplies(stage, s.doc)
+		if err != nil {
+			return "", check, &router.Stop{Reason: router.StopStateUnavailable}
+		}
+		if on {
+			return stage, check, nil
+		}
+	}
+	return "", check, nil
+}
+
+// refusalLine can be quoted in a comment: it never carries a marker.
+func refusalLine(check criteria.SpecCheckResult) string {
+	return strings.ReplaceAll(check.Line(), "<!--", "<!- -")
+}
+
 func (s *routeSpec) repair(ctx context.Context, policy *router.StagePolicy, check criteria.SpecCheckResult) (router.Action, error) {
-	decisionWarning(s.e.Warn, strings.ReplaceAll(check.Line(), "<!--", "<!- -"))
+	decisionWarning(s.e.Warn, refusalLine(check))
 	pm, err := policy.StageApplies(router.StagePM, s.doc)
 	if err != nil {
 		return router.Action{}, &router.Stop{Reason: router.StopStateUnavailable}
@@ -723,7 +795,30 @@ func (e *Engine) rewriteSpec(ctx context.Context, state *router.State, policy *r
 		return "", &router.Stop{Reason: router.StopStateUnavailable}
 	}
 	unread := router.Action{Kind: router.Wait, Reason: router.WaitSpecUnread, Issue: s.issue, PR: s.pr}
-	if compare {
+	owed := false
+	if compare && a.Stage != router.StageDeveloper {
+		// The PR does not stand in for the spec stages: without a spec there is
+		// nothing to review, test or merge it against. PM takes the repair
+		// shape, which leaves the work with this PR and not a new developer.
+		stage, check, err := s.intake(ctx, state, policy)
+		switch {
+		case err != nil && (provider.ExitCode(err) == 7 || ctx.Err() != nil):
+			return "", err
+		case err != nil && s.err == nil:
+			return "", &router.Stop{Reason: router.StopStateUnavailable}
+		case err != nil:
+			a, owed = unread, true
+		case stage == router.StageValidator:
+			decisionWarning(e.Warn, refusalLine(check))
+			a, owed = router.Action{Kind: router.Dispatch, Stage: stage, Issue: s.issue}, true
+		case stage == router.StagePM:
+			if a, err = s.repair(ctx, policy, check); err != nil {
+				return "", err
+			}
+			owed = true
+		}
+	}
+	if compare && !owed {
 		if err := s.compare(ctx); err != nil {
 			return "", err
 		}
@@ -741,7 +836,7 @@ func (e *Engine) rewriteSpec(ctx context.Context, state *router.State, policy *r
 			}
 		}
 	}
-	if a.Kind == router.Dispatch || a.Reason == router.WaitDraft {
+	if !owed && (a.Kind == router.Dispatch || a.Reason == router.WaitDraft) {
 		check, err := s.mapping(ctx, state, policy)
 		if err != nil {
 			if provider.ExitCode(err) == 7 || ctx.Err() != nil {

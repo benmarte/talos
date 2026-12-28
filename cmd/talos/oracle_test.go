@@ -204,7 +204,19 @@ type oracleHost struct {
 	writes  []string
 	unknown []string
 
-	more func(r *http.Request) (int, any) // the further answers of one test, 0 for none
+	base   string                                      // the default branch, main when empty
+	before func(r *http.Request, in []byte) (int, any) // the answers one test puts first, 0 for none
+	more   func(r *http.Request) (int, any)            // the further answers of one test, 0 for none
+
+	noAuto bool           // whether the repository refuses auto-merge
+	states map[int]string // the mergeable_state of a pull request, clean when missing
+}
+
+func (h *oracleHost) trunk() string {
+	if h.base == "" {
+		return "main"
+	}
+	return h.base
 }
 
 func (h *oracleHost) now() string {
@@ -263,22 +275,45 @@ func (h *oracleHost) view(n int) object {
 		sha = merged
 	}
 	delete(pr, "merged_head")
-	repo := object{"full_name": oracleRepo, "id": 1, "default_branch": "main", "owner": object{"login": "offline"}, "name": "widget"}
+	repo := object{"full_name": oracleRepo, "id": 1, "default_branch": h.trunk(), "owner": object{"login": "offline"}, "name": "widget"}
 	pr["head"] = object{"ref": branch, "sha": sha, "repo": repo, "label": "offline:" + branch, "user": object{"login": "offline"}}
-	pr["base"] = object{"ref": "main", "sha": h.tip("main"), "repo": repo, "label": "offline:main"}
+	pr["base"] = object{"ref": h.trunk(), "sha": h.tip(h.trunk()), "repo": repo, "label": "offline:" + h.trunk()}
+	if ref, ok := pr["base_ref"].(string); ok {
+		pr["base"].(object)["ref"] = ref
+		delete(pr, "base_ref")
+	}
 	pr["draft"] = pr["draft"] == true
 	pr["mergeable"], pr["mergeable_state"] = true, "clean"
+	if state := h.states[n]; state != "" {
+		pr["mergeable_state"] = state
+	}
+	if _, ok := pr["auto_merge"]; !ok {
+		pr["auto_merge"] = nil
+	}
 	if pr["merged_at"] == nil {
 		pr["merged"], pr["merged_at"], pr["merge_commit_sha"] = false, nil, nil
 	}
 	return pr
 }
 
+// seen lets the host's goroutines see what the test set, and the test what they
+// did: a process in between gives no such order.
+func (h *oracleHost) seen() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+}
+
 func (h *oracleHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
-	status, answer := h.serve(r, body)
+	status, answer := 0, any(nil)
+	if h.before != nil {
+		status, answer = h.before(r, body)
+	}
+	if status == 0 {
+		status, answer = h.serve(r, body)
+	}
 	if status == 0 && h.more != nil {
 		status, answer = h.more(r)
 	}
@@ -314,7 +349,10 @@ func (h *oracleHost) serve(r *http.Request, data []byte) (int, any) {
 		pool := object{"limit": 5000, "remaining": 4999, "reset": oracleEpoch + 3600}
 		return 200, object{"resources": object{"core": pool, "graphql": pool}}
 	case "/repos/" + oracleRepo:
-		return 200, object{"full_name": oracleRepo, "default_branch": "main", "allow_squash_merge": true, "permissions": object{"admin": true, "push": true}}
+		return 200, object{"full_name": oracleRepo, "default_branch": h.trunk(), "allow_squash_merge": true, "allow_auto_merge": !h.noAuto, "permissions": object{"admin": true, "push": true}}
+	}
+	if r.Method == "POST" && r.URL.Path == "/graphql" {
+		return h.graphql(data)
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/repos/"+oracleRepo+"/")
 	if !ok {
@@ -438,12 +476,12 @@ func (h *oracleHost) serve(r *http.Request, data []byte) (int, any) {
 		return 200, []object{}
 	case parts[0] == "pulls" && known && len(parts) == 2 && r.Method == "GET":
 		if strings.Contains(r.Header.Get("Accept"), "diff") {
-			return 200, h.git("diff", "main..."+h.view(n)["head"].(object)["sha"].(string)) + "\n"
+			return 200, h.git("diff", h.trunk()+"..."+h.view(n)["head"].(object)["sha"].(string)) + "\n"
 		}
 		return 200, h.view(n)
 	case parts[0] == "pulls" && known && len(parts) == 3 && parts[2] == "files" && r.Method == "GET":
 		list := []object{}
-		for name := range strings.Lines(h.git("diff", "--name-only", "main..."+h.view(n)["head"].(object)["sha"].(string))) {
+		for name := range strings.Lines(h.git("diff", "--name-only", h.trunk()+"..."+h.view(n)["head"].(object)["sha"].(string))) {
 			name = strings.TrimSpace(name)
 			list = append(list, object{"filename": name, "status": "added", "additions": 1, "deletions": 0, "changes": 1, "patch": "@@ -0,0 +1 @@\n+line"})
 		}
@@ -487,6 +525,50 @@ func (h *oracleHost) serve(r *http.Request, data []byte) (int, any) {
 	return 0, nil
 }
 
+// graphql answers the mutations that move a pull request in and out of draft and
+// that arm it. Like GitHub, it compares the head only when it arms.
+func (h *oracleHost) graphql(data []byte) (int, any) {
+	var in struct {
+		Query     string
+		Variables struct{ ID, Sha, Method string }
+	}
+	if json.Unmarshal(data, &in) != nil {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(in.Variables.ID, "PR_"))
+	if err != nil || h.issues[n] == nil {
+		return 0, nil
+	}
+	refuse := func(kind, message string) (int, any) {
+		return 200, object{"data": object{"enablePullRequestAutoMerge": nil},
+			"errors": []object{{"type": kind, "path": []string{"enablePullRequestAutoMerge"}, "message": message}}}
+	}
+	for name, draft := range map[string]bool{"convertPullRequestToDraft": true, "markPullRequestReadyForReview": false} {
+		if strings.Contains(in.Query, name) {
+			h.issues[n]["draft"] = draft
+			return 200, object{"data": object{name: object{"pullRequest": object{"isDraft": draft}}}}
+		}
+	}
+	switch {
+	case strings.Contains(in.Query, "enablePullRequestAutoMerge"):
+		head := h.tip(h.heads[n])
+		switch {
+		case h.noAuto:
+			return refuse("UNPROCESSABLE", "Auto merge is not allowed for this repository")
+		case in.Variables.Sha != head:
+			return refuse("UNPROCESSABLE", "Head sha didn't match the expected head sha")
+		case h.states[n] != "blocked":
+			return refuse("UNPROCESSABLE", "Pull request is in clean status")
+		}
+		h.issues[n]["auto_merge"] = object{"merge_method": strings.ToLower(in.Variables.Method)}
+		return 200, object{"data": object{"enablePullRequestAutoMerge": object{"pullRequest": object{"headRefOid": head, "autoMergeRequest": object{"enabledAt": h.now()}}}}}
+	case strings.Contains(in.Query, "disablePullRequestAutoMerge"):
+		h.issues[n]["auto_merge"] = nil
+		return 200, object{"data": object{"disablePullRequestAutoMerge": object{"pullRequest": object{"autoMergeRequest": nil}}}}
+	}
+	return 0, nil
+}
+
 func (h *oracleHost) page(query url.Values, list []object) (int, any) {
 	if page := query.Get("page"); page != "" && page != "1" {
 		return 200, []object{}
@@ -504,7 +586,7 @@ func (h *oracleHost) merge(n int, in object) (int, any) {
 	if pr["state"] != "open" {
 		return 405, object{"message": "Pull Request is not mergeable"}
 	}
-	base := h.tip("main")
+	base := h.tip(h.trunk())
 	tree := h.git("merge-tree", "--write-tree", base, head)
 	if strings.Contains(tree, "\n") || tree == "" {
 		return 405, object{"message": "Pull Request is not mergeable"}
@@ -514,7 +596,7 @@ func (h *oracleHost) merge(n int, in object) (int, any) {
 		args = append(args, "-p", head)
 	}
 	sha := h.git(args...)
-	h.git("update-ref", "refs/heads/main", sha, base)
+	h.git("update-ref", "refs/heads/"+h.trunk(), sha, base)
 	row := h.issues[n]
 	when := h.now()
 	row["state"], row["merged"], row["merged_at"], row["closed_at"], row["merge_commit_sha"], row["merged_head"] = "closed", true, when, when, sha, head
@@ -714,6 +796,7 @@ func (s *oracleSide) run(t *testing.T, args ...string) oracleResult {
 	cmd.WaitDelay = time.Second
 	var out, diag bytes.Buffer
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = s.dir, s.env, &out, &diag
+	s.host.seen()
 	_ = cmd.Run()
 	if ctx.Err() != nil {
 		t.Fatalf("%v did not stop\n%s\n%s", args, &out, &diag)

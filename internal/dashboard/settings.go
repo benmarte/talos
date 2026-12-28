@@ -38,7 +38,8 @@ type sessionInfo struct {
 	Managed  bool   `json:"managed"`
 }
 
-func (d *dashboard) authorized(r *http.Request) bool {
+// operator is true for a browser on this machine that had the key.
+func (d *dashboard) operator(r *http.Request) bool {
 	cookies := r.CookiesNamed(cookieName)
 	return len(cookies) == 1 && d.session != "" && subtle.ConstantTimeCompare([]byte(cookies[0].Value), []byte(d.session)) == 1
 }
@@ -67,6 +68,7 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 		}
 	}
 	d.runs.Home = home
+	d.door = newDoor(home)
 	global := filepath.Join(home, "talos.pipeline.json")
 	// A registry binding takes precedence. Never use a remote URL or arbitrary
 	// directory basename as the name of a projects.<slug> override.
@@ -139,13 +141,19 @@ func (d *dashboard) initSettings(ctx context.Context, opt Options) error {
 	handler := settings.HandlerOptions{
 		Authorized: d.authorized, AllowWrites: opt.AllowWrites,
 		Origins:   []string{"http://" + d.host, "http://" + d.localhost},
-		CSRFToken: func(*http.Request) string { return d.info.CSRF },
+		CSRFToken: d.csrf,
+		Away: func(r *http.Request) string {
+			if v := visitOf(r); v != nil && v.admin() {
+				return v.origin.URL
+			}
+			return ""
+		},
 	}
 	d.editor, err = settings.NewHandler(store, handler)
 	if err != nil {
 		return err
 	}
-	handler.BasePath = "/api/settings"
+	handler.BasePath, handler.Away = "/api/settings", nil
 	d.settings, err = settings.NewHandler(store, handler)
 	return err
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benmarte/talos/internal/config"
 )
@@ -221,6 +222,99 @@ func TestGitHubUnverified(t *testing.T) {
 				t.Fatalf("calls=%d: %v", calls, err)
 			}
 		})
+	}
+}
+
+// GitHub gives up on a query now and then with HTTP 200 and an untyped error.
+// The read is repeated a bounded number of times; a write never is.
+func TestGitHubTransientAnswers(t *testing.T) {
+	const (
+		message = `{"message":"Something went wrong while executing your query on 2026-12-27T00:00:00Z. Please include fixture when reporting this issue."}`
+		gone    = `{"data":null,"errors":[` + message + `]}`
+		limited = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"fixture"}]}`
+		inPlace = `[{"id":"M","project":{"id":"P"},"fieldValueByName":{"field":{"id":"F"},"optionId":"O"}}]`
+	)
+	found, shown := page(matching, lastPage), page(inPlace, lastPage)
+	for _, tc := range []struct {
+		name    string
+		answers string // one letter for the kind of each request: read, add, set
+		replies []string
+		want    string // empty for a verified move
+	}{
+		{"read recovers", "rrs", []string{gone, found, moved}, ""},
+		{"read recovers on its last try", "rrr", []string{gone, gone, shown}, ""},
+		{"read never recovers", "rrr", []string{gone, gone, gone}, "did not finish"},
+		{"partial data is not used", "rrs", []string{`{"errors":[` + message + `],` + shown[1:], found, moved}, ""},
+		{"rate limit is not repeated", "r", []string{limited}, "rate limited"},
+		{"mixed errors are not repeated", "r", []string{`{"data":null,"errors":[` + message + `,{"message":"fixture"}]}`}, "unverified"},
+		{"typed error is not repeated", "r", []string{strings.Replace(gone, `{"message"`, `{"type":"INTERNAL","message"`, 1)}, "unverified"},
+		{"empty answer is not repeated", "r", []string{`{"data":null}`}, "unverified"},
+		{"write landed", "rsr", []string{found, gone, shown}, ""},
+		{"write did not land", "rsr", []string{found, gone, found}, "did not finish"},
+		{"another card in the column", "rsr", []string{found, gone, strings.Replace(shown, `"id":"M"`, `"id":"N"`, 1)}, "did not finish"},
+		{"write unknown and unread", "rsrrr", []string{found, gone, gone, gone, gone}, "did not finish"},
+		{"addition is not followed by an edit", "ra", []string{page("[]", lastPage), gone}, "did not finish"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fixture(t, githubConfig)
+			if len(b.pauses) == 0 {
+				t.Fatal("a read GitHub gave up on is never repeated")
+			}
+			b.pauses = make([]time.Duration, 2)
+			asked := ""
+			b.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				var q struct{ Query string }
+				if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case strings.Contains(q.Query, "addProjectV2ItemByContentId"):
+					asked += "a"
+				case strings.Contains(q.Query, "updateProjectV2ItemFieldValue"):
+					asked += "s"
+				default:
+					asked += "r"
+				}
+				if !strings.HasPrefix(tc.answers, asked) {
+					t.Fatalf("requests %s, want %s", asked, tc.answers)
+				}
+				return response(tc.replies[len(asked)-1])
+			})
+			err := b.Move(t.Context(), 3, "Blocked")
+			if asked != tc.answers {
+				t.Fatalf("requests %s, want %s: %v", asked, tc.answers, err)
+			}
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture")) {
+				t.Fatalf("error %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// whenClosed runs a function once the answer has been read.
+type whenClosed struct {
+	io.Reader
+	done func()
+}
+
+func (b whenClosed) Close() error {
+	b.done()
+	return nil
+}
+
+func TestGitHubTransientWaitEndsWithTheContext(t *testing.T) {
+	b := fixture(t, githubConfig)
+	b.pauses = []time.Duration{time.Hour}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	b.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		body := strings.NewReader(`{"data":null,"errors":[{"message":"` + gaveUp + `."}]}`)
+		return &http.Response{StatusCode: 200, Body: whenClosed{body, cancel}}, nil
+	})
+	if err := b.Move(ctx, 3, "Blocked"); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("calls=%d: %v", calls, err)
 	}
 }
 

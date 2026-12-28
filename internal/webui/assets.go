@@ -30,7 +30,17 @@ var MapCSS string
 var LiveCSS string
 
 //go:embed mission.css
-var MissionCSS string
+var missionCSS string
+
+//go:embed lanes.css
+var lanesCSS string
+
+//go:embed below.css
+var belowCSS string
+
+// MissionCSS is v0.29.0's sheet, unchanged, with native's Lanes panel after it and
+// what keeps the tables of the earlier layout inside a phone's width.
+var MissionCSS = missionCSS + strings.TrimSuffix(lanesCSS, "\n") + strings.TrimSuffix(belowCSS, "\n")
 
 //go:embed served.css
 var ServedCSS string
@@ -49,6 +59,31 @@ var MenuJS string
 
 //go:embed live.js
 var LiveJS string
+
+// The pages that v0.29.0 does not have: sign-in, the own account and Access.
+//
+//go:embed access.css
+var AccessCSS string
+
+//go:embed access.js
+var AccessJS string
+
+//go:embed people.js
+var PeopleJS string
+
+// SessionJS takes a page away when the sign-in that it was made for is over.
+//
+//go:embed session.js
+var SessionJS string
+
+//go:embed history.js
+var HistoryJS string
+
+//go:embed history.css
+var HistoryCSS string
+
+//go:embed history.html
+var HistoryBody string
 
 // LiveReadOnlyJS is LiveJS for a page that offers no lane controls: without the
 // handler of the stop buttons, its request and its token. The page itself never

@@ -140,6 +140,9 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 	if r.Method == "GET" && r.URL.Path == "/user" {
 		return 200, user
 	}
+	if r.Method == "GET" && r.URL.Path == "/repos/example/project" {
+		return 200, offlineObject{"full_name": "example/project", "allow_auto_merge": true}
+	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/repos/example/project/")
 	if !ok {
 		return 0, nil

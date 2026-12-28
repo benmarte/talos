@@ -107,7 +107,7 @@ func (o Options) startPage() (string, string) {
 }
 
 func pageQuery(path string) bool {
-	return path == "/changed" || path == "/picker" || path == "/json" || strings.HasPrefix(path, "/agent/")
+	return historyRoute(path) || path == "/changed" || path == "/picker" || path == "/json" || strings.HasPrefix(path, "/agent/")
 }
 
 func remoteQuery(r *http.Request) bool {
@@ -123,6 +123,10 @@ func remoteQuery(r *http.Request) bool {
 
 var assets = map[string]struct{ kind, body string }{
 	"/style.css":   {"text/css", webui.SettingsCSS + webui.MissionCSS + webui.ServedCSS},
+	"/access.css":  {"text/css", webui.AccessCSS},
+	"/access.js":   {"text/javascript", webui.AccessJS},
+	"/people.js":   {"text/javascript", webui.PeopleJS},
+	"/session.js":  {"text/javascript", webui.SessionJS},
 	"/favicon.svg": {"image/svg+xml", webui.Favicon},
 	"/menus.js":    {"text/javascript", webui.MenuJS},
 	"/ui.js":       {"text/javascript", webui.SharedJS},
@@ -151,17 +155,7 @@ func (d *dashboard) mapSlug(page string) string {
 func (d *dashboard) publicPage(w http.ResponseWriter, r *http.Request, remote bool) bool {
 	path := r.URL.Path
 	if asset, ok := assets[path]; ok {
-		if remote || !d.info.Writable {
-			switch path {
-			case "/app.js": // the editor's script
-				w.WriteHeader(404)
-				return true
-			case "/live.js":
-				asset.body = webui.LiveReadOnlyJS
-			}
-		}
-		w.Header().Set("Content-Type", asset.kind+"; charset=utf-8")
-		io.WriteString(w, asset.body)
+		d.asset(w, r, asset.kind, asset.body, remote || !d.info.Writable)
 		return true
 	}
 	switch {
@@ -178,9 +172,13 @@ func (d *dashboard) publicPage(w http.ResponseWriter, r *http.Request, remote bo
 				w.WriteHeader(404)
 				return true
 			}
+			if !d.seesProject(r, slug) {
+				w.WriteHeader(404)
+				return true
+			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(map[string]string{"stamp": d.liveStamp(r.Context(), slug, remote)})
+		json.NewEncoder(w).Encode(map[string]string{"stamp": d.stampFor(r.Context(), r, slug, remote)})
 	case strings.HasPrefix(path, "/map/"):
 		d.projectPage(w, r, d.mapSlug(path), remote)
 	default:
@@ -189,9 +187,23 @@ func (d *dashboard) publicPage(w http.ResponseWriter, r *http.Request, remote bo
 	return true
 }
 
+func (d *dashboard) asset(w http.ResponseWriter, r *http.Request, kind, body string, plain bool) {
+	if plain {
+		switch r.URL.Path {
+		case "/app.js", "/people.js": // the editor's scripts
+			w.WriteHeader(404)
+			return
+		case "/live.js":
+			body = webui.LiveReadOnlyJS
+		}
+	}
+	w.Header().Set("Content-Type", kind+"; charset=utf-8")
+	io.WriteString(w, body)
+}
+
 // Only native renderers reach this path. Saved files never receive a nonce,
 // a CSRF token, an event stream or permission to submit a form.
-func (d *dashboard) document(w http.ResponseWriter, body string, remote bool, stream string) {
+func (d *dashboard) document(w http.ResponseWriter, r *http.Request, body string, remote bool, stream string) {
 	nonce := token()
 	forms := "'none'"
 	attrs := ""
@@ -205,11 +217,29 @@ func (d *dashboard) document(w http.ResponseWriter, body string, remote bool, st
 			// /profile and /shutdown refuse that. This policy names the origin
 			// to this server alone; other sites still get no referrer.
 			w.Header().Set("Referrer-Policy", "same-origin")
-			attrs += ` data-csrf="` + d.info.CSRF + `"`
+			attrs += ` data-csrf="` + d.csrf(r) + `"`
 			for _, path := range []string{"/profile", "/shutdown"} {
 				tag := `<form method="post" action="` + path + `">`
-				body = strings.ReplaceAll(body, tag, tag+`<input type="hidden" name="csrf_token" value="`+d.info.CSRF+`">`)
+				body = strings.ReplaceAll(body, tag, tag+`<input type="hidden" name="csrf_token" value="`+d.csrf(r)+`">`)
 			}
+		}
+	}
+	if d.info.Writable && !remote && (!d.local(r) || d.exposed()) {
+		body = peopleTab(body)
+		if r.URL.Path == "/global" && strings.Contains(body, "<main") {
+			at := strings.Index(body, "<main")
+			at += strings.IndexByte(body[at:], '>') + 1
+			body = body[:at] + peoplePanel + body[at:]
+			if d.local(r) {
+				body = strings.Replace(body, "</head>", accessStyle+"</head>", 1)
+			}
+		}
+	}
+	if v := visitOf(r); v != nil {
+		body = awayPage(body, v)
+		if v.who != nil {
+			forms = "'self'" // the button Sign out
+			w.Header().Set("Referrer-Policy", "same-origin")
 		}
 	}
 	body = strings.Replace(body, "<body", "<body"+attrs, 1)
@@ -238,13 +268,16 @@ func (d *dashboard) pageTime() time.Time {
 func (d *dashboard) fleetPage(w http.ResponseWriter, r *http.Request, remote bool) {
 	ctx := r.Context()
 	now := d.pageTime()
-	stamp := d.liveStamp(ctx, "", remote)
-	entries, err := projectmap.MissionEntries(d.runs.Home)
+	stamp := d.stampFor(ctx, r, "", remote)
+	entries, err := d.entries(r)
 	opt := mission.Options{Home: d.runs.Home, ServerRoot: d.projects.root, Env: d.projects.env, Now: now, Live: true, Writable: d.info.Writable && !remote, Remote: remote, Entries: entries}
 	if !remote {
 		opt.Shared = d.shared(ctx, now)
 	}
 	tabs := []webui.Tab{{Label: "Fleet", Href: "/", Active: true}}
+	if opt.History = d.historyLinks(r, remote); opt.History {
+		tabs = append(tabs, webui.Tab{Label: "Run history", Href: "/history"})
+	}
 	var picker, app, banner, editor string
 	if !remote && d.projects.store != nil {
 		files, problems := d.projects.store.FleetFiles(ctx, d.pageEnv(""))
@@ -276,8 +309,12 @@ func (d *dashboard) fleetPage(w http.ResponseWriter, r *http.Request, remote boo
 	deck := mission.Build(ctx, opt)
 	header := webui.Mark(webui.Brand, "brand") + webui.Mark(picker, "switcher") + webui.Mark(webui.Tabs(tabs...), "tabs") + `<span id="status" role="status"></span>` + deck.HeaderExtras() + webui.Mark(webui.ThemeToggle, "theme")
 	legacy := d.legacyFleet(entries, now, remote, opt.Writable)
-	page := `<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Talos projects</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script src="/live.js" defer></script><script src="/ui.js" defer></script><script src="/menus.js" defer></script>` + app + `</head><body` + editor + ` data-stamp="` + html.EscapeString(stamp) + `"><header class="top" data-part="header">` + header + `</header>` + banner + `<ul id="messages"></ul>` + deck.Fleet(legacy) + `<div id="toast" role="status"></div></body></html>`
-	d.document(w, page, remote, "/api/fleet")
+	fleet := deck.Fleet(legacy)
+	if v := visitOf(r); v != nil {
+		fleet = awayFleet(fleet, v)
+	}
+	page := `<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Talos projects</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script src="/live.js" defer></script><script src="/ui.js" defer></script><script src="/menus.js" defer></script>` + app + `</head><body` + editor + ` data-stamp="` + html.EscapeString(stamp) + `"><header class="top" data-part="header">` + header + `</header>` + banner + `<ul id="messages"></ul>` + fleet + `<div id="toast" role="status"></div></body></html>`
+	d.document(w, r, page, remote, "/api/fleet")
 }
 
 func (d *dashboard) editorPage(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +363,7 @@ func (d *dashboard) editorPage(w http.ResponseWriter, r *http.Request) {
 		refuse(w, 404)
 		return
 	}
-	d.document(w, page, false, "")
+	d.document(w, r, page, false, "")
 }
 
 func (d *dashboard) choices(q string, fleet bool, entries map[string]mission.Entry) *settings.PickerList {

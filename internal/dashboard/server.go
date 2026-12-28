@@ -2,6 +2,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -41,8 +42,12 @@ type dashboard struct {
 	projects        projectAccess
 	unlisted        *settings.Project // this checkout, when only its remote names it
 	info            sessionInfo
+	door            *door
+	public          publicCache
 	runs            control.Store
 	stamps          stampCache
+	past            pastRuns
+	waiting         patience
 	owner           *uiOwner
 	cancel          context.CancelCauseFunc
 }
@@ -141,6 +146,13 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 	} else {
 		d.bootstrap = token()
 	}
+	if state, err := d.door.store.State(); err != nil {
+		if opt.Warn != nil && !opt.Service {
+			fmt.Fprintln(out, "ui: the dashboard answers on this machine only:", err)
+		}
+	} else if state.Config.URL != "" {
+		opt.Env = append(opt.Env, "TALOS_SETTINGS_IDLE_S=")
+	}
 	if d.unlisted != nil {
 		opt.repair = "/project/" + d.unlisted.Slug
 	}
@@ -158,7 +170,8 @@ func Serve(ctx context.Context, addr string, logPath string, out io.Writer, opt 
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       30 * time.Second,
-		MaxHeaderBytes:    8 << 10,
+		// A signed assertion of a trusted proxy can take half of this.
+		MaxHeaderBytes: 32 << 10,
 	}
 	defer srv.Close()
 	done := make(chan error, 1)
@@ -203,13 +216,42 @@ func refuse(w http.ResponseWriter, status int) {
 }
 
 func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if draws(r) {
+		d.inTime(d.reader(r), w, r, d.serve)
+		return
+	}
+	d.serve(w, r)
+}
+
+func (d *dashboard) serve(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	privacy(h)
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	origins := r.Header.Values("Origin")
-	if err != nil || !peer.Addr().IsLoopback() || (r.Host != d.host && r.Host != d.localhost) ||
-		len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+r.Host) {
+	if err != nil || !peer.Addr().IsLoopback() {
 		refuse(w, http.StatusForbidden)
+		return
+	}
+	if r.Host != d.host && r.Host != d.localhost {
+		if at, state := d.door.away(r); at != nil {
+			d.serveAway(w, r, at, state)
+			return
+		}
+		refuse(w, http.StatusForbidden)
+		return
+	}
+	// From here on it is the address of this machine's own browser. The key and
+	// the cookie decide, and a request that a proxy passed on is none of its.
+	origins := r.Header.Values("Origin")
+	if relayed(r.Header) || len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+r.Host) {
+		refuse(w, http.StatusForbidden)
+		return
+	}
+	if rt := findRoute(r.URL.Path); rt == nil || !rt.local {
+		d.unknown(w, r)
+		return
+	}
+	if r.URL.Path == "/local" {
+		d.localKey(w, r)
 		return
 	}
 	if r.URL.Path == "/shutdown" {
@@ -218,11 +260,11 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !d.info.Writable && editorRoute(r.URL.Path) {
 		// A read-only dashboard has no editor: not a disabled one, none.
-		status := http.StatusForbidden
 		if r.Method == http.MethodGet && d.authorized(r) {
-			status = http.StatusNotFound
+			refuse(w, http.StatusNotFound)
+		} else {
+			d.refuseLocal(w, r)
 		}
-		refuse(w, status)
 		return
 	}
 	switch r.URL.Path {
@@ -235,6 +277,10 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/stop-lane" {
 		d.stopLane(w, r)
+		return
+	}
+	if rt := findRoute(r.URL.Path); rt.post { // the changes of the page Access
+		d.peopleRoute(w, r)
 		return
 	}
 	if d.settings != nil && strings.HasPrefix(r.URL.Path, "/api/settings/") {
@@ -258,22 +304,27 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		file, saved := strings.CutPrefix(r.URL.Path, "/map/")
 		project, isProject := strings.CutPrefix(r.URL.Path, "/project/")
 		if (r.URL.Path != "/" && r.URL.Path != "/global" && !(isProject && projectName(project)) && !(isMap && projectName(slug)) && !(saved && mapFile(file))) || !ok || d.bootstrap == "" || subtle.ConstantTimeCompare([]byte(value), []byte(d.bootstrap)) != 1 {
-			refuse(w, http.StatusForbidden)
+			d.refuseLocal(w, r)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{
-			Name: cookieName, Value: d.session, Path: "/",
-			HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		})
+		if d.exposed() {
+			d.keyPage(w)
+			return
+		}
+		d.setLocalCookie(w)
 		h.Set("Location", r.URL.EscapedPath())
 		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
 	if !d.authorized(r) {
-		refuse(w, http.StatusForbidden)
+		d.refuseLocal(w, r)
 		return
 	}
-	if d.publicPage(w, r, false) {
+	if historyRoute(r.URL.Path) {
+		d.serveHistory(w, r)
+		return
+	}
+	if d.publicPage(w, r, false) || d.peopleRoute(w, r) {
 		return
 	}
 	switch r.URL.Path {
@@ -282,16 +333,11 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/picker":
 		d.searchPicker(w, r)
 	case "/api/projects":
-		d.listProjects(w)
+		d.listProjects(w, r)
 	case "/api/runs":
 		d.visibleRuns(w)
 	case "/api/session":
-		h.Set("Content-Type", "application/json; charset=utf-8")
-		info := d.info
-		if !info.Writable {
-			info.CSRF = ""
-		}
-		json.NewEncoder(w).Encode(info)
+		d.aboutSession(w, r)
 	case "/api/events", "/api/fleet":
 		d.stream(w, r)
 	default:
@@ -301,7 +347,7 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(404)
 				return
 			}
-			d.streamFrom(w, r, path, nil)
+			d.streamFrom(w, r, path, nil, false)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/project/") || strings.HasPrefix(r.URL.Path, "/agent/") {
@@ -322,10 +368,10 @@ func editorRoute(path string) bool {
 	switch path {
 	case "/global", "/json", "/json/check", "/json/move", "/save", "/link", "/profile", "/picker",
 		"/add", "/forget", "/choose-folder", "/api/projects/add", "/api/projects/forget", "/api/projects/choose",
-		"/stop-lane", "/api/runs":
+		"/stop-lane", "/api/runs", "/access":
 		return true
 	}
-	for _, prefix := range []string{"/project/", "/agent/", "/api/settings/"} {
+	for _, prefix := range []string{"/project/", "/agent/", "/api/settings/", "/access/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -348,13 +394,22 @@ func validCursor(id string) bool {
 }
 
 func (d *dashboard) stream(w http.ResponseWriter, r *http.Request) {
-	d.streamFrom(w, r, d.logPath, nil)
+	d.streamFrom(w, r, d.logPath, nil, false)
+}
+
+func (d *dashboard) aboutSession(w http.ResponseWriter, r *http.Request) {
+	info := d.info
+	info.CSRF = d.csrf(r)
+	if !info.Writable {
+		info.CSRF = ""
+	}
+	answerJSON(w, info)
 }
 
 // streamFrom sends until the reader leaves or the server stops. With remote, the
-// sign-in of a visitor on the second listener, it also ends when that is over,
-// and leaves out the names that the remote pages leave out.
-func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path string, remote *signIn) {
+// sign-in of somebody who is not at this machine, it also ends when that is over.
+// plain leaves out the names that the read-only pages leave out.
+func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path string, remote lease, plain bool) {
 	after := r.Header.Get("Last-Event-ID")
 	if len(r.Header.Values("Last-Event-ID")) > 1 || !validCursor(after) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -365,7 +420,7 @@ func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path stri
 	var updates <-chan events.Update
 	var fleet <-chan []byte
 	if r.URL.Path == "/api/fleet" {
-		snapshots, unsubscribe := d.fleet.join(remote != nil)
+		snapshots, unsubscribe := d.fleet.join(plain)
 		if snapshots == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -394,6 +449,7 @@ func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path stri
 	// Whatever woke the loop, nothing is written once the sign-in is over.
 	over := func() bool { return remote != nil && remote.over() }
 	var err error
+	var last []byte
 	for {
 		select {
 		case <-ctx.Done():
@@ -413,12 +469,19 @@ func (d *dashboard) streamFrom(w http.ResponseWriter, r *http.Request, path stri
 			if over() || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
 				return
 			}
+			if visitOf(r).limited() {
+				if snapshot = d.fleetFrame(r, snapshot); bytes.Equal(snapshot, last) {
+					rc.SetWriteDeadline(time.Time{})
+					continue
+				}
+				last = snapshot
+			}
 			_, err = w.Write(snapshot)
 		case update, ok := <-updates:
 			if !ok || over() || rc.SetWriteDeadline(time.Now().Add(writeTimeout)) != nil {
 				return
 			}
-			if remote != nil {
+			if plain {
 				update.Event = remoteEvent(update.Event)
 			}
 			err = writeUpdate(w, update)

@@ -41,6 +41,7 @@ type Board struct {
 
 	project int64
 	pages   int
+	pauses  []time.Duration // before each repeat of a read GitHub gave up on
 }
 
 var errConfig = errors.New("board: invalid configuration")
@@ -108,6 +109,7 @@ func New(dir string, env []string, c *config.Config, client *provider.Client) (*
 		http: http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
+		pauses: []time.Duration{time.Second, 3 * time.Second},
 	}
 	switch host {
 	case "gitlab", "file": // no board integration

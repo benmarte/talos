@@ -145,7 +145,7 @@ func (d *Deck) HeaderExtras() string {
 	return `<span data-piece="meta"><span class="meta">updated ` + d.opt.Now.Format("02 Jan 15:04") + `</span></span>` + d.LanesChip()
 }
 func (d *Deck) sharedParts() string {
-	return d.hero() + d.kpis() + d.pipeline() + d.lanesHTML() + d.needs() + d.throughput() + d.tokensHTML() + d.gates() + d.quality()
+	return d.hero() + d.kpis() + d.pipeline() + d.lanesHTML() + d.side() + d.throughput() + d.tokensHTML() + d.gates() + d.quality()
 }
 
 // Run details can also occur in free text (a block summary, for example).
@@ -291,7 +291,7 @@ func (d *Deck) kpis() string {
 		status, note = "live", strings.Join(order, ", ")
 	case waits > 0:
 		status, note = "waiting CI", plural(waits, "issue")+" waiting for CI"
-	case d.running:
+	case d.running || len(d.loose) > 0:
 		status, note = "live", "a run is going without a lane"
 	}
 	oldest, reason := "", "nothing is blocked"

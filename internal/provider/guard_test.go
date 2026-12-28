@@ -34,6 +34,8 @@ func (q queuedLanding) RemoteTip(context.Context, string) (string, error) {
 
 func (q queuedLanding) Do(ctx context.Context, verb string, args []string, input []byte) ([]byte, error) {
 	switch verb {
+	case "auto-merge-allowed":
+		return []byte("allowed"), nil
 	case "batch-members":
 		return nil, nil
 	case "view-issue":

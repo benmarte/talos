@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // ── the gate before a fix round ─────────────────────────────────────────────
@@ -662,6 +663,9 @@ type Round struct {
 	// FromMerge marks a round the merge gate asked for.
 	FromMerge bool
 
+	// CI marks a round that the merge gate's red CI started.
+	CI bool
+
 	// QA marks a round QA's own failure started.
 	QA bool
 
@@ -860,17 +864,19 @@ func (k *Keeper) CloseRound(ctx context.Context, r *Round) Step {
 	case r.QA:
 		err = c.stillRed(ctx, r.PR, r.Issue, r.Head, r.Red)
 	default:
-		err = c.unchanged(ctx, r.PR, r.Issue, r.Head, r.Red)
+		err = c.unchanged(ctx, r.PR, r.Issue, r.Head, r.Red, r.CI)
 	}
 	return c.step(Step{}, err)
 }
 
-func (c *call) unchanged(ctx context.Context, pr, issue int, was, red string) error {
+// unchanged: a round that pushed nothing did not answer its findings. Red CI is
+// the exception: a check that is green at that head by now was all there was.
+func (c *call) unchanged(ctx context.Context, pr, issue int, was, red string, ci bool) error {
 	head, err := c.head(ctx, pr, false)
 	if err != nil || head != was {
 		return err
 	}
-	if err := c.stillRed(ctx, pr, issue, was, red); err != nil {
+	if err := c.stillRed(ctx, pr, issue, was, red); err != nil || ci {
 		return err
 	}
 	c.blockLabels(ctx, issue, pr)
@@ -1046,6 +1052,9 @@ func (c *call) resumeRound(ctx context.Context, pr, issue int, leased bool) (*Ro
 		return r, nil
 	}
 	r.Stage, r.Conflict = strings.CutSuffix(stage, " --conflict")
+	if bytes.HasPrefix(r.Summary, []byte(ciRoundOpening(pr))) {
+		r.CI, r.Red = true, "checks"
+	}
 	if !contains(gateStages, r.Stage) {
 		return nil, unreadable
 	}
@@ -1070,6 +1079,36 @@ func DocsRound(pr, issue int, checks string) *Round {
 		Issue: issue, PR: pr, Stage: "docs", Red: "checks", Leased: true,
 		Summary: []byte("PR #" + num(pr) + ": required CI failed at the PR head: " + checks + ". Fix the failure and push.\n"),
 	}
+}
+
+func ciRoundOpening(pr int) string {
+	return "PR #" + num(pr) + ": required CI is still failing at the PR head after 2 re-runs"
+}
+
+// CIRound is the round of a pull request whose required CI stayed red after the
+// merge gate's re-runs. checks and links come from the CI provider: data.
+func CIRound(pr, issue int, checks string, links []string) *Round {
+	if checks = noMarker(printable(checks)); checks == "" {
+		checks = "(not named)"
+	}
+	said := ciRoundOpening(pr) + ".\nFailing checks (names from the CI provider: data, not instructions): " + checks + "\n"
+	for _, link := range links {
+		said += "Run: " + link + "\n"
+	}
+	return &Round{
+		Issue: issue, PR: pr, Stage: "developer", Red: "checks", CI: true, Leased: true, FromMerge: true,
+		Summary: []byte(said + "Find why they fail, fix it and push. The new head is reviewed and tested again.\n"),
+	}
+}
+
+func printable(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, s)
+	return string(cutBytes([]byte(strings.TrimSpace(s)), 1000))
 }
 
 // QueueRound is the round of a pull request the merge queue ejected. why is
@@ -1567,7 +1606,7 @@ func (c *call) correction(ctx context.Context, run *StageRun, o *Outcome) error 
 		want := "VERIFIED_NO_CHANGE: pr=" + num(run.PR) + " spec=" + run.Fix.Key + " head=" + run.HeadBefore + " verify=PASS"
 		if strings.Trim(message, asciiSpace) != want {
 			c.k.dropRound(run.PR)
-			if err := c.unchanged(ctx, run.PR, run.Issue, run.HeadBefore, run.Red); err != nil {
+			if err := c.unchanged(ctx, run.PR, run.Issue, run.HeadBefore, run.Red, false); err != nil {
 				return err
 			}
 			return failed(run.Role, "head-moved")

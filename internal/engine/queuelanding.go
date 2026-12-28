@@ -114,7 +114,8 @@ func (q queueLanding) Land(ctx context.Context, req queue.LandRequest) queue.Lan
 		out.Outcome = queue.LandHeld
 	case landing.OutcomeRefused, landing.OutcomeNotMerged:
 		out.Outcome = queue.LandRefused
-		if r.Pending || r.Reason == "batch-members-unreadable" || r.Reason == "landing-interrupted" || r.Reason == "landing-lock-unavailable" {
+		if r.Pending || r.Reason == "batch-members-unreadable" || r.Reason == "landing-interrupted" || r.Reason == "landing-lock-unavailable" ||
+			r.Reason == "human-merge" || r.Reason == "merge-policy-unread" {
 			out.Outcome = queue.LandHeld
 		}
 	case landing.OutcomeRateLimited:

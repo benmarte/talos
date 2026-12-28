@@ -338,6 +338,12 @@ func LivePage(ctx context.Context, home, slug string, env []string, remote, writ
 	if err != nil {
 		return nil, err
 	}
+	return LivePageOf(ctx, home, slug, entries, env, remote, writable, writable && !remote, stamp, shared)
+}
+
+// LivePageOf is LivePage for somebody who may see only entries: the page names
+// no other project, in its menu of projects or anywhere else.
+func LivePageOf(ctx context.Context, home, slug string, entries map[string]mission.Entry, env []string, remote, writable, history bool, stamp string, shared []mission.SharedLane) ([]byte, error) {
 	entry, ok := entries[slug]
 	if !ok || entry.File == "" || !filepath.IsAbs(entry.Root) {
 		return nil, ErrUnknown
@@ -387,7 +393,7 @@ func LivePage(ctx context.Context, home, slug string, env []string, remote, writ
 	if remote {
 		pg.Profile = ""
 	}
-	pg.Projects = entries
+	pg.Projects, pg.History = entries, history
 	return p.render(ctx, pg, env, writable && !remote, stamp, shared)
 }
 

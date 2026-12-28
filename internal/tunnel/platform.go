@@ -34,11 +34,15 @@ type operator struct {
 }
 
 func Run(ctx context.Context, args []string, home, root string, stdout, stderr io.Writer) int {
+	return newOperator(home, root, stdout, stderr).run(ctx, args)
+}
+
+func newOperator(home, root string, stdout, stderr io.Writer) *operator {
 	t := &operator{home: home, root: root, out: stdout, errOut: stderr, lookup: exec.LookPath,
 		http:  &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10},
 		alive: func(pid int) bool { return syscall.Kill(pid, 0) == nil }}
 	t.cloud = t.cloudflared
-	return t.run(ctx, args)
+	return t
 }
 
 const maxBytes = 4 << 20
@@ -273,7 +277,7 @@ func (t *operator) serviceInstructions(bin string, port int) {
 	} else {
 		fmt.Fprintln(t.out, "  sudo cloudflared service install")
 	}
-	fmt.Fprintf(t.out, "  talos ui --stop, then talos ui (or restart its service) so the dashboard opens port %d\n  talos tunnel verify\n", port)
+	fmt.Fprintf(t.out, "  talos ui --stop, then talos ui (or restart its service) so the dashboard answers on port %d\n  talos tunnel verify\n", port)
 }
 
 func restart() string {

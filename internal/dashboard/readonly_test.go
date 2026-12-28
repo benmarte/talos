@@ -213,7 +213,7 @@ func (f *liveFixture) ask(client *http.Client, method, address string, want int,
 
 // controls finds whatever changes something, or leads to a page that does.
 var (
-	controls   = regexp.MustCompile(`(?i)<(?:form|input|select|textarea)\b|\bdata-(?:csrf|stop|forget|add|link|files|gates|run|seen|project-file|switch-profile|choose-profile|stage-switch|action|op)\b(?:=|>)|href="/(?:global|project/|agent/|json|picker|#add)|(?:action|src|href)="/(?:app\.js|profile|shutdown|save|link|forget|add|stop-lane)|csrf|id="(?:add|unlinked|savebar|save|suggest)"|Global settings|Turn off|Stop lane|Stop now|Add a project|Remove from list|Private log|>Settings<|Run the queue|Runs start in a terminal|Run this project|profile-dd|/stop-lane`)
+	controls   = regexp.MustCompile(`(?i)<(?:form|input|select|textarea)\b|\bdata-(?:csrf|stop|forget|add|link|files|gates|run|seen|project-file|switch-profile|choose-profile|stage-switch|action|op)\b(?:=|>)|href="/(?:global|project/|agent/|json|picker|#add)|(?:action|src|href)="/(?:app\.js|profile|shutdown|save|link|forget|add|stop-lane)|csrf|id="(?:add|unlinked|savebar|save|suggest)"|Global settings|Turn off|Stop lane|Stop now|Stop after|mc-stop|Add a project|Remove from list|Private log|>Settings<|Run the queue|Runs start in a terminal|Run this project|profile-dd|/stop-lane`)
 	otherForms = regexp.MustCompile(`<button\b[^>]*>`)
 )
 
@@ -405,12 +405,17 @@ func TestWritableEditorKeepsItsControlsBesideTheRemoteView(t *testing.T) {
 	origin, local := f.serve(true)
 	fleet, _ := f.ask(local, "GET", origin+"/", 200, "", nil)
 	for _, want := range []string{`href="/global"`, webui.Gear, `src="/app.js"`, `data-csrf="`, `data-files="{`, `data-stop="now"`, `data-stop="graceful"`, `data-forget="acme/widget"`, `data-forget="acme/gone"`,
-		`id="add"`, `id="unlinked"`, `action="/shutdown"`, `href="/project/acme/widget">Settings</a>`, "Private log", "private log line", "Run the queue", "Runs start in a terminal"} {
+		`id="add"`, `id="unlinked"`, `action="/shutdown"`, `href="/project/acme/widget">Settings</a>`, "Stop after this stage", "Stop now…", `data-label="acme/widget #19 · QA"`, "1 live · 1 of 4 lanes held · 3 free", "Run the queue", "Runs start in a terminal"} {
 		if !strings.Contains(fleet, want) {
 			t.Errorf("the editor's Fleet lost %q", want)
 		}
 	}
 	page, _ := f.ask(local, "GET", origin+"/map/acme-widget.html", 200, "", nil)
+	for name, text := range map[string]string{"Fleet": fleet, "map": page} {
+		if strings.Contains(text, "Private log") || strings.Contains(text, "private log line") || strings.Contains(text, "run-control") || strings.Contains(text, ">operator<") || strings.Count(text, strings.Repeat("a", 32)) != 1 {
+			t.Errorf("the editor's %s shows a log, its place, an owner or a run ID outside the stop control", name)
+		}
+	}
 	for _, want := range []string{`href="/project/acme/widget"`, `data-switch-profile="slow"`, `action="/profile"`, `href="/global"`, `data-stop="now"`, `data-csrf="`, "Run the queue", "cd " + f.root} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the editor's map lost %q", want)

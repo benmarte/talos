@@ -83,6 +83,9 @@ func known(call string, want, got *oracleResult) {
 	// The hand-off comment has a marker, so that asking again does not repeat it.
 	got.writes = oracleHandoff.ReplaceAllString(got.writes, "")
 	got.host = oracleHandoff.ReplaceAllString(got.host, "")
+	// It says what is needed, in the words of report #1753.
+	got.writes = strings.ReplaceAll(got.writes, "all stages passed — needs a human merge", "all stages passed — ready for human merge")
+	got.host = strings.ReplaceAll(got.host, "all stages passed — needs a human merge", "all stages passed — ready for human merge")
 	// A run that a failed stage ended has its end in the log too.
 	got.events = oracleFailedEnd.ReplaceAllString(got.events, "")
 	// The driver also says on its output what a stage cost (AUDIT83, L1).

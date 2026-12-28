@@ -159,8 +159,22 @@
     lost = null;
   }
 
+  // A refusal, or being sent elsewhere to sign in, is an answer: whoever this page was made for may not see it
+  // any more. Only a server that does not answer leaves the page as it was.
+  const session = () => window.talosSession;  // on the pages of somebody who signed in
+  const refused = (answer) => answer.type === "opaqueredirect" || answer.status === 401 || answer.status === 403;
+  function leave() {
+    if (session()) session().leave();
+    else {
+      document.body.replaceChildren();
+      location.reload();
+    }
+    return new Promise(() => {});
+  }
+
   async function get(url) {
-    const answer = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(60000) });
+    const answer = await fetch(url, { cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(60000) });
+    if (refused(answer)) await leave();
     if (!answer.ok) throw new Error("status " + answer.status);
     return answer;
   }
@@ -172,7 +186,10 @@
     try {
       const now = (await (await get("/changed?page=" + encodeURIComponent(page))).json()).stamp;
       if (now !== stamp) {
-        take(new DOMParser().parseFromString(await (await get(page)).text(), "text/html"));
+        const next = new DOMParser().parseFromString(await (await get(page)).text(), "text/html");
+        // The same address can be the public page, or somebody else's.
+        if (next.body.dataset.as !== document.body.dataset.as) await leave();
+        take(next);
         stamp = now;
       }
       back();
@@ -181,6 +198,7 @@
     }
     asking = false;
     settle();
+    if (!stream && Date.now() - closed > RETRY) listen();
     if (!document.hidden) timer = setTimeout(tick, lost ? RETRY : EVERY);
   }
 
@@ -209,8 +227,10 @@
       const response = await fetch("/stop-lane", {
         method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": document.body.dataset.csrf },
         body: JSON.stringify({ id: card.dataset.run, seen: card.dataset.seen, mode }),
-        signal: AbortSignal.timeout(10000)
+        redirect: "manual", signal: AbortSignal.timeout(10000)
       });
+      if (response.type === "opaqueredirect" || response.status === 401) await leave();
+      if (response.status === 403) broken();  // no right to stop any more, or no sign-in
       if (!response.ok) failed = response.status === 409 ? "Stale or finished run"
         : response.status === 403 ? "Stop rejected" : "Stop failed";
     } catch (error) {
@@ -229,7 +249,15 @@
   for (const kind of ["focusout", "toggle", "selectionchange"]) document.addEventListener(kind, later, true);
   // An event is a hint only. The authenticated page remains the sole source
   // of live HTML, including its stale-run guard and in-use component checks.
-  let stream, wake;
+  let stream, wake, closed = 0, looked = 0;
+  // The server ends a stream when the sign-in behind it is over, and also when it stops. Ask once which it was;
+  // the browser connects again by itself, or not at all after a refusal.
+  function broken() {
+    if (lost || Date.now() - looked < EVERY) return;
+    looked = Date.now();
+    if (session()) session().check();
+    tick();
+  }
   function listen() {
     const path = document.body.dataset.stream;
     if (!path || !window.EventSource || stream || document.hidden) return;
@@ -238,6 +266,13 @@
       if (!wake) wake = setTimeout(() => { wake = null; tick(); }, 80);
     };
     for (const type of ["fleet", "stage", "reset"]) stream.addEventListener(type, changed);
+    stream.addEventListener("error", () => {
+      if (stream && stream.readyState === 2) {
+        stream = null;
+        closed = Date.now();
+      }
+      broken();
+    });
   }
   function pause() {
     clearTimeout(timer);

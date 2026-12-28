@@ -35,6 +35,11 @@ type HandlerOptions struct {
 	CSRFToken func(r *http.Request) string
 	// AllowWrites turns on /save, /profile and /link. The default is read-only.
 	AllowWrites bool
+	// Away returns the origin of a request that did not come from this
+	// machine's own browser, or "". The caller must have checked its Host, its
+	// Origin and that an admin is signed in; Authorized and CSRFToken are asked
+	// about it like about any other. Without Away only Origins are answered.
+	Away func(r *http.Request) string
 	// BasePath is where the handler is mounted, such as "/settings"; empty is
 	// the root. The handler removes it from a request's path itself.
 	BasePath string
@@ -58,8 +63,8 @@ type HandlerOptions struct {
 // anyone in: it asks Authorized about each request and trusts the answer. It is
 // for a listener on this machine, so it refuses a peer that is not loopback, a
 // Host that is not one of Origins, and a POST whose Origin is missing or is not
-// exactly the one of that Host. Do not put it behind a proxy or a tunnel: every
-// request then comes from loopback.
+// exactly the one of that Host. A proxy or a tunnel makes every request come from
+// loopback, so a request through one is only taken when Away vouches for it.
 type Handler struct {
 	store   *Store
 	options HandlerOptions
@@ -144,6 +149,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Cache-Control", "no-store")
 
 	origin, known := h.hosts[r.Host]
+	if !known && h.options.Away != nil {
+		origin = h.options.Away(r)
+		known = origin != ""
+	}
 	if !known || !localPeer(r) || !h.options.Authorized(r) {
 		plainText(w, http.StatusForbidden, "forbidden\n")
 		return

@@ -1009,7 +1009,8 @@ var refusedMerge = []int{400, 401, 403, 404, 405, 406, 409, 410, 412, 413, 415, 
 
 // mergePR merges. With --sha GitHub refuses the merge once the head is another
 // commit. A guarded merge is sent at most once and its status says what is known:
-// 5 nothing was merged, 1 not known, 6 merged but the result is not as expected.
+// 5 nothing was merged, 1 not known, 6 merged but the result is not as expected,
+// 8 GitHub holds the merge until its rules are met, 9 a person has to merge.
 func (r *run) mergePR() error {
 	n := r.arg(0)
 	if err := r.number("PR", n); err != nil {
@@ -1037,12 +1038,20 @@ func (r *run) mergePR() error {
 	if r.guarded && !r.landable(n, pull) {
 		return exit(5)
 	}
+	// A direct landing never goes past GitHub's own rules, which the login may
+	// be allowed to skip: what they still hold back is armed at the same head.
+	if r.guarded && r.env("TALOS_MERGE_TREE") == "" {
+		if o, _ := pull.(*object); o.has("auto_merge") && o.get("auto_merge") != nil {
+			r.println("Armed PR #" + n + " at " + r.sha)
+			return exit(mergeArmed)
+		}
+		if text(field(pull, "mergeable_state")) == "blocked" {
+			return r.arm(pull, n, method)
+		}
+	}
 	res = r.write(http.MethodPut, at, body)
 	if !res.ok {
-		if r.guarded && slices.Contains(refusedMerge, res.status) {
-			return exit(5)
-		}
-		return exit(1)
+		return r.mergeFailure(res, r.setupStatus())
 	}
 	if r.guarded {
 		answer, _ := decodeJSON(res.body)
@@ -1050,7 +1059,8 @@ func (r *run) mergePR() error {
 		switch merged := o.get("merged"); {
 		case merged == true:
 		case merged == false:
-			return exit(5)
+			said := r.said(res.body)
+			return r.refuse(5, refusalReason(res.status, said), res.status, said)
 		default:
 			r.s.unknown = true
 			if !isObject || !o.has("merged") {

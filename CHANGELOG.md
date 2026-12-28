@@ -3,6 +3,8 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): an open PR no longer lets a `pipeline:ready` or `pipeline:confirmed` issue without a usable spec skip the validator and the PM. `next` and `run` finish those stages first, then go on with the same PR and all its approvals.
+- fix(board): repeat a GitHub Projects read that GitHub gave up on, a bounded number of times, and name the kind of a refused GraphQL answer. A write is never repeated, and an unverified one still fails.
 
 ## [0.29.0] - 2026-12-26
 - fix(merge): let GitLab and Azure DevOps retry after a confirmed refusal without discarding the recovery record for an uncertain merge.

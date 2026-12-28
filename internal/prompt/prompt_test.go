@@ -583,6 +583,14 @@ func mustNew(t *testing.T, b *bench) *Renderer {
 func TestSpecRepairCarriesTheDiagnostic(t *testing.T) {
 	res := newBench(t).render(t, Request{Role: "pm", Issue: 468, Shape: SpecRepair, Prior: []byte("criterion-multi-file AC2\n")})
 	has(t, string(res.Prompt), "Correct only the Tests: mapping", "criterion-multi-file AC2\nEND_DATA_")
+	// With nothing to correct, "correct only the mapping" would be the wrong job.
+	for _, prior := range []string{"spec-check: refused criteria-missing: no criteria checklist", "spec-check: refused spec-unusable: batch member #8 has no criterion"} {
+		text := string(newBench(t).render(t, Request{Role: "pm", Issue: 468, Shape: SpecRepair, Prior: []byte(prior + "\n")}).Prompt)
+		has(t, text, "Write the complete PM spec", prior+"\nEND_DATA_")
+		if strings.Contains(text, "Correct only the Tests: mapping") {
+			t.Errorf("the PM is told to correct a mapping that is not there: %s", prior)
+		}
+	}
 }
 
 func TestDelimitersCannotBeClosedByTheirData(t *testing.T) {

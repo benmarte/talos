@@ -155,6 +155,11 @@ func (f *foreground) advance(ctx context.Context, s bookkeeping.Step) bookkeepin
 				}
 			}
 			r.Leased = true
+			if s.Kind == bookkeeping.StepDevelop && r.CI {
+				if held := f.redraft(ctx, r); held.Kind != "" {
+					return held
+				}
+			}
 			req := prompt.Request{Issue: r.Issue, PR: r.PR, Role: s.Role}
 			if s.Kind == bookkeeping.StepDevelop {
 				req.Shape, req.Prior = prompt.FixRound, r.Summary

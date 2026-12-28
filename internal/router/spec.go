@@ -90,6 +90,15 @@ func SpecKey(doc []byte) (string, error) {
 	return specKey(d), nil
 }
 
+// Intake is the PR.Intake of the issue of a view-issue --spec document.
+func Intake(doc []byte) (string, error) {
+	d, err := parseDoc(doc)
+	if err != nil {
+		return "", err
+	}
+	return labelSet(d).intake(), nil
+}
+
 // ThreatKey is the attempt key of a spec with no `## Threat model` line, else "".
 func ThreatKey(doc []byte) (string, error) {
 	d, err := parseDoc(doc)

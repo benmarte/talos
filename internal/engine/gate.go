@@ -102,6 +102,7 @@ func (e *Engine) MergeGate(ctx context.Context, pr, issue int, head string) (lan
 		}
 		return r, nil
 	}
+	dropDriverWrites(ctx, &r)
 	if len(r.Writes) != 0 {
 		results, err := e.Landing.Apply(ctx, r.Writes)
 		if err != nil {

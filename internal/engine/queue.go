@@ -108,6 +108,17 @@ func (e *Engine) queueCommand(ctx context.Context, verb string, stdout, stderr i
 			fmt.Fprintln(stdout, "verdict=off")
 			return queue.Result{Verdict: "off", Lines: []string{"verdict=off"}}
 		}
+		if mode == queue.ModeTalos && e.Landing != nil && e.WorktreeAccess(ctx, "queue", 0, 0, "") == nil {
+			refused, err := e.queueRefused(ctx)
+			if err != nil {
+				return stop("merge-policy-unread")
+			}
+			if refused {
+				// The gate hands these to a person; the queue lands nothing.
+				fmt.Fprintln(stdout, "verdict=off")
+				return queue.Result{Verdict: "off", Lines: []string{"verdict=off"}}
+			}
+		}
 		if mode == queue.ModeTalos && (e.Landing == nil || e.WorktreeAccess(ctx, "queue", 0, 0, "") != nil) {
 			return stop("scratch-unavailable")
 		}
@@ -117,6 +128,19 @@ func (e *Engine) queueCommand(ctx context.Context, verb string, stdout, stderr i
 		return stop("queue-state-unverified")
 	}
 	return r
+}
+
+// queueRefused reads the repository's auto-merge setting before a drain. While
+// another landing holds the base nothing is read: the drain then only waits, and
+// every member's landing reads the setting again.
+func (e *Engine) queueRefused(ctx context.Context) (bool, error) {
+	lock, err := e.Landing.TryBase(ctx)
+	if err != nil || lock == nil {
+		return false, nil
+	}
+	defer lock.Release()
+	refused, _, err := e.Landing.AutoMergeRefused(ctx)
+	return refused, err
 }
 
 // Enqueue consumes only a complete gate answer, and never turns an unsupported

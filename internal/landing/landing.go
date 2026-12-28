@@ -47,6 +47,11 @@ const (
 	ExitUnverified = 6
 	// ExitRateLimited: a quota limit, nothing was merged.
 	ExitRateLimited = 7
+	// ExitArmed: nothing merged yet; the provider merges this head once its own
+	// rules are met.
+	ExitArmed = 8
+	// ExitHumanMerge: nothing merged; the repository does not allow auto-merge.
+	ExitHumanMerge = 9
 )
 
 // Git is what a landing needs from the clone.
@@ -817,8 +822,14 @@ const (
 	OutcomeBusy
 	// OutcomeWait: another live process is landing. Nothing was sent.
 	OutcomeWait
-	// OutcomeRegate: the lock was waited for. Nothing was sent; gate again.
+	// OutcomeRegate: the lock was waited for, or another landing's receipt was
+	// settled. Nothing was sent; gate again.
 	OutcomeRegate
+	// OutcomeArmed: the provider holds the merge of this head until its own rules
+	// are met. Nothing is merged, and nothing may be sent again.
+	OutcomeArmed
+	// OutcomeHumanMerge: nothing was merged, and a person has to.
+	OutcomeHumanMerge
 )
 
 // Result reports one merge.
@@ -843,6 +854,13 @@ type Result struct {
 	// Post reports the bookkeeping after a confirmed merge.
 	Post     *PostMerge
 	Warnings []Warning
+	// Refusal is the provider's own reason for a refused merge.
+	Refusal Refusal
+	// Holder is the receipt that was in the way, as first read, Settled what
+	// became of it, and Detail why it could not be settled.
+	Holder  *Record
+	Settled RecoveryState
+	Detail  string
 }
 
 func refused(reason string) Result { return Result{Outcome: OutcomeRefused, Reason: reason} }
@@ -898,7 +916,10 @@ func (s *Service) Merge(ctx context.Context, lock *BaseLock, auth Authorization)
 	}
 	p := lock.paths
 	if !absent(p.record) {
-		return Result{Outcome: OutcomeBusy, Reason: "landing-pending", Pending: true}, nil
+		if lock.queueScope != "" {
+			return Result{Outcome: OutcomeBusy, Reason: "landing-pending", Pending: true}, nil
+		}
+		return s.settleHolder(ctx, lock, g), ctx.Err()
 	}
 	scope, err := s.scope(ctx, base)
 	if err != nil {
@@ -957,6 +978,13 @@ func (s *Service) batch(ctx context.Context, lead int) ([]int, bool) {
 // A queued merge was judged on its candidate, so only its approvals are read.
 func (s *Service) regate(ctx context.Context, g Grant) (Result, bool, error) {
 	if g.Tree != "" {
+		if no, wait, err := s.AutoMergeRefused(ctx); wait > 0 {
+			return Result{Outcome: OutcomeRateLimited, Reason: "rate-limited", RetryAfter: wait}, false, nil
+		} else if err != nil {
+			return refused("merge-policy-unread"), false, nil
+		} else if no {
+			return refused("human-merge"), false, nil
+		}
 		reason, wait := s.queuedApprovals(ctx, g)
 		if reason == "" {
 			return Result{}, true, nil
@@ -1065,7 +1093,22 @@ func (s *Service) send(ctx context.Context, lock *BaseLock, rec *Record, g Grant
 	res := Result{Sent: true, ExitCode: r.code}
 	switch r.code {
 	case ExitRefused:
-		res.Outcome, res.Reason = OutcomeRefused, "merge-refused"
+		res.Outcome, res.Reason, res.Refusal = OutcomeRefused, "merge-refused", refusalOf(r.text())
+		return drop(res)
+	case ExitArmed:
+		res.Outcome, res.Reason = OutcomeArmed, "auto-merge-armed"
+		if err := keepArmed(p, lock.lock, rec); err != nil {
+			res.Pending = !absent(p.record)
+			res.Warnings = append(res.Warnings, Warning{Reason: "landing-write-failed", Issue: rec.Lead, PR: rec.PR})
+			return res, err
+		}
+		return res, nil
+	case ExitHumanMerge:
+		res.Outcome, res.Reason, res.Refusal = OutcomeHumanMerge, HumanMergeRefused, refusalOf(r.text())
+		if err := keepHuman(p, lock.lock, rec.PR, rec.Head); err != nil {
+			res.Outcome = OutcomeRefused
+			res.Warnings = append(res.Warnings, Warning{Reason: "landing-write-failed", Issue: rec.Lead, PR: rec.PR})
+		}
 		return drop(res)
 	case ExitRateLimited:
 		res.Outcome, res.Reason, res.RetryAfter = OutcomeRateLimited, "rate-limited", retryAfter(r.text())
@@ -1099,7 +1142,7 @@ func (s *Service) send(ctx context.Context, lock *BaseLock, rec *Record, g Grant
 	}
 	// The label writes that follow take this lock themselves.
 	vcs.release()
-	post, done := s.settleMerged(ctx, lock, rec)
+	post, done := s.settleMerged(ctx, lock, rec, false)
 	res.Post = &post
 	res.Outcome = OutcomeLanded
 	if !done {
@@ -1346,13 +1389,21 @@ func (s *Service) verifiedCommit(ctx context.Context, pr int, tree, base, head s
 }
 
 // settleMerged runs the bookkeeping of a confirmed merge, and drops the record
-// only once all of it went through.
-func (s *Service) settleMerged(ctx context.Context, lock *BaseLock, rec *Record) (PostMerge, bool) {
+// only once all of it went through. One found by a later run is first stored as
+// settled.
+func (s *Service) settleMerged(ctx context.Context, lock *BaseLock, rec *Record, found bool) (PostMerge, bool) {
 	post := s.postMerge(ctx, lock, rec)
 	if !post.settled(len(rec.Issues)) {
 		return post, false
 	}
-	if err := removeRecord(lock.paths.record, lock.lock, rec); err != nil {
+	var err error
+	if found {
+		err = logSettled(lock.paths, lock.lock, "landed", rec)
+	}
+	if err == nil {
+		err = removeRecord(lock.paths.record, lock.lock, rec)
+	}
+	if err != nil {
 		post.Warnings = append(post.Warnings, Warning{Reason: "landing-write-failed", Issue: rec.Lead})
 		return post, false
 	}
@@ -1525,7 +1576,7 @@ func (s *Service) resume(ctx context.Context, lock *BaseLock, rec *Record, other
 	state, _ := s.outcome(ctx, rec, lock.base)
 	switch state {
 	case landingDead:
-		if removeRecord(path, lock.lock, rec) != nil {
+		if logSettled(lock.paths, lock.lock, "retired", rec) != nil || removeRecord(path, lock.lock, rec) != nil {
 			res.Reason = "landing-write-failed"
 			return
 		}
@@ -1541,7 +1592,7 @@ func (s *Service) resume(ctx context.Context, lock *BaseLock, rec *Record, other
 		res.Reason = "landing-unrelated"
 		return
 	}
-	post, done := s.settleMerged(ctx, lock, rec)
+	post, done := s.settleMerged(ctx, lock, rec, true)
 	res.Post = &post
 	if !done {
 		res.Reason = "bookkeeping-incomplete"

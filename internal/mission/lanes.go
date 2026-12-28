@@ -1,53 +1,347 @@
 package mission
 
 import (
- "cmp"
- "fmt"
- "os"
- "path/filepath"
- "slices"
- "strconv"
- "strings"
+	"cmp"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 
- "github.com/benmarte/talos/internal/control"
+	"github.com/benmarte/talos/internal/control"
 )
 
-func runState(r control.Record)(string,string,string){
- if r.Live(){switch r.Stage{
- case "ci","wait-ci","wait-ci-pending":return "waiting-ci","Waiting for CI",""
- case "wait-blocked","wait-owner","wait-human-merge":return "blocked","Blocked: waiting for a person","See Needs you, or the pull request to merge."
- case "wait-state-unavailable":return "state-unavailable","State unavailable: retrying",failures["state-unavailable"][1]
- case "wait-none":return "idle","Idle: no work found",""
- case "admitted":return "starting","Starting",""};if strings.HasPrefix(r.Stage,"wait-"){return "waiting","Waiting",""};return "active","Driver active",""}
- _,reason,_:=strings.Cut(r.Result,":");if f,ok:=failures[reason];ok{return reason,f[0],f[1]}
- switch r.Status{case control.StatusFailed:return "failed","Failed"+show(r.Stage=="admitted"," startup"),"Read the private log, then run again."
- case control.StatusInterrupted,control.StatusStale,control.StatusStopFailed:return "interrupted","Not confirmed live","Check the checkout for unfinished work before running again."};return "ended","",""
+// The Lanes panel shows what is live and nothing else: a card for each held
+// lane, a compact row for each live run that holds none, and one line for the
+// free ones. A run that ended is not in it. Its result and its log are for
+// `talos run --list` and `talos run --logs <id>`; the log is not even opened to
+// draw a page. A run's ID is only ever an attribute, for the stop control, and
+// only where the page may stop the run.
+
+const (
+	failureAge    = 72 * time.Hour // how long a failed run asks for attention here
+	failuresShown = 3
+)
+
+// looseRun is a live run that holds no lane. Without a run record (one that
+// keeps itself off the dashboard, or none at all) only its project is known.
+type looseRun struct {
+	p   *project
+	run *control.Record
 }
-func(d *Deck)status()string{var out strings.Builder;for _,p:=range d.projects{if p.failure!=""&&!slices.ContainsFunc(d.controls,func(r control.Record)bool{return r.Slug==p.slug&&strings.HasSuffix(r.Result,":"+p.failure)}){f:=failures[p.failure];fmt.Fprintf(&out,`<p class="mc-note" data-state="%s"><b>%s</b> · %s. %s</p>`,p.failure,esc(p.slug),esc(f[0]),esc(f[1]))}}
- for _,r:=range d.waits[:min(5,len(d.waits))]{fmt.Fprintf(&out,`<p class="mc-note" data-state="waiting-ci"><b>#%d</b> · %s · Waiting for CI, no lane held</p>`,r.n,esc(r.p.slug))};if len(d.waits)>5{fmt.Fprintf(&out,`<p class="mc-note">and %d more waiting for CI</p>`,len(d.waits)-5)};return out.String()}
-func(d *Deck)runHTML(r control.Record,old bool)string{
- key,words,step:=runState(r);if words!=""{words+="."};if !old&&step!=""{words+=" "+step};issue:="queue";if r.Issue!=0{issue=strconv.Itoa(r.Issue)};label:=esc(fmt.Sprintf("%s #%s · %s · %s",r.Slug,issue,r.Stage,r.ID));buttons:="";const now=`<button type="button" data-stop="now">Stop now</button>`
- if r.Live(){if r.Status==control.StatusRunning{buttons=`<button type="button" data-stop="graceful">Stop lane</button> `+now}else if _,err:=os.Lstat(filepath.Join(filepath.Dir(r.Log),"now"));os.IsNotExist(err){buttons=now}}
- log,err:=control.Store{Home:d.opt.Home}.Log(r.ID);if err!=nil{log="Log unavailable"}
- return fmt.Sprintf(`<div class="mc-run" data-run="%s" data-seen="%s" data-label="%s"><b>%s</b> · %s · <span role="status">%s</span> %s <span data-state="%s">%s</span> %s<details><summary>Private log</summary><small>%s</small><pre>%s</pre></details></div>`,esc(r.ID),esc(r.Seen()),label,label,esc(r.Owner),esc(r.Status),esc(r.Result),key,esc(words),buttons,esc(d.homePath(r.Log)),esc(log))
+
+type work struct {
+	slug  string
+	issue int
 }
-func(l laneRef)state(driver *control.Record)string{
- key,words,step:="held","Lane held: stage not confirmed","";i:=l.p.issues[l.Issue]
- if driver!=nil{if driver.Stage!=l.Stage||driver.Result!=""{key,words,step=runState(*driver)}else{key,words="working","Working"}}else if !l.participating&&i!=nil&&i.running&&i.starts[l.Stage]>0{key,words="working","Working"};if step!=""{words+=". "+step};return `<p class="mc-note" data-state="`+key+`">`+esc(words)+`</p>`
+
+// placeRuns gives each held lane its driver, once, and keeps the other live runs
+// apart: they count as live, never as a held lane.
+func (d *Deck) placeRuns() {
+	d.drivers = make([]*control.Record, len(d.lanes))
+	used := map[string]bool{}
+	// One process is one driver, so the process number says it. While a stage
+	// changes hands the record and the lane may disagree about the issue or, for
+	// a moment, the checkout. Never about both.
+	for _, exact := range []bool{true, false} {
+		for i, l := range d.lanes {
+			for j := range d.controls {
+				r := &d.controls[j]
+				if d.drivers[i] != nil || used[r.ID] || r.PID != l.PID || r.Slug != l.p.slug || r.Status != control.StatusRunning && r.Status != control.StatusStopRequested {
+					continue
+				}
+				tree, issue := r.Worktree == l.Worktree, r.Issue == l.Issue
+				if tree && issue || !exact && (tree || issue) {
+					d.drivers[i], used[r.ID] = r, true
+				}
+			}
+		}
+	}
+	bySlug, known := map[string]*project{}, map[string]bool{}
+	for _, p := range d.visible {
+		bySlug[p.slug] = p
+	}
+	for j := range d.controls {
+		r := &d.controls[j]
+		if !r.Live() {
+			continue
+		}
+		known[r.Slug] = true
+		// Another lane of the same process already stands for this run.
+		if used[r.ID] || slices.ContainsFunc(d.lanes, func(l laneRef) bool {
+			return l.p.slug == r.Slug && l.PID == r.PID && (l.Worktree == r.Worktree || l.Issue == r.Issue)
+		}) {
+			continue
+		}
+		p := bySlug[r.Slug]
+		if p == nil {
+			p = &project{slug: r.Slug}
+		}
+		d.loose = append(d.loose, looseRun{p, r})
+	}
+	if d.opt.Live {
+		for _, p := range d.visible {
+			if p.Running && len(p.lanes) == 0 && !known[p.slug] {
+				d.loose = append(d.loose, looseRun{p, nil})
+			}
+		}
+	}
 }
-func(d *Deck)laneHTML(l laneRef,index int,driver,match *control.Record)string{
- p,role,n:=l.p,l.Stage,l.Issue;here:=!p.visitor&&!l.visiting;at:=max(0,slices.Index(p.Stages,role));progress:=percent(2*at+1,2*len(p.Stages));num:=index;if d.opt.Only!=""{num=l.N}
- details:=[]string{"lane "+strconv.Itoa(num),p.slug,cmp.Or(role,"?")};if !d.opt.Remote{if p.visitor||l.participating{details=append(details,d.homePath(l.Worktree),show(l.PR>0,fmt.Sprintf("PR #%d",l.PR)),show(l.Profile!="","profile "+l.Profile),l.Runner)}else{details=append(details,cmp.Or(p.resolve(role,"model"),"session default"),p.resolve(role,"runner"))}}
- var pills,track strings.Builder;for _,s:=range details{if s!=""{fmt.Fprintf(&pills,`<span%s>%s</span>`,show(s==role,` class="tone"`),esc(s))}};for j:=range p.Stages{track.WriteString(`<i`+show(j==at,` class="at"`)+show(j<at,` class="on"`)+`></i>`)}
- extra,round,tokens,shown:="","",0,"-";if here{i:=p.issues[n];tokens=i.tokens;if tokens!=0{shown=short(tokens)};if i.total>0{round=fmt.Sprintf(`<em class="mc-tag c-amber">fix round %d</em>`,i.total)};extra=badge([]*project{p},n,"")};if d.opt.Live{extra+=l.state(driver)};if match!=nil{extra+=d.runHTML(*match,false)}
- return fmt.Sprintf(`<article class="mc-lane c-%s" data-lane="%d" data-issue="%d" data-progress="%d">%s<div class="mc-lane-main"><h3>%s<span>%s</span>%s</h3><p class="mc-pills">%s</p>%s<div class="mc-track">%s</div></div><dl><div><dt>In stage</dt><dd data-figure="stage">%s</dd></div><div><dt>Tokens</dt><dd data-figure="tokens" data-value="%d">%s</dd></div></dl></article>`,tone(role),index,n,progress,ring(64,26,5,float64(progress),fmt.Sprintf("%d percent through the stages",progress),fmt.Sprintf("%d%%",progress)),p.link(n,"#"+strconv.Itoa(n),"b"),esc(cmp.Or(p.title(n),"in "+stageName(cmp.Or(role,"?")))),round,pills.String(),extra,track.String(),cmp.Or(d.since(parse(l.StartedAt),"long"),"-"),tokens,shown)
+
+// stopsNow reports a stop now under way: its mark is next to the log.
+func stopsNow(r *control.Record) bool {
+	_, err := os.Lstat(filepath.Join(filepath.Dir(r.Log), "now"))
+	return err == nil
 }
-func(d *Deck)lanesHTML()string{
- var cards strings.Builder;used:=map[string]bool{}
- for j,l:=range d.lanes{var driver,match *control.Record;for idx:=range d.controls{r:=&d.controls[idx];if r.Slug==l.p.slug&&r.PID==l.PID&&r.Worktree==l.Worktree&&(r.Status==control.StatusRunning||r.Status==control.StatusStopRequested){driver=r;if match==nil&&r.Issue==l.Issue&&!used[r.ID]{match=r;used[r.ID]=true}}};cards.WriteString(d.laneHTML(l,j+1,driver,match))}
- held:=len(d.lanes);free:=max(0,d.maxLanes-held);drawn:=free;if d.opt.Only==""{drawn=min(free,max(1,4-held))}
- if drawn>0{card:=`<article class="mc-lane free" data-lane="free">`+ring(64,26,5,0,"Lane free","—")+`<div class="mc-lane-main"><h3><b>free</b><span>Waiting for the next issue</span></h3></div></article>`;for range drawn{cards.WriteString(card)}}
- more:="";if free>drawn{more=`<p class="mc-foot">and `+plural(free-drawn,"more free slot")+`</p>`}
- type work struct{slug string;n int};seen:=map[work]bool{};for _,r:=range d.controls{k:=work{r.Slug,r.Issue};if !used[r.ID]{cards.WriteString(d.runHTML(r,seen[k]))};seen[k]=true;seen[work{r.Slug,0}]=true}
- return part("lanes","mc-panel wide",head("Lanes",fmt.Sprintf("%d of %d slots held",held,d.maxLanes))+d.status()+`<div class="mc-lanes">`+cards.String()+`</div>`+more+`<p class="mc-foot">Tokens count finished stages; the running stage reports when it ends.</p>`)
+
+// doing says what a run that is not at work on a stage does, in fixed words:
+// a key, the words and what a person can do about it.
+func doing(r *control.Record) (key, words, step string) {
+	switch {
+	case r.Result != "":
+		return "ending", "Finishing", ""
+	case r.Status == control.StatusStopRequested && stopsNow(r):
+		return "stopping", "Stopping now", ""
+	case r.Status == control.StatusStopRequested:
+		return "stopping", "Stop requested, ends after this stage", ""
+	}
+	switch r.Stage {
+	case "admitted":
+		return "starting", "Starting", ""
+	case "ci", "wait-ci", "wait-ci-pending":
+		return "waiting-ci", "Waiting for CI", ""
+	case "wait-blocked", "wait-owner", "wait-human-merge":
+		return "blocked", "Waiting for a person", "See Needs you, or the pull request to merge."
+	case "wait-state-unavailable":
+		return "state-unavailable", "State unavailable, retrying", failures["state-unavailable"][1]
+	case "wait-no-free-lane":
+		return "waiting", "Waiting for a free lane", ""
+	case "wait-checkout-in-use":
+		return "waiting", "Waiting for its checkout", ""
+	case "wait-none":
+		return "idle", "Idle, no work found", ""
+	}
+	if strings.HasPrefix(r.Stage, "wait-") {
+		return "waiting", "Waiting", ""
+	}
+	return "", "", ""
+}
+
+// ended says why a run that is over still needs someone, or nothing.
+func ended(r *control.Record) (key, words, step string) {
+	_, reason, _ := strings.Cut(r.Result, ":")
+	switch r.Status {
+	case control.StatusFailed:
+		if f, ok := failures[reason]; ok {
+			return reason, f[0], f[1]
+		}
+		return "failed", "Failed" + show(r.Stage == "admitted", " startup"), "Find its log with talos run --list, then run again."
+	case control.StatusInterrupted, control.StatusStale:
+		return "interrupted", "Ended without a result", "Check the checkout for unfinished work before running again."
+	case control.StatusStopFailed:
+		return "interrupted", "Stop not confirmed", "Check the checkout for unfinished work before running again."
+	}
+	return "", "", ""
+}
+
+// failed lists the runs that ended badly and that nothing has followed up: no
+// newer run of the same issue (of the project, for a run that had none yet), no
+// lane, no merge. An old one is history.
+func (d *Deck) failed() []*control.Record {
+	var out []*control.Record
+	seen := map[work]bool{}
+	for j := range d.controls { // newest first
+		r := &d.controls[j]
+		k := work{r.Slug, r.Issue}
+		old := seen[k]
+		seen[k], seen[work{r.Slug, 0}] = true, true
+		if _, words, _ := ended(r); old || words == "" || d.opt.Now.Sub(time.Unix(0, r.Started)) > failureAge {
+			continue
+		}
+		if r.Issue > 0 && slices.ContainsFunc(d.visible, func(p *project) bool {
+			i := p.issues[r.Issue]
+			return p.slug == r.Slug && i != nil && (i.live || i.merged)
+		}) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// status is what waits or failed with no card to show it.
+func (d *Deck) status() string {
+	var out strings.Builder
+	note := func(key, who, words, step string) {
+		fmt.Fprintf(&out, `<p class="mc-note" data-state="%s"><b>%s</b> · %s%s</p>`, key, esc(who), esc(words), esc(show(step != "", ". "+step)))
+	}
+	failed := d.failed()
+	for _, p := range d.projects {
+		if p.failure != "" && !slices.ContainsFunc(failed, func(r *control.Record) bool {
+			return r.Slug == p.slug && strings.HasSuffix(r.Result, ":"+p.failure)
+		}) {
+			note(p.failure, p.slug, failures[p.failure][0], failures[p.failure][1])
+		}
+	}
+	for _, r := range failed[:min(failuresShown, len(failed))] {
+		key, words, step := ended(r)
+		if key == "failed" && !d.opt.Writable {
+			step = "" // a page that only shows does not say how to start a run
+		}
+		note(key, show(r.Issue > 0, "#"+strconv.Itoa(r.Issue)+" · ")+r.Slug, words, step)
+	}
+	if len(failed) > failuresShown {
+		fmt.Fprintf(&out, `<p class="mc-note">and %s</p>`, plural(len(failed)-failuresShown, "more failed run"))
+	}
+	// A live run that waits for the same issue has a row of its own.
+	waits := slices.DeleteFunc(slices.Clone(d.waits), func(w issueRef) bool {
+		return slices.ContainsFunc(d.loose, func(l looseRun) bool {
+			return l.run != nil && l.run.Slug == w.p.slug && l.run.Issue == w.n
+		})
+	})
+	for _, w := range waits[:min(5, len(waits))] {
+		note("waiting-ci", "#"+strconv.Itoa(w.n), w.p.slug+" · Waiting for CI, no lane held", "")
+	}
+	if len(waits) > 5 {
+		fmt.Fprintf(&out, `<p class="mc-note">and %d more waiting for CI</p>`, len(waits)-5)
+	}
+	return show(out.Len() > 0, `<div class="mc-lane-notes">`+out.String()+`</div>`)
+}
+
+const chevron = `<svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`
+
+// stop is the menu that ends a run, and the attributes its request is checked
+// against: the ID, and the issue and stage that this card shows. The label is
+// what the question before it names. All of it only on a page that may stop runs.
+func (d *Deck) stop(r *control.Record) (attrs, menu string) {
+	if !d.opt.Writable || d.opt.Remote || r == nil || !r.Live() {
+		return "", ""
+	}
+	who := r.Slug + show(r.Issue > 0, " #"+strconv.Itoa(r.Issue))
+	_, words, _ := doing(r)
+	attrs = fmt.Sprintf(` data-run="%s" data-seen="%s" data-label="%s"`, esc(r.ID), esc(r.Seen()), esc(who+" · "+cmp.Or(words, stageName(r.Stage))))
+	buttons := `<button type="button" data-stop="now" data-menu-close>Stop now…</button>`
+	if r.Status == control.StatusRunning {
+		buttons = `<button type="button" data-stop="graceful" data-menu-close>Stop after this stage<small>Keeps finished work</small></button>` + buttons
+	} else if stopsNow(r) {
+		return attrs, ""
+	}
+	return attrs, `<details class="mc-menu mc-stop"><summary aria-label="` + esc("Stop "+who) + `">Stop` + chevron + `</summary><div class="mc-pop" role="group" aria-label="` + esc("Stop "+who) + `">` + buttons + `</div></details>`
+}
+
+// heldState is said on a card only when its lane does not plainly work.
+func (d *Deck) heldState(l laneRef, driver *control.Record) (key, words string) {
+	if !d.opt.Live { // a saved page cannot say what works now
+		return "", ""
+	}
+	i := l.p.issues[l.Issue]
+	if driver != nil {
+		key, words, step := doing(driver)
+		if words == "" {
+			return "working", ""
+		}
+		return key, words + show(step != "", ". "+step)
+	}
+	if !l.participating && i != nil && i.running && i.starts[l.Stage] > 0 {
+		return "working", ""
+	}
+	return "held", "Lane held, stage not confirmed"
+}
+
+func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
+	p, role, n := l.p, l.Stage, l.Issue
+	at, progress, pct := slices.Index(p.Stages, role), 0, "—"
+	if at >= 0 {
+		progress = percent(2*at+1, 2*len(p.Stages))
+		pct = strconv.Itoa(progress) + "%"
+	}
+	var track strings.Builder
+	for j, s := range p.Stages {
+		cls := show(j < at, ` class="on"`) + show(j == at, ` class="at" aria-current="step"`)
+		track.WriteString(`<li` + cls + `><i></i><span>` + esc(stageName(s)) + `</span></li>`)
+	}
+	color, extra := "cyan", ""
+	var figures []string
+	if since := d.since(parse(l.StartedAt), "long"); since != "" {
+		figures = append(figures, `<span data-figure="stage" title="In this stage">`+since+`</span>`)
+	}
+	if !p.visitor && !l.visiting {
+		i := p.issues[n]
+		if i.total > 0 {
+			color = "amber"
+			extra = fmt.Sprintf(`<em class="mc-tag">Fix round %d</em>`, i.total)
+		}
+		if i.tokens > 0 {
+			figures = append(figures, fmt.Sprintf(`<span data-figure="tokens" data-value="%d">%s tokens</span>`, i.tokens, short(i.tokens)))
+		}
+		extra += badge([]*project{p}, n, "")
+	}
+	key, words := d.heldState(l, driver)
+	attrs, menu := d.stop(driver)
+	state := show(words != "" || menu != "", `<p class="mc-lane-state"`+show(menu != "", ` role="status"`)+`>`+esc(words)+`</p>`)
+	return fmt.Sprintf(`<article class="mc-lane c-%s held" data-lane="%d" data-issue="%d" data-progress="%d"%s%s>`, color, index, n, progress, show(key != "", ` data-state="`+key+`"`), attrs) +
+		ring(64, 26, 5, float64(progress), show(at >= 0, strconv.Itoa(progress)+" percent through the stages")+show(at < 0, "Stage not in this project's list"), pct) +
+		`<div class="mc-lane-main">` + d.lead(p, n) + `<p class="mc-lane-line"><span>` + esc(p.slug+" · "+cmp.Or(stageName(role), "stage not recorded")) + `</span>` + extra + `</p>` + state + `</div>` +
+		`<div class="mc-lane-side">` + menu + show(len(figures) > 0, `<p>`+strings.Join(figures, " · ")+`</p>`) + `</div>` +
+		`<ol class="mc-stages">` + track.String() + `</ol></article>`
+}
+
+// lead is the first line of a card: the number, linked where the issue has a
+// page, and the title where the source has one.
+func (d *Deck) lead(p *project, n int) string {
+	if n <= 0 {
+		return `<h3><span>Next issue</span></h3>`
+	}
+	title := p.title(n)
+	return `<h3>` + p.link(n, "#"+strconv.Itoa(n), "b") + show(title != "", `<span>`+esc(title)+`</span>`) + `</h3>`
+}
+
+func (d *Deck) looseHTML(l looseRun) string {
+	key, words, step, issue, since := "running", "Run going", "", 0, ""
+	if r := l.run; r != nil {
+		issue = r.Issue
+		if key, words, step = doing(r); words == "" {
+			key, words = "working", stageName(r.Stage)
+		}
+		if r.Started > 0 {
+			since = ` · <span title="Since the run began">` + d.since(time.Unix(0, r.Started), "long") + `</span>`
+		}
+	}
+	words += show(key == "starting", ", no lane held yet") + show(key != "starting", ", no lane held")
+	attrs, menu := d.stop(l.run)
+	lead := `<h3><span>` + esc(l.p.slug) + `</span></h3>`
+	if l.run != nil {
+		lead = d.lead(l.p, issue)
+	}
+	return fmt.Sprintf(`<article class="mc-lane c-%s loose" data-lane="none"%s data-state="%s"%s>`, show(key == "blocked" || key == "state-unavailable", "amber")+show(key != "blocked" && key != "state-unavailable", "cyan"), show(issue > 0, fmt.Sprintf(` data-issue="%d"`, issue)), key, attrs) +
+		`<i class="mc-dot hollow" aria-hidden="true"></i><div class="mc-lane-main">` + lead + `<p class="mc-lane-line"><span>` + show(l.run != nil, esc(l.p.slug)+` · `) +
+		`<span` + show(menu != "", ` role="status"`) + `>` + esc(words) + `</span>` + since + `</span></p>` + show(step != "", `<p class="mc-lane-state">`+esc(step)+`</p>`) + `</div>` +
+		`<div class="mc-lane-side">` + menu + `</div></article>`
+}
+
+// laneCounts are the panel's numbers. Every held lane has a live process behind
+// it, so live is the held lanes and the runs beside them: it is never below held,
+// and free is never below zero, also when more lanes are held than configured.
+func (d *Deck) laneCounts() (live, held, free int) {
+	held = len(d.lanes)
+	return held + len(d.loose), held, max(0, d.maxLanes-held)
+}
+
+func (d *Deck) lanesHTML() string {
+	var cards strings.Builder
+	for j, l := range d.lanes {
+		cards.WriteString(d.laneHTML(l, j+1, d.drivers[j]))
+	}
+	for _, l := range d.loose {
+		cards.WriteString(d.looseHTML(l))
+	}
+	live, held, free := d.laneCounts()
+	if free > 0 {
+		fmt.Fprintf(&cards, `<p class="mc-lane-free" data-lane="free"><b>%s free</b> <span>Waiting for the next issue.</span></p>`, plural(free, "lane"))
+	}
+	note := show(d.opt.Live, strconv.Itoa(live)+" live · ") + fmt.Sprintf("%d of %d lanes held · %d free", held, d.maxLanes, free)
+	foot := show(strings.Contains(cards.String(), `data-figure="tokens"`), `<p class="mc-foot">Tokens count finished stages; the running stage reports when it ends.</p>`)
+	return part("lanes", "mc-panel wide", head("Lanes", note)+d.status()+`<div class="mc-lanes">`+cards.String()+`</div>`+foot)
 }

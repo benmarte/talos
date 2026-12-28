@@ -366,7 +366,7 @@ func (b *bookkeeping) receipt(ctx context.Context, kind string) bool {
 
 func (b *bookkeeping) handoff(ctx context.Context) error {
 	m := b.manual
-	if !b.s.cfg.is("merge.auto", "false") || b.s.cfg.str("comments.header") == "" {
+	if b.s.cfg.str("comments.header") == "" {
 		return stop("handoff-unverified")
 	}
 	// Read the real gate but do not apply its writes. A just-applied approved
@@ -391,7 +391,7 @@ func (b *bookkeeping) handoff(ctx context.Context) error {
 	if b.who.count(thread, marker) != 0 {
 		return nil
 	}
-	body := b.s.orchestratorComment("approved", m.Issue, m.PR, "APPROVED", "all stages passed — ready for human merge", m.Details)
+	body := b.s.orchestratorComment("approved", m.Issue, m.PR, "APPROVED", "all stages passed — needs a human merge", m.Details)
 	if body == "" {
 		return stop("comment-failed")
 	}
@@ -401,13 +401,19 @@ func (b *bookkeeping) handoff(ctx context.Context) error {
 	if state, lead := b.manualIssue(ctx, m.Issue); state != issueOpen || lead != 0 {
 		return stop("issue-state-unverified")
 	}
-	if !b.receipt(ctx, "handoff") || b.rec.Has(m.Issue, StepNotice) || !b.mark(m.Issue, StepNotice) {
+	if !b.receipt(ctx, "handoff") {
+		return stop("handoff-unverified")
+	}
+	if b.rec.Has(m.Issue, StepNotice) {
+		return stop("handoff-unconfirmed") // reserved before, and never seen since
+	}
+	if !b.mark(m.Issue, StepNotice) {
 		return stop("handoff-unverified")
 	}
 	if r := b.s.do(ctx, []byte(body+"\n"+marker+"\n"), "comment-pr", pr, "--body-file", "-"); r.code != 0 {
 		b.warn("comment-failed", m.Issue)
 	}
 	b.hand(ctx, Due{Kind: DueNotice, Issue: m.Issue, PR: m.PR, Event: "orchestrator", Subject: "#" + strconv.Itoa(m.Issue),
-		Message: "all stages passed — PR #" + pr + " ready for human merge"})
+		Message: "all stages passed — PR #" + pr + " needs a human merge"})
 	return nil
 }
