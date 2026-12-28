@@ -148,6 +148,13 @@ func (f *liveFixture) remote(header string) {
 // serve runs the real server on a loopback port of its own choice.
 func (f *liveFixture) serve(edit bool) (origin string, client *http.Client) {
 	f.t.Helper()
+	return f.serveFrom(edit, "/")
+}
+
+// serveFrom opens the session with the printed key at another page that takes
+// it (/global), for a test whose first read must not be the Fleet's.
+func (f *liveFixture) serveFrom(edit bool, path string) (origin string, client *http.Client) {
+	f.t.Helper()
 	ctx, stop := context.WithCancel(f.t.Context())
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
@@ -176,7 +183,7 @@ func (f *liveFixture) serve(edit bool) (origin string, client *http.Client) {
 	client = &http.Client{Jar: jar, Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	f.t.Cleanup(client.CloseIdleConnections)
 	origin = "http://" + u.Host
-	res, err := client.Get(origin + "/?" + u.RawQuery)
+	res, err := client.Get(origin + path + "?" + u.RawQuery)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -405,7 +412,7 @@ func TestWritableEditorKeepsItsControlsBesideTheRemoteView(t *testing.T) {
 	origin, local := f.serve(true)
 	fleet, _ := f.ask(local, "GET", origin+"/", 200, "", nil)
 	for _, want := range []string{`href="/global"`, webui.Gear, `src="/app.js"`, `data-csrf="`, `data-files="{`, `data-stop="now"`, `data-stop="graceful"`, `data-forget="acme/widget"`, `data-forget="acme/gone"`,
-		`id="add"`, `id="unlinked"`, `action="/shutdown"`, `href="/project/acme/widget">Settings</a>`, "Stop after this stage", "Stop now…", `data-label="acme/widget #19 · QA"`, "1 live · 1 of 4 lanes held · 3 free", "Run the queue", "Runs start in a terminal"} {
+		`id="add"`, `id="unlinked"`, `action="/shutdown"`, `href="/project/acme/widget">Settings</a>`, "Stop after this stage", "Stop now…", `data-label="acme/widget #19 · QA · run ` + strings.Repeat("a", 32)[:8] + `"`, "1 live · 1 of 4 lanes held · 3 free", "Run the queue", "Runs start in a terminal"} {
 		if !strings.Contains(fleet, want) {
 			t.Errorf("the editor's Fleet lost %q", want)
 		}

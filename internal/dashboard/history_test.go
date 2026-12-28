@@ -148,7 +148,7 @@ func TestLivePagesOnlyLinkToTheHistory(t *testing.T) {
 	for path, link := range map[string]string{"/": "/history", "/map/acme-widget.html": "/history?project=acme/widget"} {
 		page, _ := f.ask(local, "GET", origin+path, 200, "", nil)
 		page = sheets.ReplaceAllString(page, "")
-		if strings.Count(page, `href="`+link+`"`) != 2 || !strings.Contains(page, `data-tab="run" href="`+link+`">Run history</a>`) || strings.Count(page, `data-part="finished"`) != 1 {
+		if strings.Count(page, `href="`+link+`"`) != 3 || !strings.Contains(page, `data-tab="run" href="`+link+`">Run history</a>`) || strings.Count(page, `data-part="finished"`) != 1 {
 			t.Errorf("%s has no tab or no box for the finished runs", path)
 		}
 		if strings.Contains(page, pastMarker) || strings.Contains(page, id) || strings.Contains(page, "marker-owner") {
@@ -245,7 +245,9 @@ func TestHistoryIsRefusedToEverybodyElse(t *testing.T) {
 func TestHistoryAnswersWhileACheckoutDoesNot(t *testing.T) {
 	f := newLiveFixture(t)
 	f.ended(1, "acme/widget", 31, "ok:merged", time.Hour, true)
-	origin, local := f.serve(true)
+	// The Fleet shows the latest finished runs, so it reads them too: the session
+	// starts at /global, and the first read is the one below.
+	origin, local := f.serveFrom(true, "/global")
 	if err := os.Remove(filepath.Join(f.root, "talos.pipeline.json")); err != nil { // so that Git is asked for its copy
 		t.Fatal(err)
 	}

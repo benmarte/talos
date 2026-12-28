@@ -59,7 +59,7 @@ func HistoryLink(slug string) string {
 // side is the Needs you panel and, under it on the operator's own live pages,
 // the way to the finished runs. It holds a link and nothing about any run.
 func (d *Deck) side() string {
-	if !d.opt.History {
+	if !d.opt.History || d.opt.Overview != "" {
 		return d.needs()
 	}
 	return `<div class="mc-side" style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">` + d.needs() +

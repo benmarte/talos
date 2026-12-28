@@ -21,7 +21,7 @@ const themeMark = `data-piece="theme"`
 // awayPage adds what only the configured address has: who is signed in, with the
 // way out, or the way in. The rest of a page is the one that this machine shows.
 func awayPage(body string, v *visit) string {
-	control := `<a class="btn primary" href="/signin">Sign in</a>`
+	control := `<a class="btn primary px-signin" href="/signin">Sign in</a>`
 	if v.who != nil {
 		control = `<details class="mc-menu tx-menu tx-who"><summary aria-label="Your account, ` + html.EscapeString(v.who.Name) + `, ` + roleWord(v.who.Role) + `"><span class="tx-main"><b>` + html.EscapeString(v.who.Name) + `</b><small class="` + string(v.who.Role) + `">` + roleWord(v.who.Role) +
 			`</small></span><span class="tx-face">` + html.EscapeString(initials(v.who.Name)) + `</span></summary><div class="mc-pop"><a class="btn" href="/account">Your account</a>` + `<form method="post" action="/signout"><input type="hidden" name="csrf_token" value="` + v.who.CSRF + `"><button class="btn">Sign out</button></form></div></details>`
@@ -217,6 +217,29 @@ func peopleTab(body string) string {
 // peoplePanel stands first in the global settings.
 const peoplePanel = `<section class="tx-panel tx-link" data-part="people"><div class="tx-main"><h2>Users &amp; access</h2><p class="tx-hint">Who can sign in, what they see, and what everybody may see without signing in. This is kept apart from the settings below, and is in no settings file.</p></div><a class="btn" href="/access">Open Users &amp; access</a></section>`
 
+// signInWays are the ways in that an account has set up, and how good they are:
+// "on" for a passkey or a code app, "warn" for a password alone or none.
+func signInWays(u *access.User, state *access.State) (ways []string, class string) {
+	class = "on"
+	if len(u.Passkeys) > 0 {
+		ways = append(ways, "Passkey")
+	}
+	if u.Password != "" && u.TOTP != nil {
+		ways = append(ways, "Code app")
+	}
+	if len(ways) == 0 {
+		switch {
+		case u.Password != "":
+			ways, class = append(ways, "Password only"), "warn"
+		case state.Config.Trusted != nil && u.Email != "":
+			ways, class = append(ways, "Trusted sign-in"), ""
+		default:
+			ways, class = append(ways, "Not set up"), "warn"
+		}
+	}
+	return ways, class
+}
+
 func (d *dashboard) personRow(b *strings.Builder, u *access.User, state *access.State, me string, names []string, entries map[string]mission.Entry) {
 	esc := html.EscapeString
 	now := d.now()
@@ -255,24 +278,7 @@ func (d *dashboard) personRow(b *strings.Builder, u *access.User, state *access.
 		note += " · " + u.Email
 	}
 
-	var ways []string
-	class := "on"
-	if len(u.Passkeys) > 0 {
-		ways = append(ways, "Passkey")
-	}
-	if u.Password != "" && u.TOTP != nil {
-		ways = append(ways, "Code app")
-	}
-	if len(ways) == 0 {
-		switch {
-		case u.Password != "":
-			ways, class = append(ways, "Password only"), "warn"
-		case state.Config.Trusted != nil && u.Email != "":
-			ways, class = append(ways, "Trusted sign-in"), ""
-		default:
-			ways, class = append(ways, "Not set up"), "warn"
-		}
-	}
+	ways, class := signInWays(u, state)
 
 	option := func(r access.Role) string {
 		chosen := ""

@@ -306,6 +306,7 @@ func (d *dashboard) fleetPage(w http.ResponseWriter, r *http.Request, remote boo
 			banner += `<p class="banner">` + html.EscapeString(problem) + `</p>`
 		}
 	}
+	opt.Overview = d.overview(r, remote, entries)
 	deck := mission.Build(ctx, opt)
 	header := webui.Mark(webui.Brand, "brand") + webui.Mark(picker, "switcher") + webui.Mark(webui.Tabs(tabs...), "tabs") + `<span id="status" role="status"></span>` + deck.HeaderExtras() + webui.Mark(webui.ThemeToggle, "theme")
 	legacy := d.legacyFleet(entries, now, remote, opt.Writable)

@@ -164,7 +164,7 @@ func TestLanesShowLiveRunsOnly(t *testing.T) {
 			"Stop requested, ends after this stage",
 			"Starting, no lane held yet", ">40s<", "Waiting for CI, no lane held", "Waiting for a person, no lane held", "See Needs you",
 			"Idle, no work found, no lane held", "<h3><span>Next issue</span></h3>", "Stopping now, no lane held",
-			"<b>2 lanes free</b> <span>Waiting for the next issue.</span>",
+			"<b>2 lanes free</b> <span>New issues start here by themselves.</span>",
 			`<b>#463 · acme/repo</b> · Failed`, `<b>#464 · acme/repo</b> · Ended without a result. Check the checkout`, `<b>#465 · acme/repo</b> · Ended without a result`)
 		lacks(t, lanes, "#471", "#470", "#466", "#499", "<b>#484 · acme/repo", "<b>#479 · acme/repo", o.Root, "2147480001")
 		if held, loose := strings.LastIndex(lanes, " held\""), strings.Index(lanes, " loose\""); held > loose || loose > strings.Index(lanes, "mc-lane-free") {

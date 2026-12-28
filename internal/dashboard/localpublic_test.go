@@ -98,7 +98,7 @@ func TestBareLocalAddressShowsThePublicFleet(t *testing.T) {
 		return nil
 	})
 	for name, got := range map[string]answer{"here": here("GET", "/"), "away": f.send("GET", "/", "")} {
-		if got.status != 200 || !strings.Contains(got.body, "There is nothing to show at the moment.") || strings.Contains(got.body, "widget") ||
+		if got.status != 200 || !strings.Contains(got.body, "No project is shared yet") || strings.Contains(got.body, "widget") ||
 			strings.Contains(got.body, "acme/") || strings.Contains(got.body, f.vault) || strings.Contains(got.body, f.home) {
 			t.Errorf("%s, nothing approved: %d\n%s", name, got.status, got.body)
 		}
@@ -114,7 +114,7 @@ func TestBareLocalAddressShowsThePublicFleet(t *testing.T) {
 		return nil
 	})
 	empty := here("GET", "/")
-	if empty.status != 200 || !strings.Contains(empty.body, "Nothing is public here") || strings.Contains(empty.body, "widget") ||
+	if empty.status != 200 || !strings.Contains(empty.body, "No project is shared yet") || strings.Contains(empty.body, "widget") ||
 		signInLink.MatchString(empty.body) || !strings.Contains(empty.body, "talos ui") {
 		t.Errorf("the empty page: %d\n%s", empty.status, empty.body)
 	}

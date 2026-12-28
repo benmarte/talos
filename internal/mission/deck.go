@@ -31,6 +31,10 @@ type Options struct {
 	Unlinked                                 []string
 	Entries                                  map[string]Entry
 	Links                                    map[string]string
+	// Overview is markup that the server made for this reader, shown under Lanes
+	// and Needs you: the latest finished runs and, for an admin, who has access.
+	// Each part links to its full page. It replaces the box that only links.
+	Overview string
 }
 
 type SharedLane struct {

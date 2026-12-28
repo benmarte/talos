@@ -206,12 +206,108 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
   const NEVER = ['/api/settings/global', '/nothing-here'];
   const controls = 'button[data-stop], a[href="/global"], a[href^="/project/"], a[href="/access"], [data-forget], #add, form[action="/profile"], form[action="/shutdown"]';
 
+  // The signed-out public page as the approved comp draws it, measured in the browser: styles
+  // applied, a Sign in at the right of the header, the three tiles in a row and the cards side by
+  // side when wide, stacked and inside the screen on a phone, every card's footer inside its card,
+  // an idle card with its "no change" block and no arc, and (on this machine only) the operator's
+  // hint small and below the sign-in invitation. `empty` is the page with nothing shared.
+  async function layout(name, { here = false, empty = false } = {}) {
+    for (const [size, box] of [['wide', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844, isMobile: true, hasTouch: true }]]) {
+      await page.setViewport(box);
+      await sleep(150);
+      const got = await read((wide) => {
+        const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
+        const vw = document.documentElement.clientWidth, one = (q) => document.querySelector(q), all = (q) => [...document.querySelectorAll(q)];
+        const signIn = one('header.top a.btn[href$="/signin"]');
+        // Where the words of Sign in sit inside its box: their middle against the box's middle.
+        const label = signIn && (() => { const range = document.createRange(); range.selectNodeContents(signIn); const t = range.getBoundingClientRect(), r = signIn.getBoundingClientRect(); return { off: Math.abs((t.top + t.bottom) / 2 - (r.top + r.bottom) / 2), align: getComputedStyle(signIn).alignItems, display: getComputedStyle(signIn).display }; })();
+        const h1 = one('.px-main h1');
+        const tiles = all('.px-tile').map(box), cards = all('.px-card').map((card) => ({ ...box(card), foot: box(card.querySelector('footer')), state: card.dataset.state,
+          rest: !!card.querySelector('.px-rest'), arc: !!card.querySelector('.mc-ringsvg .arc'), ring: !!card.querySelector('.mc-ringsvg') }));
+        const ask = one('.px-ask'), hint = one('.px-operator'), none = one('.px-none');
+        return { vw, scroll: document.documentElement.scrollWidth, main: one('main.px-main') && getComputedStyle(one('main.px-main')).display,
+          h1: h1 && parseFloat(getComputedStyle(h1).fontSize), signIn: signIn && box(signIn), label, tiles, cards,
+          tilesGrid: !!one('.px-tiles') && getComputedStyle(one('.px-tiles')).display, ask: ask && box(ask), hint: hint && { ...box(hint), size: parseFloat(getComputedStyle(hint).fontSize) },
+          none: none && { ...box(none), border: getComputedStyle(none).borderTopStyle } };
+      }, box.width);
+      if (options.shots) { const path = `${options.shots}/layout-${name}-${size}.png`; await page.screenshot({ path, fullPage: true }); out.shots.push(path); }
+      const at = `${name}, ${size}`, near = (a, b) => Math.abs(a - b) <= 2;
+      expect(`${at}: the page's own styles apply`, got.main === 'grid' && got.h1 >= 26, got);
+      expect(`${at}: nothing is wider than the screen`, got.scroll <= got.vw + 1, got.scroll);
+      expect(`${at}: Sign in sits in the header, at its right and on the screen`, !!got.signIn && got.signIn.r <= got.vw + 1 && got.signIn.l > got.vw / 2 && got.signIn.h >= 32, got.signIn);
+      expect(`${at}: the words of Sign in are centred in its box`, !!got.label && got.label.off <= 2 && /flex$/.test(got.label.display) && got.label.align === 'center', got.label);
+      if (size === 'wide') await tabs(at);
+      expect(`${at}: the account invitation is a framed block`, !!got.ask && got.ask.w > got.vw * 0.8, got.ask);
+      if (here) expect(`${at}: the operator's hint is small and below the invitation`, !!got.hint && got.hint.size <= 14 && got.hint.t >= got.ask.b, got.hint);
+      else expect(`${at}: no operator's hint away from this machine`, !got.hint);
+      if (empty) {
+        expect(`${at}: nothing shared is one framed empty block, no tiles or cards`, !!got.none && got.none.border === 'dashed' && got.tiles.length === 0 && got.cards.length === 0 && got.none.w > got.vw * 0.8, got);
+        continue;
+      }
+      expect(`${at}: three tiles on a grid`, got.tilesGrid === 'grid' && got.tiles.length === 3, got.tilesGrid);
+      if (size === 'wide') {
+        expect(`${at}: the tiles are one row of equal parts`, got.tiles.every((t) => near(t.t, got.tiles[0].t) && near(t.w, got.tiles[0].w)) && got.tiles[0].l < got.tiles[1].l && got.tiles[1].l < got.tiles[2].l, got.tiles);
+        expect(`${at}: the two cards are side by side and equally tall`, got.cards.length === 2 && near(got.cards[0].t, got.cards[1].t) && near(got.cards[0].h, got.cards[1].h) && got.cards[0].r < got.cards[1].l, got.cards);
+      } else {
+        expect(`${at}: tiles and cards are stacked, full width`, [...got.tiles, ...got.cards].every((b, i, list) => b.l >= 0 && b.r <= got.vw + 1 && b.w > got.vw * 0.8 && (i === 0 || b.t >= list[i - 1].b - 1)), [...got.tiles, ...got.cards]);
+      }
+      expect(`${at}: every footer is inside its card`, got.cards.every((c) => c.foot.t >= c.t && c.foot.b <= c.b + 1), got.cards);
+      expect(`${at}: an idle card says nothing is under way, without an arc`, got.cards.some((c) => c.state === 'idle') && got.cards.filter((c) => c.state === 'idle').every((c) => c.rest && c.ring && !c.arc), got.cards);
+    }
+    await page.setViewport(WIDE);
+  }
+
+  // The tabs as the comp draws them: plain words, the current one with a cyan underline and no box.
+  async function tabs(at) {
+    const got = await read(() => {
+      const nav = document.querySelector('header.top .tabs'), on = nav && nav.querySelector('.tab[aria-current=page]');
+      if (!on) return null;
+      const n = getComputedStyle(nav), c = getComputedStyle(on), line = getComputedStyle(on, '::after');
+      return { navBorder: n.borderTopWidth, navBg: n.backgroundColor, bg: c.backgroundColor, shadow: c.boxShadow, line: parseFloat(line.height) || 0, lineBg: line.backgroundColor, lineBottom: line.bottom };
+    });
+    expect(`${at}: the current tab is underlined, without a box`, !!got && got.navBorder === '0px' && /rgba\(0, 0, 0, 0\)|transparent/.test(got.navBg) && /rgba\(0, 0, 0, 0\)|transparent/.test(got.bg) && got.shadow === 'none' && got.line >= 2 && !/rgba\(0, 0, 0, 0\)/.test(got.lineBg), got);
+  }
+  // The approved order of the signed-in Fleet, measured: the four figures, then Lanes beside Needs you,
+  // then (admin) the access summaries and Run history, and only then the pipeline and the analytics.
+  async function hierarchy(name, admin) {
+    await page.setViewport({ width: 1280, height: 900 });
+    await sleep(150);
+    const got = await read(() => {
+      const top = (q) => { const el = document.querySelector(q); return el ? el.getBoundingClientRect().top + scrollY : null; };
+      const kpis = [...document.querySelectorAll('.mc-kpis .mc-kpi')].map((k) => k.dataset.kpi);
+      const lanes = document.querySelector('[data-part=lanes]'), needs = document.querySelector('[data-part=needs]');
+      const people = document.querySelector('[data-part=people-summary]');
+      return { kpis, lanes: top('[data-part=lanes]'), needs: top('[data-part=needs]'), finished: top('[data-part=finished]'), people: top('[data-part=people-summary]'),
+        seen: top('[data-part=visibility-summary]'), analytics: top('[data-part=analytics]'), pipeline: top('[data-part=pipeline]'), fold: innerHeight,
+        side: !!lanes && !!needs && needs.getBoundingClientRect().left > lanes.getBoundingClientRect().right - 1,
+        peopleText: people ? people.innerText : '', controls: people ? people.querySelectorAll('form, button, select, input').length : 0 };
+    });
+    expect(`${name}: the four approved figures`, got.kpis.join() === 'live,lanes,merged,tokens', got.kpis);
+    expect(`${name}: Lanes and Needs you side by side, above the fold`, got.side && got.lanes !== null && got.lanes < got.fold && got.needs < got.fold, got);
+    expect(`${name}: the latest runs come before the pipeline and the analytics`, got.finished !== null && got.analytics !== null && got.finished > got.lanes && got.finished < got.analytics && got.analytics < got.pipeline, got);
+    if (admin) expect(`${name}: who has access and what is public, before the runs, read-only and without names`, got.people !== null && got.seen !== null && got.people < got.finished && got.controls === 0 && !got.peopleText.includes(options.viewer) && !got.peopleText.includes(options.admin), got);
+    else expect(`${name}: no access summary for a viewer`, got.people === null && got.seen === null, got);
+    await tabs(name);
+    await page.setViewport(WIDE);
+  }
+
   const PHASES = {
+    // Only with TALOS_ACCESS_INSPECT_SHARED=none, which shares nothing: both signed-out pages.
+    async empty() {
+      if (options.shared !== 'none') { out.skipped.push('empty: the fixture shares projects (TALOS_ACCESS_INSPECT_SHARED=none)'); return; }
+      for (const [name, base, here] of [['empty-here', local, true], ['empty-away', away, false]]) {
+        expect(`${name}: 200`, await open('/', base) === 200);
+        const words = await text();
+        expect(`${name}: says nothing is shared and offers Sign in`, /No project is shared yet/.test(words) && /Sign in/.test(words) && !/acme\//.test(words), words);
+        await layout(name, { here, empty: true });
+      }
+    },
     async guidance() {
       expect('the bare local address: 200 public page', await open('/', local) === 200);
       const words = await text();
       expect('the bare local address is the public page and says what to do', /Public status/.test(words) && /talos ui/.test(words), words);
       expect('the bare local address has no private controls', await count(controls) === 0 && await count('form, input, select, textarea, [data-csrf]') === 0);
+      await layout('public-here', { here: true });
       expect('a page that is not public: 403', await open('/nothing-here', local) === 403);
       const refused = await text();
       expect('a page that is not public says what to do', /talos ui/.test(refused) && /private link/.test(refused), refused);
@@ -238,8 +334,9 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       for (const want of ['What we are building now', 'acme/widget', 'acme/docs', 'Shared projects', 'Have an account?', 'Sign in', 'Working', 'Idle']) expect(`public: ${want}`, words.includes(want));
       const html = await read(() => document.documentElement.outerHTML);
       for (const no of [options.marker, 'hidden/', '#19', 'Lanes', 'Stop', 'Tokens', 'Needs you', 'csrf', '/map/', 'data-stream', options.viewer + '@']) expect(`public has no ${no}`, !html.includes(no));
-      expect('only the project with stages shows them', await count('.px-track') === 1 && await count('.mc-ringsvg') === 1);
+      expect('only the project with stages shows them', await count('.px-track') === 1 && await count('.mc-ringsvg .arc') === 1);
       await look('public');
+      await layout('public-away');
       await open('/p/acme/widget');
       await look('public-project');
       await open('/');
@@ -264,6 +361,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       for (const want of ['acme/widget', options.viewer, 'Viewer', 'Lanes', 'with no controls or settings']) expect(`viewer: ${want}`, words.includes(want));
       expect('a viewer sees no control', await count(controls) === 0);
       await look('viewer-fleet');
+      await hierarchy('viewer-fleet', false);
       await menus('viewer-fleet');
       for (const [path, got] of await asks(PRIVATE.filter((one) => !/api\/(events|fleet|projects|runs|session)/.test(one)))) expect(`a viewer and ${path}`, got === 200, got);
       for (const [path, got] of await asks([...ADMIN, '/api/projects', '/api/runs', '/api/session'])) expect(`a viewer and ${path}`, got === 403, got);
@@ -303,6 +401,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       await signIn(options.admin);
       for (const want of ['a[href="/global"]', 'a[href="/access"]', 'button[data-stop]', '#add']) expect(`admin has ${want}`, await count(want) > 0);
       await look('admin-fleet');
+      await hierarchy('admin-fleet', true);
       await menus('admin-fleet');
       for (const [name, path] of [['admin-project', '/map/acme-widget.html'], ['admin-account', '/account'], ['admin-preview', '/access/preview']]) {
         await open(path);

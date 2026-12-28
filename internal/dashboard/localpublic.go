@@ -28,31 +28,36 @@ func (d *dashboard) localPublic(w http.ResponseWriter, r *http.Request) bool {
 		site = signInSite(state.Config.URL)
 		fleet = d.publicPart(r.Context(), state, "/")
 	}
-	ways := `<section class="px-ask"><div><h2>Operate Talos</h2><p>On the computer where Talos runs, open a terminal and run <code>talos ui</code>. It opens the full dashboard with a private link; keep that link to yourself.</p></div></section>`
+	// The way in for an account is the dashboard's own address; the operator's is
+	// a terminal on this computer, said once and quietly at the foot.
+	ways, signIn := "", ""
 	if site != "" {
-		ways += `<section class="px-ask"><div><h2>Have an account?</h2><p>Sign in at the dashboard's own address to see the projects you were given access to.</p></div><a class="btn" rel="noopener noreferrer" href="` +
-			html.EscapeString(site+"/signin") + `">Sign in</a></section>`
+		in := html.EscapeString(site + "/signin")
+		signIn = `<a class="btn primary px-signin" rel="noopener noreferrer" href="` + in + `">Sign in</a>`
+		ways = `<section class="px-ask"><div><h2>Have an account?</h2><p>Sign in to see the projects you were given access to. Accounts are added by an admin.</p></div><a class="btn" rel="noopener noreferrer" href="` +
+			in + `">Sign in</a></section>`
 	}
-	body := `<main class="px-empty"><h1>Nothing is public here</h1><p>The owner has not made any project's status public.</p>` + ways + `</main>`
+	ways += `<p class="px-operator" data-part="operator">Operating Talos on this computer? Run <code>talos ui</code> in a terminal for the full dashboard; its private link is yours alone.</p>`
+	shown := &mission.PublicFleet{}
 	stamp := ""
 	if fleet != nil {
 		// The cached projection is shared: change a copy. A project's own page
 		// lives at the dashboard's address, not at this one.
-		shown := *fleet
-		shown.Projects = slices.Clone(fleet.Projects)
-		for i := range shown.Projects {
+		copied := *fleet
+		copied.Projects = slices.Clone(fleet.Projects)
+		for i := range copied.Projects {
 			if site != "" {
-				shown.Projects[i].Address = site + shown.Projects[i].Address
+				copied.Projects[i].Address = site + copied.Projects[i].Address
 			} else {
-				shown.Projects[i].Address = "/"
+				copied.Projects[i].Address = "/"
 			}
 		}
-		body = shown.HTML(false, ways)
-		stamp = publicStamp(fleet)
+		shown, stamp = &copied, publicStamp(fleet)
 	}
+	// No script and no other address may load here, so the styles come inline.
 	page := `<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Public status · Talos</title><style>` +
-		assets["/style.css"].body + `</style></head><body data-stamp="` + stamp + `"><header class="top" data-part="header">` + webui.Mark(webui.Brand, "brand") +
-		webui.Mark(webui.Tabs(webui.Tab{Label: "Public status", Href: "/", Active: true}), "tabs") + `</header>` + body + `</body></html>`
+		assets["/style.css"].body + assets["/access.css"].body + `</style></head><body data-stamp="` + stamp + `"><header class="top" data-part="header">` + webui.Mark(webui.Brand, "brand") +
+		webui.Mark(webui.Tabs(webui.Tab{Label: "Public status", Href: "/", Active: true}), "tabs") + signIn + `</header>` + shown.HTML(false, ways) + `</body></html>`
 	d.document(w, r, page, true, "")
 	return true
 }

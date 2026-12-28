@@ -45,9 +45,14 @@ func TestInspectAccess(t *testing.T) {
 		`{"issue":123456,"number":123457,"title":"Let the import of old customers go on after a record without an address or a name","mergedAt":"`+when+`"},`+
 		`{"number":123459,"title":"internal/importer/customers_without_an_address_or_a_name_test.go","mergedAt":"`+when+`"}]}`)
 	port := f.origin[strings.LastIndexByte(f.origin, ':'):]
+	// TALOS_ACCESS_INSPECT_SHARED=none turns public pages on and shares nothing.
+	shared := os.Getenv("TALOS_ACCESS_INSPECT_SHARED")
 	f.change(func(s *access.State) error {
 		s.Config.URL = "http://talos.localhost" + port
 		s.Config.Public.Enabled = true
+		if shared == "none" {
+			return nil // the signed-out pages with nothing shared
+		}
 		if err := SetPublic(s, "acme/docs", "", docs, Summary); err != nil {
 			return err
 		}
@@ -56,7 +61,7 @@ func TestInspectAccess(t *testing.T) {
 	_, key, _ := StatusAddress(f.home)
 	raw, err := json.MarshalIndent(map[string]string{
 		"away": "http://talos.localhost" + port, "local": f.origin, "link": f.origin + "/?t=" + key,
-		"admin": "ann", "viewer": "vic", "limited": "lim", "password": testPassword, "marker": marker,
+		"admin": "ann", "viewer": "vic", "limited": "lim", "password": testPassword, "marker": marker, "shared": shared,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

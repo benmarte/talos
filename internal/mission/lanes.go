@@ -259,6 +259,38 @@ func (d *Deck) heldState(l laneRef, driver *control.Record) (key, words string) 
 	return "held", "Lane held, stage not confirmed"
 }
 
+type step struct {
+	name  string
+	roles []string
+}
+
+// steps is the card's compact track. Every pipeline role maps onto one of five
+// steps, so a project's longer or shorter stage list still reads the same:
+// Plan (validator, planner, pm, designer, threat), Build (developer, docs),
+// QA (qa), Review (reviewer, security, adversarial) and Merge (merge). A role
+// that is none of these (a custom stage) leaves no step current.
+var steps = []step{
+	{"Plan", []string{"validator", "planner", "pm", "designer", "threat"}},
+	{"Build", []string{"developer", "docs"}},
+	{"QA", []string{"qa"}},
+	{"Review", []string{"reviewer", "security", "adversarial"}},
+	{"Merge", []string{"merge"}},
+}
+
+// track renders the five steps for a lane at role. A step before the current one
+// shows as done only when the project has a stage for it, so a pipeline without
+// QA does not claim that QA ran.
+func (d *Deck) track(p *project, role string) string {
+	at := slices.IndexFunc(steps, func(s step) bool { return slices.Contains(s.roles, role) })
+	var out strings.Builder
+	for j, s := range steps {
+		has := s.name == "Merge" || slices.ContainsFunc(p.Stages, func(r string) bool { return slices.Contains(s.roles, r) })
+		cls := show(j < at && has, ` class="on"`) + show(j == at, ` class="at" aria-current="step"`)
+		out.WriteString(`<li` + cls + `><i></i><span>` + s.name + `</span></li>`)
+	}
+	return out.String()
+}
+
 func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 	p, role, n := l.p, l.Stage, l.Issue
 	at, progress, pct := slices.Index(p.Stages, role), 0, "—"
@@ -266,11 +298,7 @@ func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 		progress = percent(2*at+1, 2*len(p.Stages))
 		pct = strconv.Itoa(progress) + "%"
 	}
-	var track strings.Builder
-	for j, s := range p.Stages {
-		cls := show(j < at, ` class="on"`) + show(j == at, ` class="at" aria-current="step"`)
-		track.WriteString(`<li` + cls + `><i></i><span>` + esc(stageName(s)) + `</span></li>`)
-	}
+	track := d.track(p, role)
 	color, extra := "cyan", ""
 	var figures []string
 	if since := d.since(parse(l.StartedAt), "long"); since != "" {
@@ -294,7 +322,7 @@ func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 		ring(64, 26, 5, float64(progress), show(at >= 0, strconv.Itoa(progress)+" percent through the stages")+show(at < 0, "Stage not in this project's list"), pct) +
 		`<div class="mc-lane-main">` + d.lead(p, n) + `<p class="mc-lane-line"><span>` + esc(p.slug+" · "+cmp.Or(stageName(role), "stage not recorded")) + `</span>` + extra + `</p>` + state + `</div>` +
 		`<div class="mc-lane-side">` + menu + show(len(figures) > 0, `<p>`+strings.Join(figures, " · ")+`</p>`) + `</div>` +
-		`<ol class="mc-stages">` + track.String() + `</ol></article>`
+		`<ol class="mc-stages">` + track + `</ol></article>`
 }
 
 // lead is the first line of a card: the number, linked where the issue has a
@@ -348,7 +376,7 @@ func (d *Deck) lanesHTML() string {
 	}
 	live, held, free := d.laneCounts()
 	if free > 0 {
-		fmt.Fprintf(&cards, `<p class="mc-lane-free" data-lane="free"><b>%s free</b> <span>Waiting for the next issue.</span></p>`, plural(free, "lane"))
+		fmt.Fprintf(&cards, `<p class="mc-lane-free" data-lane="free"><b>%s free</b> <span>New issues start here by themselves.</span></p>`, plural(free, "lane"))
 	}
 	note := show(d.opt.Live, strconv.Itoa(live)+" live · ") + fmt.Sprintf("%d of %d lanes held · %d free", held, d.maxLanes, free)
 	foot := show(strings.Contains(cards.String(), `data-figure="tokens"`), `<p class="mc-foot">Tokens count finished stages; the running stage reports when it ends.</p>`)

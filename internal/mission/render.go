@@ -105,7 +105,12 @@ func ring(size, r, w int, pct float64, label, text string) string {
 	if text != "" {
 		text = fmt.Sprintf(`<text x="%d" y="%d" text-anchor="middle">%s</text>`, mid, mid+5, esc(text))
 	}
-	return fmt.Sprintf(`<svg class="mc-ringsvg " width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-label="%s"><circle class="track" cx="%d" cy="%d" r="%d" stroke-width="%d"/><circle class="arc" cx="%d" cy="%d" r="%d" stroke-width="%d" stroke-dasharray="%.1f %.1f" transform="rotate(-90 %d %d)"/>%s</svg>`, size, size, size, size, esc(label), mid, mid, r, w, mid, mid, r, w, around*max(0, min(100, pct))/100, around+1, mid, mid, text)
+	// A round cap draws a dot even for an arc of no length: nothing done, no arc.
+	arc := ""
+	if pct > 0 {
+		arc = fmt.Sprintf(`<circle class="arc" cx="%d" cy="%d" r="%d" stroke-width="%d" stroke-dasharray="%.1f %.1f" transform="rotate(-90 %d %d)"/>`, mid, mid, r, w, around*min(100, pct)/100, around+1, mid, mid)
+	}
+	return fmt.Sprintf(`<svg class="mc-ringsvg " width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-label="%s"><circle class="track" cx="%d" cy="%d" r="%d" stroke-width="%d"/>%s%s</svg>`, size, size, size, size, esc(label), mid, mid, r, w, arc, text)
 }
 func spark(nums []int) string {
 	hi, lo := slices.Max(nums), slices.Min(nums)
@@ -145,7 +150,12 @@ func (d *Deck) HeaderExtras() string {
 	return `<span data-piece="meta"><span class="meta">updated ` + d.opt.Now.Format("02 Jan 15:04") + `</span></span>` + d.LanesChip()
 }
 func (d *Deck) sharedParts() string {
-	return d.hero() + d.kpis() + d.pipeline() + d.lanesHTML() + d.side() + d.throughput() + d.tokensHTML() + d.gates() + d.quality()
+	// What the approved layout puts first: the four figures, the lanes and what
+	// needs a person, then the reader's summaries. The pipeline and the analytics
+	// stay on the page, below them.
+	return d.hero() + d.kpis() + d.lanesHTML() + d.side() + d.opt.Overview +
+		part("analytics", "mc-plain mc-below", head("Pipeline and analytics", "every stage, throughput, tokens and gate verdicts")) +
+		d.pipeline() + d.throughput() + d.tokensHTML() + d.gates() + d.quality()
 }
 
 // Run details can also occur in free text (a block summary, for example).
@@ -271,7 +281,7 @@ func tile(key, tone, label, value, unit, aside, note, foot string) string {
 	return fmt.Sprintf(`<article class="mc-kpi c-%s" data-kpi="%s"><p class="mc-kpi-top"><span>%s</span><em>%s</em></p><p class="mc-kpi-value"><b>%s</b><span>%s</span></p><p class="mc-kpi-note">%s</p>%s</article>`, tone, key, label, aside, esc(value), esc(unit), esc(note), foot)
 }
 func (d *Deck) kpis() string {
-	held, waits, blocked := len(d.lanes), len(d.waits), len(d.blocked)
+	held, waits := len(d.lanes), len(d.waits)
 	roles := map[string]int{}
 	var order []string
 	for _, l := range d.lanes {
@@ -294,15 +304,6 @@ func (d *Deck) kpis() string {
 	case d.running || len(d.loose) > 0:
 		status, note = "live", "a run is going without a lane"
 	}
-	oldest, reason := "", "nothing is blocked"
-	if blocked > 0 {
-		r := d.blocked[0]
-		i := r.p.issues[r.n]
-		reason = cut(cmp.Or(i.why, "blocked"), 60)
-		if !i.since.IsZero() {
-			oldest = "oldest " + d.since(i.since, "short")
-		}
-	}
 	labels := map[string]bool{}
 	queued, projects := 0, 0
 	for _, p := range d.projects {
@@ -324,10 +325,21 @@ func (d *Deck) kpis() string {
 	if d.rounds.total > 0 {
 		per = short(tokens/d.rounds.total) + " per merged PR"
 	}
+	// The approved four: live now, lanes held, merged and tokens. What is blocked
+	// is the Needs you panel beside the lanes; the queue is told under Lanes held.
+	live := held + len(d.loose)
+	starting := ""
+	if len(d.loose) > 0 {
+		starting = ", " + strconv.Itoa(len(d.loose)) + " starting"
+	}
+	laneNote := note
+	if queued > 0 {
+		laneNote = plural(queued, "issue") + " waiting in the queue" + show(d.opt.Only == "" && projects > 1, " of "+plural(projects, "project")) +
+			" (" + cmp.Or(strings.Join(slices.Sorted(maps.Keys(labels)), ", "), "ready") + ")"
+	}
 	return part("kpis", "mc-kpis", `<h2 class="mc-sr">Now</h2>`+
-		tile("running", "cyan", "Running now", strconv.Itoa(held), fmt.Sprintf("/ %d lanes", d.maxLanes), status, note, slots(held, d.maxLanes))+
-		tile("needs", "amber", "Needs you", strconv.Itoa(blocked), "blocked", oldest, reason, slots(blocked, max(4, blocked)))+
-		tile("queue", "blue", "Queue", strconv.Itoa(queued), "waiting", show(d.opt.Only == "", plural(projects, "project")), cmp.Or(strings.Join(slices.Sorted(maps.Keys(labels)), ", "), "ready")+", not yet picked", slots(queued, max(4, queued)))+
+		tile("live", "cyan", "Live now", strconv.Itoa(live), "", status, plural(held, "lane")+starting, slots(held, d.maxLanes))+
+		tile("lanes", "blue", "Lanes held", fmt.Sprintf("%d of %d", held, d.maxLanes), "", fmt.Sprintf("%d free", max(0, d.maxLanes-held)), laneNote, slots(held, d.maxLanes))+
 		tile("merged", "mint", "Merged · 7d", strconv.Itoa(merged), "PRs", delta(merged, sum(d.merges[16:23])), fmt.Sprintf("best day this week: %d", slices.Max(week)), spark(week))+
 		tile("tokens", "violet", "Tokens · 7d", value, unit, delta(tokens, sum(d.tokens[16:23])), per, spark(tw)))
 }

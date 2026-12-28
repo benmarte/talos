@@ -124,7 +124,7 @@ func (d *PublicDetail) html() string {
 		}
 	}
 	if at < 0 {
-		return `<div class="px-now">` + ring(64, 26, 5, 0, "No change in progress", "–") + `<p><b>No change in progress</b></p></div><div class="px-track idle"><span><i></i></span></div>`
+		return ""
 	}
 	where := "In " + strings.ToLower(publicNames[at])
 	if publicNames[at] == "QA" {
@@ -146,6 +146,29 @@ func (d *PublicDetail) html() string {
 	}
 	return `<div class="px-now">` + ring(64, 26, 5, float64(done), fmt.Sprintf("%d percent of the steps are done", done), fmt.Sprintf("%d%%", done)) +
 		`<p><b>` + plural(d.Changes, "change") + ` in progress</b><small>` + where + `</small></p></div><div class="px-track">` + track.String() + `</div>`
+}
+
+// rest is what an idle card shows in place of the stages: that nothing is under
+// way, when the last of the merges it already counts was, and that the next
+// change starts by itself. It tells nothing that the card does not show anyway.
+func (f *PublicFleet) rest(merged [7]int) string {
+	last := "No merge in the last 7 days"
+	for i := 6; i >= 0; i-- {
+		if merged[i] == 0 {
+			continue
+		}
+		switch i {
+		case 6:
+			last = "Last merge today"
+		case 5:
+			last = "Last merge yesterday"
+		default:
+			last = "Last merge on " + f.now.AddDate(0, 0, i-6).Weekday().String()
+		}
+		break
+	}
+	return `<div class="px-now">` + ring(64, 26, 5, 0, "No change in progress", "–") + `<p><b>No change in progress</b><small>` + last +
+		`</small></p></div><div class="px-rest"><i></i><span>The next change starts by itself.</span></div>`
 }
 
 func (f *PublicFleet) bars(merged [7]int) string {
@@ -170,6 +193,9 @@ func (f *PublicFleet) card(p *PublicProject, single bool) string {
 	detail := ""
 	if p.Detail != nil {
 		detail = p.Detail.html()
+	}
+	if detail == "" && !p.Working {
+		detail = f.rest(p.Merged)
 	}
 	return fmt.Sprintf(`<article class="px-card" data-project="%s" data-state="%s"><header><h2>%s</h2><span class="px-state">%s</span></header>%s<footer><p><b>%d</b><span>merged in 7 days</span><small>Updated %s</small></p>%s</footer></article>`,
 		esc(p.Name), strings.ToLower(state), name, state, detail, sum(p.Merged[:]), f.Updated, f.bars(p.Merged))
@@ -216,8 +242,10 @@ func (f *PublicFleet) HTML(single bool, below string) string {
 		cards.WriteString(f.card(&f.Projects[i], single))
 	}
 	if cards.Len() == 0 {
-		cards.WriteString(`<p class="mc-empty">There is nothing to show at the moment.</p>`)
+		page = part("hero", "px-hero", `<h1>`+esc(title)+`</h1><p>Nothing is shared at the moment.</p>`) +
+			part("projects", "px-none", `<h2>No project is shared yet</h2><p>When the owner shares a project, its progress shows here by itself.</p>`)
+	} else {
+		page += part("projects", "px-cards"+show(single, " single"), cards.String())
 	}
-	page += part("projects", "px-cards"+show(single, " single"), cards.String())
 	return `<main class="px-main">` + page + below + `<p class="px-foot">Shared by the project owner. Names, progress and merge counts only.</p></main>`
 }

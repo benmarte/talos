@@ -533,7 +533,7 @@ func TestPublicPageShowsOnlyWhatIsShared(t *testing.T) {
 	empty := func(why string) {
 		t.Helper()
 		got := f.send("GET", "/", "")
-		if got.status != 200 || !strings.Contains(got.body, "There is nothing to show at the moment.") || strings.Contains(got.body, "acme/") || strings.Contains(got.body, marker) {
+		if got.status != 200 || !strings.Contains(got.body, "No project is shared yet") || strings.Contains(got.body, "acme/") || strings.Contains(got.body, marker) {
 			t.Errorf("%s: %d", why, got.status)
 		}
 	}
