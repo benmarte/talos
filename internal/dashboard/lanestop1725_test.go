@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/benmarte/talos/internal/control"
+	"github.com/benmarte/talos/internal/lanes"
 )
 
 const laneStopEnv = "LANESTOP_DRIVER"
@@ -36,16 +37,18 @@ func TestLaneStopWatcher(t *testing.T) {
 }
 
 // TestLaneStopDriver is the synthetic driver: it leads its own group, takes a
-// watcher and a record, and works on a stage (a sleeping child) until a stop now.
+// watcher and a record, and works on a stage (a sleeping child) or waits for CI.
+// It ends the way a real driver does: a stop now ends the stage, saves the
+// unfinished work through the same lanes.Save the engine calls (#1687) and exits
+// 143; a graceful stop is read at a boundary (the end of the stage, or the next
+// poll of a wait) and ends the run as stop-requested; a stage that ends with no
+// stop ends the run as merged.
 func TestLaneStopDriver(t *testing.T) {
 	raw := os.Getenv(laneStopEnv)
 	if raw == "" {
 		t.Skip("only the lane trial starts it")
 	}
-	var spec struct {
-		Home, Slug, Root string
-		Issue            int
-	}
+	var spec laneSpec
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
 		t.Fatal(err)
 	}
@@ -58,30 +61,87 @@ func TestLaneStopDriver(t *testing.T) {
 	}
 	ctx, done := d.Signals(context.Background())
 	defer done()
-	stage := exec.Command("sleep", "600")
-	if err := stage.Start(); err != nil {
-		t.Fatal(err)
+	length := 600 * time.Second
+	if spec.StageMS > 0 {
+		length = time.Duration(spec.StageMS) * time.Millisecond
 	}
-	d.Stage("developer", spec.Issue)
-	fmt.Println("ready", d.ID(), stage.Process.Pid)
-	<-ctx.Done()
-	stage.Process.Kill()
-	stage.Wait()
-	d.Finish(control.End{ExitStatus: 143})
-	os.Exit(control.ExitCode(context.Cause(ctx), 0))
+	var stage *exec.Cmd
+	ended, pid := make(chan struct{}), 0
+	if spec.Mode == "ci" { // a wait has no child; it ends when its time is up
+		d.Stage("ci", spec.Issue)
+		time.AfterFunc(length, func() { close(ended) })
+	} else {
+		stage = exec.Command("sleep", fmt.Sprintf("%.3f", length.Seconds()))
+		if err := stage.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid = stage.Process.Pid
+		go func() { stage.Wait(); close(ended) }()
+		d.Stage("developer", spec.Issue)
+	}
+	fmt.Println("ready", d.ID(), pid)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done(): // a stop now
+			end := control.End{ExitStatus: 143}
+			if stage != nil {
+				stage.Process.Kill()
+				<-ended
+			}
+			if spec.Repo != "" {
+				if repo, err := lanes.Open(context.Background(), spec.Repo, lanes.Options{}); err != nil {
+					end.Unsaved = true
+				} else if saved, err := repo.Save(context.Background(), spec.Issue, lanes.RoleDeveloper); err != nil || saved.State != lanes.SaveDone {
+					end.Unsaved = true
+				} else {
+					end.Saved = true
+				}
+			}
+			d.Finish(end)
+			os.Exit(control.ExitCode(context.Cause(ctx), 0))
+		case <-ended: // the boundary after a stage
+			if d.StopPending() {
+				d.Finish(control.End{StopLine: "stop reason=stop-requested"})
+			} else {
+				d.Finish(control.End{StopLine: "stop merged #" + strconv.Itoa(spec.Issue)})
+			}
+			os.Exit(0)
+		case <-poll.C: // a wait looks at the mark within a poll; a stage only when it ends
+			if spec.Mode == "ci" && d.StopPending() {
+				d.Finish(control.End{StopLine: "stop reason=stop-requested"})
+				os.Exit(0)
+			}
+		}
+	}
+}
+
+// laneSpec tells the synthetic driver what to be. Mode "ci" waits for CI; else it
+// works on a stage. StageMS is how long the stage or wait lasts (0: until stopped).
+// Repo is a git checkout whose unfinished work a stop now saves.
+type laneSpec struct {
+	Home, Slug, Root, Mode, Repo string
+	Issue, StageMS               int
 }
 
 type syntheticLane struct {
 	id            string
 	driver, stage int
 	exited        chan struct{}
+	code          int // the exit status, once exited is closed
 }
 
 func startSyntheticLane(t *testing.T, home, root string, issue int) *syntheticLane {
+	return startLane(t, laneSpec{Home: home, Slug: "acme/widget", Root: root, Issue: issue})
+}
+
+func startLane(t *testing.T, spec laneSpec) *syntheticLane {
 	t.Helper()
-	spec, _ := json.Marshal(map[string]any{"Home": home, "Slug": "acme/widget", "Root": root, "Issue": issue})
+	issue := spec.Issue
+	raw, _ := json.Marshal(spec)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLaneStopDriver$")
-	cmd.Env = append(os.Environ(), laneStopEnv+"="+string(spec))
+	cmd.Env = append(os.Environ(), laneStopEnv+"="+string(raw))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // its own group, as `run` makes it
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -91,7 +151,7 @@ func startSyntheticLane(t *testing.T, home, root string, issue int) *syntheticLa
 		t.Fatal(err)
 	}
 	l := &syntheticLane{driver: cmd.Process.Pid, exited: make(chan struct{})}
-	go func() { cmd.Wait(); close(l.exited) }()
+	go func() { cmd.Wait(); l.code = cmd.ProcessState.ExitCode(); close(l.exited) }()
 	t.Cleanup(func() { syscall.Kill(-l.driver, syscall.SIGKILL) })
 	line, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "ready ") {
@@ -379,9 +439,15 @@ func readOnlyPage(t *testing.T) (page, id string) {
 //	TALOS_LANES_STOP_INSPECT=/tmp/talos-lanes go test -count=1 -run '^TestInspectLanesStop$' -timeout 30m ./internal/dashboard
 //
 // The directory gets views.json (the private link, loopback only) and, while the browser
-// works, the trigger files start-a and started-a: when the checker creates start-a, a new
-// synthetic run for lane A's issue is registered and started-a is written. Delete views.json
-// to end the test; every lane process of it is killed then.
+// works, trigger files for each named lane (a, b, ci, stale, one, two; see browserLanes):
+//
+//	start-<name>  the checker creates it; a new synthetic run for that lane is registered
+//	              and started-<name> is written
+//	end-<name>    the checker creates it; the lane's current run gets a Stop now through the
+//	              control store, its driver is awaited, and ended-<name> is written
+//
+// views.json holds "issues" (name -> issue number) and "slugs" (name -> repository). Delete
+// views.json to end the test; every lane process of it is killed then.
 func TestInspectLanesStop(t *testing.T) {
 	dir := os.Getenv("TALOS_LANES_STOP_INSPECT")
 	if dir == "" {
@@ -390,16 +456,35 @@ func TestInspectLanesStop(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(dir)
+	defer os.RemoveAll(dir)
 	f := newLiveFixture(t)
-	startSyntheticLane(t, f.home, f.root, 31)
-	startSyntheticLane(t, f.home, f.root, 32)
+	// a, b: the two sibling lanes; ci waits for CI; stale is stopped and reused by the
+	// checker; one and two are the same issue number in two projects.
+	browserLanes := map[string]laneSpec{
+		"a": {Issue: 31}, "b": {Issue: 32}, "ci": {Issue: 33, Mode: "ci"}, "stale": {Issue: 34},
+		"one": {Slug: "acme/one", Issue: 41}, "two": {Slug: "acme/two", Issue: 41},
+	}
+	issues, slugs, current := map[string]int{}, map[string]string{}, map[string]*syntheticLane{}
+	store := control.Store{Home: f.home}
+	names := make([]string, 0, len(browserLanes))
+	for name, spec := range browserLanes {
+		spec.Home, spec.Root = f.home, f.root
+		if spec.Slug == "" {
+			spec.Slug = "acme/widget"
+		}
+		browserLanes[name], issues[name], slugs[name] = spec, spec.Issue, spec.Slug
+		current[name] = startLane(t, spec)
+		names = append(names, name)
+		for _, prefix := range []string{"start-", "started-", "end-", "ended-"} {
+			defer os.Remove(filepath.Join(dir, prefix+name))
+		}
+	}
 	origin, _ := f.serve(true)
 	_, key, _ := StatusAddress(f.home)
 	raw, err := json.MarshalIndent(map[string]any{
 		// away and password only satisfy the runner's checks; the checker uses neither.
 		"away": "http://talos.localhost:" + strconv.Itoa(freePort(t)), "local": origin, "link": origin + "/?t=" + key,
-		"password": "unused-fixture-value", "control": dir, "slug": "acme/widget", "issues": map[string]int{"a": 31, "b": 32},
+		"password": "unused-fixture-value", "control": dir, "slug": "acme/widget", "issues": issues, "slugs": slugs,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -409,17 +494,30 @@ func TestInspectLanesStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(list)
-	defer os.Remove(filepath.Join(dir, "start-a"))
-	defer os.Remove(filepath.Join(dir, "started-a"))
 	until, _ := t.Deadline()
 	for {
 		if _, err := os.Lstat(list); err != nil || !until.IsZero() && time.Until(until) < 15*time.Second {
 			return
 		}
-		if _, err := os.Lstat(filepath.Join(dir, "start-a")); err == nil {
-			os.Remove(filepath.Join(dir, "start-a"))
-			startSyntheticLane(t, f.home, f.root, 31)
-			os.WriteFile(filepath.Join(dir, "started-a"), nil, 0600)
+		for _, name := range names {
+			if _, err := os.Lstat(filepath.Join(dir, "start-"+name)); err == nil {
+				os.Remove(filepath.Join(dir, "start-"+name))
+				current[name] = startLane(t, browserLanes[name])
+				os.WriteFile(filepath.Join(dir, "started-"+name), nil, 0600)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "end-"+name)); err == nil {
+				os.Remove(filepath.Join(dir, "end-"+name))
+				lane := current[name]
+				if err := store.Stop(lane.id, control.StopOptions{Now: true}); err != nil {
+					t.Errorf("end-%s: %v", name, err)
+				}
+				select {
+				case <-lane.exited:
+				case <-time.After(20 * time.Second):
+					t.Errorf("end-%s: the driver did not end", name)
+				}
+				os.WriteFile(filepath.Join(dir, "ended-"+name), nil, 0600)
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -430,4 +528,332 @@ func remotePage(t *testing.T, f *liveFixture) string {
 	defer away.CloseIdleConnections()
 	page, _ := f.ask(away, "GET", fmt.Sprintf("http://127.0.0.1:%d/", f.port), 200, "", http.Header{"Authorization": {"Bearer " + f.jwt(nil)}})
 	return page
+}
+
+// ── #1725 stop trials: graceful, CI wait, retained edits, repeats, reuse, projects ──
+
+func newStopTrial(t *testing.T) (*liveFixture, *stopTrial, control.Store) {
+	t.Helper()
+	f := newLiveFixture(t)
+	origin, client := f.serve(true)
+	return f, &stopTrial{t: t, f: f, origin: origin, client: client}, control.Store{Home: f.home}
+}
+
+func endsWith(t *testing.T, store control.Store, id, status, result string) {
+	t.Helper()
+	waitFor(t, "the record of "+id[:8]+" to be "+status+"/"+result, func() bool {
+		r, err := store.Status(id)
+		return err == nil && r.Status == status && r.Result == result
+	})
+}
+
+func exited(t *testing.T, l *syntheticLane) {
+	t.Helper()
+	select {
+	case <-l.exited:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the driver did not end")
+	}
+}
+
+// A graceful stop during a stage waits for the stage, then ends the run as
+// Stopped by request (not aborted); the sibling lane stays up with its controls.
+func TestLaneStopGracefulDuringStage(t *testing.T) {
+	f, s, store := newStopTrial(t)
+	a := startLane(t, laneSpec{Home: f.home, Slug: "acme/widget", Root: f.root, Issue: 31, StageMS: 2500})
+	b := startSyntheticLane(t, f.home, f.root, 32)
+	card, csrf := s.card(a.id)
+	s.press(a.id, seenOf(t, card), "graceful", csrf, 202)
+	card, _ = s.card(a.id)
+	if !strings.Contains(card, "Stop requested, ends after this stage") || strings.Contains(card, "Stopped") {
+		t.Fatalf("pending card\n%s", card)
+	}
+	select {
+	case <-a.exited:
+		t.Fatal("a graceful stop ended the run before its stage did")
+	default:
+	}
+	if !alive(a.stage) {
+		t.Fatal("a graceful stop interrupted the stage")
+	}
+	exited(t, a)
+	if a.code != 0 {
+		t.Fatalf("exit status %d: a graceful stop is not an abort", a.code)
+	}
+	endsWith(t, store, a.id, control.StatusStopped, "stop-requested")
+	if text, _ := s.card(a.id); text != "" {
+		t.Fatalf("the card of the stopped lane stayed\n%s", text)
+	}
+	s.press(a.id, "31:developer", "graceful", csrf, 409) // a late press on the ended run
+	if text, _ := s.card(b.id); !bothButtons(text) || !alive(b.driver) || !alive(b.stage) {
+		t.Fatalf("the sibling was touched\n%s", text)
+	}
+}
+
+// A graceful stop during a CI wait ends the waiting driver within a poll.
+func TestLaneStopGracefulDuringCIWait(t *testing.T) {
+	f, s, store := newStopTrial(t)
+	a := startLane(t, laneSpec{Home: f.home, Slug: "acme/widget", Root: f.root, Issue: 31, Mode: "ci"})
+	b := startSyntheticLane(t, f.home, f.root, 32)
+	card, csrf := s.card(a.id)
+	if !strings.Contains(card, "Waiting for CI") || !bothButtons(card) {
+		t.Fatalf("the waiting card\n%s", card)
+	}
+	asked := time.Now()
+	s.press(a.id, seenOf(t, card), "graceful", csrf, 202)
+	exited(t, a)
+	if took := time.Since(asked); took > 5*time.Second || a.code != 0 {
+		t.Fatalf("the wait took %v to end, exit %d", took, a.code)
+	}
+	endsWith(t, store, a.id, control.StatusStopped, "stop-requested")
+	if text, _ := s.card(b.id); !bothButtons(text) || !alive(b.stage) {
+		t.Fatalf("the sibling was touched\n%s", text)
+	}
+}
+
+// editedCheckout is a clone on the issue's branch with one tracked edit and one
+// new file; its origin is local.
+func editedCheckout(t *testing.T, issue int) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, who := range []string{"GIT_AUTHOR", "GIT_COMMITTER"} {
+		t.Setenv(who+"_NAME", "t")
+		t.Setenv(who+"_EMAIL", "t@example.invalid")
+	}
+	work := filepath.Join(root, "w")
+	gitOut(t, root, "init", "-q", "--bare", "-b", "main", "o.git")
+	gitOut(t, root, "clone", "-q", "o.git", "w")
+	os.WriteFile(filepath.Join(work, "f.txt"), []byte("base\n"), 0o600)
+	gitOut(t, work, "add", "-A")
+	gitOut(t, work, "commit", "-q", "-m", "base")
+	gitOut(t, work, "push", "-q", "origin", "HEAD:main")
+	gitOut(t, work, "remote", "set-head", "origin", "main")
+	gitOut(t, work, "checkout", "-q", "-b", fmt.Sprintf("fix/issue-%d-x", issue))
+	os.WriteFile(filepath.Join(work, "f.txt"), []byte("base\nedit\n"), 0o600)
+	os.WriteFile(filepath.Join(work, "new.txt"), []byte("new\n"), 0o600)
+	return work
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// Stop now with edits in the checkout keeps them: the driver saves them under
+// refs/talos/wip/<issue>/developer (the #1687 path) before it ends as aborted.
+func TestLaneStopNowKeepsEdits(t *testing.T) {
+	work := editedCheckout(t, 31)
+	f, s, store := newStopTrial(t)
+	a := startLane(t, laneSpec{Home: f.home, Slug: "acme/widget", Root: f.root, Issue: 31, Repo: work})
+	b := startSyntheticLane(t, f.home, f.root, 32)
+	card, csrf := s.card(a.id)
+	s.press(a.id, seenOf(t, card), "now", csrf, 202)
+	exited(t, a)
+	if a.code != 143 {
+		t.Fatalf("exit status %d, want 143", a.code)
+	}
+	endsWith(t, store, a.id, control.StatusStopped, "aborted")
+	log, err := store.Log(a.id)
+	if err != nil || !strings.Contains(log, "unfinished work saved for recovery") || strings.Contains(log, "work-unsaved") {
+		t.Fatalf("log %q %v", log, err)
+	}
+	ref := "refs/talos/wip/31/developer"
+	if got := gitOut(t, work, "show", ref+":f.txt"); got != "base\nedit\n" {
+		t.Fatalf("the saved edit: %q", got)
+	}
+	if got := gitOut(t, work, "show", ref+":new.txt"); got != "new\n" {
+		t.Fatalf("the saved new file: %q", got)
+	}
+	if text, _ := s.card(b.id); !bothButtons(text) || !alive(b.stage) {
+		t.Fatalf("the sibling was touched\n%s", text)
+	}
+}
+
+// A graceful stop leaves the checkout's edits where they are: nothing is saved,
+// moved or deleted by it.
+func TestLaneStopGracefulLeavesEdits(t *testing.T) {
+	work := editedCheckout(t, 31)
+	f, s, store := newStopTrial(t)
+	a := startLane(t, laneSpec{Home: f.home, Slug: "acme/widget", Root: f.root, Issue: 31, Repo: work, StageMS: 1000})
+	card, csrf := s.card(a.id)
+	s.press(a.id, seenOf(t, card), "graceful", csrf, 202)
+	exited(t, a)
+	endsWith(t, store, a.id, control.StatusStopped, "stop-requested")
+	if got, _ := os.ReadFile(filepath.Join(work, "f.txt")); string(got) != "base\nedit\n" {
+		t.Fatalf("the edit moved: %q", got)
+	}
+	if refs := gitOut(t, work, "for-each-ref", "refs/talos"); refs != "" {
+		t.Fatalf("a graceful stop saved work: %q", refs)
+	}
+}
+
+// Repeated clicks: the second request is no second stop. The marks keep their
+// first write, and the card names the request once.
+func TestLaneStopRepeatedRequests(t *testing.T) {
+	f, s, _ := newStopTrial(t)
+	a := startSyntheticLane(t, f.home, f.root, 31)
+	dir := filepath.Join(f.home, "run-control", a.id)
+	card, csrf := s.card(a.id)
+	seen := seenOf(t, card)
+	mark := func(name string) (time.Time, bool) {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil {
+			return time.Time{}, false
+		}
+		return info.ModTime(), true
+	}
+	s.press(a.id, seen, "graceful", csrf, 202)
+	if _, ok := mark("stop"); !ok {
+		t.Fatal("no stop mark")
+	}
+	s.press(a.id, seen, "graceful", csrf, 202) // the server takes a repeat as the same request
+	s.press(a.id, seen, "graceful", csrf, 202)
+	if _, now := mark("now"); now {
+		t.Fatal("a graceful repeat became a stop now")
+	}
+	card, _ = s.card(a.id)
+	if n := strings.Count(card, `role="status">Stop requested`); n != 1 || strings.Count(card, `data-stop="graceful"`) != 0 {
+		t.Fatalf("the card names the request %d times\n%s", n, card)
+	}
+	s.press(a.id, seen, "now", csrf, 202) // hurrying is allowed once
+	if _, ok := mark("now"); !ok {
+		t.Fatal("no stop now mark")
+	}
+	exited(t, a)
+	s.press(a.id, seen, "now", csrf, 409) // a click that comes late is refused, not a second stop
+}
+
+// A press that carries the run ID of a lane's earlier run, after a new run took
+// the lane (same issue, same stage), is refused and the new run keeps going.
+func TestLaneStopStaleCardAfterReuse(t *testing.T) {
+	f, s, store := newStopTrial(t)
+	first := startSyntheticLane(t, f.home, f.root, 31)
+	card, csrf := s.card(first.id)
+	staleSeen := seenOf(t, card)
+	s.press(first.id, staleSeen, "now", csrf, 202)
+	exited(t, first)
+	endsWith(t, store, first.id, control.StatusStopped, "aborted")
+	second := startSyntheticLane(t, f.home, f.root, 31)
+	card, _ = s.card(second.id)
+	if seenOf(t, card) != staleSeen {
+		t.Fatal("the fixture's two runs must show the same stage, or this proves less")
+	}
+	// The page the person still has open shows the old card: its run ID and seen.
+	s.press(first.id, staleSeen, "now", csrf, 409)
+	s.press(first.id, staleSeen, "graceful", csrf, 409)
+	if _, err := os.Lstat(filepath.Join(f.home, "run-control", second.id, "stop")); err == nil || !alive(second.driver) || !alive(second.stage) {
+		t.Fatal("the stale press reached the new run")
+	}
+	if card, _ = s.card(second.id); !bothButtons(card) || strings.Contains(card, "Stop requested") {
+		t.Fatalf("the new run's card changed\n%s", card)
+	}
+	if r, _ := store.Status(first.id); r.Result != "aborted" {
+		t.Fatalf("the old result changed: %+v", r)
+	}
+}
+
+// The same issue number in two projects: a stop of acme/one #31 leaves acme/two #31 alone.
+func TestLaneStopSameIssueInTwoProjects(t *testing.T) {
+	f, s, store := newStopTrial(t)
+	one := startLane(t, laneSpec{Home: f.home, Slug: "acme/one", Root: f.root, Issue: 31})
+	two := startLane(t, laneSpec{Home: f.home, Slug: "acme/two", Root: f.root, Issue: 31})
+	cardOne, csrf := s.card(one.id)
+	cardTwo, _ := s.card(two.id)
+	if !strings.Contains(cardOne, "acme/one") || !strings.Contains(cardTwo, "acme/two") || !bothButtons(cardOne) || !bothButtons(cardTwo) {
+		t.Fatalf("the two cards\n%s\n%s", cardOne, cardTwo)
+	}
+	s.press(one.id, seenOf(t, cardOne), "graceful", csrf, 202)
+	if cardTwo, _ = s.card(two.id); !bothButtons(cardTwo) || strings.Contains(cardTwo, "Stop requested") {
+		t.Fatalf("the other project's card changed\n%s", cardTwo)
+	}
+	s.press(one.id, seenOf(t, cardOne), "now", csrf, 202)
+	exited(t, one)
+	endsWith(t, store, one.id, control.StatusStopped, "aborted")
+	if text, _ := s.card(one.id); text != "" {
+		t.Fatal("acme/one's card stayed")
+	}
+	cardTwo, _ = s.card(two.id)
+	if !bothButtons(cardTwo) || !strings.Contains(cardTwo, "acme/two") || !alive(two.driver) || !alive(two.stage) {
+		t.Fatalf("acme/two was stopped by acme/one's request\n%s", cardTwo)
+	}
+	if r, _ := store.Status(two.id); r.Status != control.StatusRunning || r.Result != "" {
+		t.Fatalf("acme/two's record: %+v", r)
+	}
+	// The list the browser phase reads: the live run of the other project stays, the stopped one is gone.
+	runs, _ := s.f.ask(s.client, "GET", s.origin+"/api/runs", 200, "", nil)
+	if !strings.Contains(runs, two.id) || strings.Contains(runs, one.id) {
+		t.Fatalf("/api/runs: %s", runs)
+	}
+}
+
+// The words of each end differ: a natural completion, a rejected request, a stale
+// press and a stop that was not confirmed are different things on the page.
+func TestLaneStopOutcomesAreDistinct(t *testing.T) {
+	f, s, store := newStopTrial(t)
+	done := startLane(t, laneSpec{Home: f.home, Slug: "acme/widget", Root: f.root, Issue: 31, StageMS: 1200})
+	held := startSyntheticLane(t, f.home, f.root, 32)
+	card, csrf := s.card(done.id)
+	seen := seenOf(t, card)
+	s.press(held.id, "32:developer", "now", "wrong", 403) // rejected: no stop, nothing marked
+	if _, err := os.Lstat(filepath.Join(f.home, "run-control", held.id, "stop")); err == nil {
+		t.Fatal("a rejected request left a mark")
+	}
+	// Natural completion: merged, with no request. It is Completed, not Stopped, and says nothing is wrong.
+	exited(t, done)
+	endsWith(t, store, done.id, control.StatusCompleted, "ok:merged")
+	page, _ := s.page("/")
+	if strings.Contains(page, "Stop not confirmed") || strings.Contains(page, "Ended without a result") {
+		t.Fatal("a natural completion is shown as a problem")
+	}
+	s.press(done.id, seen, "graceful", csrf, 409) // stale: it is over
+	// A stop that was not confirmed: the watcher could not end the group (its own mark).
+	if err := os.WriteFile(filepath.Join(f.home, "run-control", held.id, "stop-failed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the page to say that the stop was not confirmed", func() bool {
+		page, _ = s.page("/")
+		return strings.Contains(page, "Stop not confirmed")
+	})
+	if r, _ := store.Status(held.id); r.Status != control.StatusStopFailed {
+		t.Fatalf("a failed stop is reported as %q", r.Status)
+	}
+	s.press(held.id, "32:developer", "now", csrf, 409)
+	// The client's words for each: 409 stale or finished, 403 rejected, else failed, no answer unconfirmed.
+	live, err := os.ReadFile("../webui/live.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []string{`409 ? "Stale or finished run"`, `403 ? "Stop rejected" : "Stop failed"`, `"Stop not confirmed — refresh to check"`, `"Stop requested"`} {
+		if !strings.Contains(string(live), words) {
+			t.Errorf("live.js lost %s", words)
+		}
+	}
+}
+
+// Cancel has no side effect: the page asks first, and nothing changes or is sent before the answer.
+func TestLaneStopAsksBeforeRequesting(t *testing.T) {
+	live, err := os.ReadFile("../webui/live.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(live)
+	ask, request := strings.Index(text, `if (!window.confirm(question`), strings.Index(text, `fetch("/stop-lane"`)
+	disable, requesting := strings.Index(text, `item.disabled = true`), strings.Index(text, `"Requesting stop…"`)
+	if ask < 0 || request < 0 || ask > request || ask > disable || ask > requesting {
+		t.Fatalf("confirm %d, disable %d, requesting %d, fetch %d: a cancel must come before every change", ask, disable, requesting, request)
+	}
+	if !strings.Contains(text[ask:ask+120], ") return;") {
+		t.Fatal("a cancelled confirm does not return")
+	}
 }

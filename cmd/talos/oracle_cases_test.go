@@ -72,6 +72,8 @@ var (
 
 // known takes out the differences that this package keeps, each for the reason
 // given with it and only on the side that has it. Anything else still fails.
+var oracleRiskChecklist = regexp.MustCompile(`(?m)\n?^Risk checklist \(at most [^\n]*\n(?:- R[0-9]+-[0-9a-f]{4} [^\n]*\n)*`)
+
 func known(call string, want, got *oracleResult) {
 	// The scripts tell the log of one merge twice: once as a person's and once
 	// as the orchestrator's. Here there is one event for one merge.
@@ -90,6 +92,11 @@ func known(call string, want, got *oracleResult) {
 	got.events = oracleFailedEnd.ReplaceAllString(got.events, "")
 	// The driver also says on its output what a stage cost (AUDIT83, L1).
 	got.stdout = oraclePlanned.ReplaceAllString(got.stdout, "")
+	// A developer's first pass carries the bounded risk checklist of #1722 after
+	// its template, which the scripts never had.
+	if strings.HasPrefix(call, "prompt developer") {
+		got.stdout = oracleRiskChecklist.ReplaceAllString(got.stdout, "")
+	}
 	// The scripts log a block lifted by hand for every label verb of their own
 	// fix round, though nobody lifted one. Only a person's call is logged here.
 	if strings.HasPrefix(call, "gate fix-round") {

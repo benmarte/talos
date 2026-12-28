@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	checklist "github.com/benmarte/talos/internal/review"
 )
 
 // ── values only one role's template carries ──────────────────────────────────
@@ -191,6 +193,30 @@ func (j *job) developerValues() error {
 			"...` shows the work already on the branch; the spec still comes from `view-issue "+j.issue+" --spec`.")
 	}
 	return nil
+}
+
+// riskChecklist is the bounded risk checklist a first pass derives from the
+// spec's criteria: one spec read, no model round. It follows the template
+// instead of filling a marker of it, because the v0.29.0 scripts render the
+// same templates and stop on a marker they do not know. An unreadable spec or
+// one with no criteria adds nothing.
+func (j *job) riskChecklist() string {
+	if j.req.Shape != First {
+		return ""
+	}
+	out, err := j.opt.Client.Do(j.ctx, "view-issue", []string{j.issue, "--spec"}, nil)
+	if err != nil {
+		return ""
+	}
+	spec, ok := latestSpec(out)
+	if !ok {
+		return ""
+	}
+	lines := checklist.RiskLines(checklist.RiskChecklist(spec, nil))
+	if lines == "" {
+		return ""
+	}
+	return "\n" + strings.TrimRight(lines, "\n") + "\n"
 }
 
 func (j *job) guards() (string, error) {
@@ -856,6 +882,9 @@ func (j *job) finish(guide string) (string, error) {
 	}
 	if role == "validator" && shape == First {
 		b.WriteString(j.linkedCI())
+	}
+	if role == "developer" && shape == First {
+		b.WriteString(j.riskChecklist())
 	}
 	if j.req.ResultContext != "" {
 		finding := ""
