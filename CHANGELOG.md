@@ -5,6 +5,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 ## [Unreleased]
 
 ## [0.30.0] - 2026-12-29
+- fix(dashboard): the Live pipeline shows only the agents each project runs: the stages its settings turn on, after defaults and overrides, and threat only with `pipeline.risk_areas`. All projects shows each stage that any listed project runs. A turned-off agent adds no node, count, average, badge, chip, fact or **Elsewhere** entry. Settings still lists it to turn back on. Gate verdicts and token analytics keep its history. When the settings cannot be read or the flow is invalid, the panel says so and draws none of that project's agents. Before, it drew the defaults.
 - fix(board): when GitHub returns an ambiguous response to adding an issue to a project, Talos checks for the exact card before updating its status. It never repeats the add or prints GitHub’s raw error. Board failures include guidance and do not block other merges (#1755).
 - fix(dashboard): Fleet and public cards count only steps the issue finished in the current round. Review comes before QA on draft PRs, and a developer fix resets QA, docs and reviews. A lane in review no longer shows QA complete or 95% progress just because of its position in the stage list (#1759).
 - docs(upgrade): add [notes for upgrading from v0.29.0](docs/reference.md#upgrading-from-v0290). Talos is now a native Go program, so read them and the [rollback rehearsal](docs/reference.md#rehearsing-an-upgrade-and-rollback) before updating.

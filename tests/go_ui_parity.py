@@ -81,6 +81,18 @@ HISTORY_TAB = '<a class="tab" data-tab="run" href="%s">Run history</a>'
 HISTORY_SIDE = '<div class="mc-side" style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px"><section class="mc-part mc-sec-needs '
 HISTORY_BOX = ('<section class="mc-part mc-panel" style="flex:0 0 auto" data-part="finished" id="part-finished"><h2>Finished runs</h2><p class="mc-sub">'
                'Results and logs have their own page.</p><a href="%s" style="display:inline-flex;align-items:center">Open Run history \u203a</a></section></div>')
+# The sixth, asked for: native's Live pipeline draws only the agents a project
+# runs. v0.29.0 draws every stage of the flow, the ones its settings leave off
+# too. idle and old declare nothing, so planner, designer and adversarial are off
+# by default and threat has no pipeline.risk_areas. The widget's own flow is all
+# on. take_pipeline() takes exactly those empty release nodes out of the pages
+# that draw idle's or old's flow. Every other node, the facts and the rest of the
+# page are compared as they came.
+PIPELINE_OFF = ('planner', 'designer', 'threat', 'adversarial')
+PIPELINE_PAGES = {'fleet', 'idle', 'acme-idle'}  # live, saved and remote names of those pages
+PIPELINE_PART = re.compile(r'<section class="mc-part mc-sec-pipeline [^"]*" data-part="pipeline" id="part-pipeline">.*?</section>', re.S)
+PIPELINE_EMPTY = ('<div class="mc-node c-cyan(?: fed)?" data-stage="%s"><div class="mc-orb"><b data-count="0">0</b></div>'
+                  '<span class="mc-node-name">[^<]*</span><span class="mc-avg" data-avg="0">no runs yet</span></div>')
 CHECKOUTS = {'fleet': ('widget', 'idle', 'old'), 'acme-widget': ('widget',), 'acme-idle': ('idle',)}
 REMOTE = {'fleet': '/', 'acme-widget': '/map/acme-widget.html', 'acme-idle': '/map/acme-idle.html'}
 # What native remote pages leave out besides, in page order: settings links and
@@ -342,6 +354,27 @@ def take_history(name, markup, native):
             markup = markup.replace(text, left)
     assert '/history' not in markup and 'Run history' not in markup and 'Finished runs' not in markup, (name, 'the history is named elsewhere')
     return markup
+
+
+def take_pipeline(name, markup, native):
+    """The accepted Live pipeline difference, exactly: on the pages that draw a
+    flow left at the defaults, each stage those defaults turn off is one empty
+    node in the release and none in native. Returns the page to compare."""
+    parts = PIPELINE_PART.findall(markup)
+    assert len(parts) == markup.count('data-part="pipeline"') <= 1, (name, 'Live pipeline panels')
+    if not parts:
+        return markup
+    part = parts[0]
+    off = PIPELINE_OFF if name in PIPELINE_PAGES else ()
+    if native:
+        drawn = [s for s in PIPELINE_OFF if re.search(r'<div class="mc-node [^"]*" data-stage="%s">' % s, part)]
+        assert not set(drawn) & set(off), (name, 'native draws an agent that is off', drawn)
+        return markup
+    taken = part
+    for stage in off:
+        taken, n = re.subn(PIPELINE_EMPTY % stage, '', taken)
+        assert n == 1, (name, stage, 'the release no longer draws this stage as one empty node')
+    return markup.replace(part, taken)
 
 
 def take_port(name, markup, native):
@@ -608,7 +641,7 @@ def capture(box, url, exercise_writes):
         if name not in PAGES:
             result[name] = take_sheet(text, box.name == 'native') if name == 'css' else text
             continue
-        text = take_history(name, text, box.name == 'native')
+        text = take_pipeline(name, take_history(name, text, box.name == 'native'), box.name == 'native')
         text, result['lanes panel of ' + name] = take_lanes(name, text, box.name == 'native')
         if name in RAW_VALUES:
             secret, mask = html.escape(RAW_VALUES[name]), html.escape(MASK)
@@ -628,7 +661,7 @@ def capture(box, url, exercise_writes):
         if file == 'fleet':
             assert '<form' not in markup
         assert all(value not in markup for value in SECRETS), file
-        markup = take_history('saved-' + file, markup, box.name == 'native')
+        markup = take_pipeline(file, take_history('saved-' + file, markup, box.name == 'native'), box.name == 'native')
         markup, result['lanes panel of saved-' + file] = take_lanes(file, markup, box.name == 'native', live=False)
         result['saved-' + file] = Surface(take_path(box, file, markup, box.name == 'native', True), box)
     if box.name == 'native':
@@ -690,6 +723,7 @@ def capture_remote(box, binary, settings, token):
             ask(path, 404, body=b'{}')
         for name, path in REMOTE.items():
             markup = take_history('remote ' + name, take_path(box, name, ask(path), bool(binary), False), bool(binary))
+            markup = take_pipeline(name, markup, bool(binary))
             markup, result['lanes panel of ' + name] = take_lanes(name, markup, bool(binary))
             assert not re.search(r'<form\b[^>]*\bmethod="post"', markup, re.I), ('remote', name, 'a form that writes')
             result[name] = page = Surface(markup, box, path)
@@ -735,6 +769,9 @@ def compare_remote(original, candidate):
             if added or hidden != REMOTE_HIDES[name].get(field, []):
                 failures += 1
                 print('remote', name, field, 'differs: added', str(added)[:300], 'left out', str(hidden)[:600])
+        if name in PIPELINE_PAGES:
+            print(f'accepted difference, asked for: remote {name}: the Live pipeline leaves out {", ".join(PIPELINE_OFF)}, '
+                  'off by the defaults; the release draws each as one empty node')
         paths = ', '.join(CHECKOUTS[name])
         print(f'accepted privacy difference: remote {name}: the release shows the checkout path of {paths}, native shows none')
         print(f'  existing remote hardening, checked item by item: native also leaves out {REMOTE_HIDES[name]["words"]}')
@@ -783,6 +820,8 @@ def compare(original, candidate):
     print('accepted difference, asked for: the Lanes panel, held whole to the text that the release\'s own panel makes of it, and lanes.css with below.css')
     print('accepted difference, asked for: the Run history tab and the Finished runs box on Fleet and on both Dashboard pages, each held whole; '
           'no other, saved or remote page names the history')
+    print(f'accepted difference, asked for: the Live pipeline on fleet, idle and saved-fleet leaves out {", ".join(PIPELINE_OFF)}, '
+          'which the defaults turn off; the release draws each as one empty node, and every other node is compared')
     print(f'{len(PAGES)} live pages, 2 saved pages, 2 assets, '
           f'{len(original["answers"])} answers, {failures} mismatched groups', flush=True)
     return failures

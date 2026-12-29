@@ -76,6 +76,12 @@ type project struct {
 	last                                                 time.Time
 	weekTokens, weekMerged, flight, needs, waits, queued int
 	rounds                                               rounds
+
+	// shown is what the Live pipeline draws of this project, in its order: the
+	// stages its policy runs (see runs), none when it could not be read.
+	// resolved says it was read, so a stage it knows, not in shown, is off.
+	shown    []string
+	resolved bool
 }
 type rounds struct{ total, clean, fixes int }
 
@@ -99,6 +105,7 @@ type Deck struct {
 	opt                    Options
 	home                   string
 	slugs, unread, flow    []string
+	live, invalid          []string // the Live pipeline's stages; the flows it could not read
 	when                   map[string][]string
 	projects, visible      []*project
 	all                    []eventRef
@@ -112,7 +119,7 @@ type Deck struct {
 	latest                 time.Time
 	merges, tokens         [30]int
 	byRole                 map[string]int
-	durations              map[string]average
+	durations              map[string]average // of the stages each project runs
 	rounds                 rounds
 }
 
@@ -176,6 +183,11 @@ func (p *project) load(root, state, log string, now time.Time, shared []SharedLa
 		}
 		if flow, err := router.PolicyFromLookup(p.cfg.Get); err == nil {
 			p.Stages, p.When, p.qaLast = flow.Stages, flow.When, flow.QALast
+			// A file that does not parse leaves its layer out, and the run
+			// refuses to start (config-unreadable): no switch of it is known.
+			if p.readable() {
+				p.shown, p.resolved = p.runs(flow), true
+			}
 		} else {
 			p.Problem = err.Error()
 			if e, ok := err.(*router.FlowError); ok {
@@ -184,6 +196,9 @@ func (p *project) load(root, state, log string, now time.Time, shared []SharedLa
 			if raw := p.value("pipeline.stages"); raw != "" {
 				p.Stages = strings.Fields(strings.ReplaceAll(raw, `\n`, " "))
 			}
+			// No policy says which agent is on, so none is drawn: not even
+			// one the flow names and no policy knows. The panel says why
+			// and the issues go under Elsewhere.
 		}
 	}
 	// Only an explicit local map invocation may supply an absolute log. A
@@ -198,6 +213,42 @@ func (p *project) load(root, state, log string, now time.Time, shared []SharedLa
 	}
 	p.judge(now, shared)
 	p.readObservers()
+}
+
+func known(s string) bool { return slices.Contains(defaultFlow, s) }
+
+// readable is the run's own test before it starts (engine admission).
+func (p *project) readable() bool { return p.cfg != nil && len(p.cfg.LoadErrors()) == 0 }
+
+// runs is the stages the run dispatches, in the policy's order: the ones its
+// role switches leave on (router.PolicyFromLookup's Enabled, defaults and
+// layers included), and threat only with a risk area to look for, as
+// walker.needsThreat asks and the Settings page says ("off: no risk areas").
+// A stage_when condition does not turn a stage off.
+func (p *project) runs(flow *router.StagePolicy) []string {
+	areas := strings.TrimSpace(p.value("pipeline.risk_areas")) != ""
+	var out []string
+	for _, s := range flow.Stages {
+		if flow.Enabled[s] && (s != router.StageThreat || areas) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// shows says how the Live pipeline takes this project's stage s: on, its own
+// node; off, nowhere, since the project's policy turned it off; neither, under
+// Elsewhere, as no policy of this project places it.
+func (p *project) shows(s string) (on, off bool) {
+	on = s == "merge" || slices.Contains(p.shown, s)
+	return on, !on && p.resolved && known(s)
+}
+
+// named says whether the Live pipeline may name stage s of this project: not
+// an agent that is off or whose project's policy could not be read.
+func (p *project) named(s string) bool {
+	on, _ := p.shows(s)
+	return on || !known(s)
 }
 
 // Records uses the settings page's already-resolved configuration.
@@ -315,8 +366,10 @@ func Build(ctx context.Context, opt Options) *Deck {
 			continue
 		}
 		slug := p.slug
-		if p.cfg == nil {
+		if !p.readable() {
 			d.unread = append(d.unread, slug)
+		} else if p.Problem != "" {
+			d.invalid = append(d.invalid, slug+" ("+p.Problem+")")
 		}
 		delete(shared, slug)
 		for _, r := range d.controls {
@@ -339,7 +392,7 @@ func Build(ctx context.Context, opt Options) *Deck {
 			seen[s] = true
 		}
 		for s, v := range p.When {
-			if _, ok := d.when[s]; !ok {
+			if _, ok := d.when[s]; !ok && slices.Contains(p.shown, s) {
 				d.when[s] = v
 			}
 		}
@@ -358,12 +411,17 @@ func Build(ctx context.Context, opt Options) *Deck {
 				p.lanes = append(p.lanes, lane{l, true, true})
 				p.Places[l.Issue] = l.Stage
 				seen[l.Stage] = true
+				// No config of its own: a stage it holds a live lane at is on.
+				if known(l.Stage) && !slices.Contains(p.shown, l.Stage) {
+					p.shown = append(p.shown, l.Stage)
+				}
 			}
 			d.visible = append(d.visible, p)
 		}
 	}
 	if opt.Only != "" && len(d.projects) > 0 {
 		d.flow = d.projects[0].Stages
+		d.live = d.projects[0].shown
 	} else {
 		for _, s := range defaultFlow {
 			if seen[s] {
@@ -371,6 +429,15 @@ func Build(ctx context.Context, opt Options) *Deck {
 			}
 		}
 		d.flow = append(d.flow, extras...)
+		// The Live pipeline: every stage a visible project runs, in the
+		// same order. One that each project turned off has no node.
+		on := map[string]bool{}
+		for _, p := range d.visible {
+			for _, s := range p.shown {
+				on[s] = true
+			}
+		}
+		d.live = slices.DeleteFunc(slices.Clone(d.flow), func(s string) bool { return !on[s] })
 	}
 	for _, p := range d.visible {
 		d.running = d.running || p.Running
@@ -464,7 +531,7 @@ func (d *Deck) aggregate(p *project) {
 			p.weekTokens += int(tokens)
 			d.byRole[role] += int(tokens)
 		}
-		if seconds, ok := e.Int("duration_s"); ok {
+		if seconds, ok := e.Int("duration_s"); ok && slices.Contains(p.shown, role) {
 			v := d.durations[role]
 			v.count++
 			v.total += int(seconds)

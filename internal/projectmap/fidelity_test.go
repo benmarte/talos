@@ -84,7 +84,7 @@ func TestLivePageOutlivesUnreadableSettingsAndRename(t *testing.T) {
 		if !bytes.Contains(page, []byte("Talos map: acme/widget")) || !bytes.Contains(page, []byte("still here")) {
 			t.Errorf("%s: the page lost its records", name)
 		}
-		if name == "unusable" && !bytes.Contains(page, []byte("The config of acme/widget could not be read: the defaults are drawn.")) {
+		if name == "unusable" && !bytes.Contains(page, []byte("The config of acme/widget could not be read: its agents are not drawn and its issues in flight are under Elsewhere.")) {
 			t.Error("the page does not say that its settings are unreadable")
 		}
 	}
