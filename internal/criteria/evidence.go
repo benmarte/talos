@@ -856,6 +856,7 @@ var (
 			`|red commit ` + reSHA + ` is not tests-only \((?:[^()]|\([^()]*\))*\))` +
 			`; red proof (?:skipped|from ` + reSHA + `\+tests))`,
 		`note: frozen run: ` + reNoSpace + ` differs from red commit ` + reSHA,
+		`note: red commit ` + reSHA + ` unusable \(its test files error at the red commit and at the head\); baseline corrected by ` + reSHA,
 		`[Tt]argeted run skipped: (?:CI is the full run \(merge\.required_checks\)` +
 			`|CI ran the tests this change selects \(merge\.required_checks\)` +
 			`|estimated [0-9]+ ?s over budget; CI is the full run)`,

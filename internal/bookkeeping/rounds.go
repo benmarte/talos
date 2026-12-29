@@ -1920,6 +1920,7 @@ func (c *call) settle(ctx context.Context, run *StageRun, o *Outcome, r Result) 
 	}
 	if role == "qa" && o.Verdict == "PASS" {
 		delete(c.k.mem.qaFailHead, pr)
+		delete(c.k.mem.qaRedFault, pr)
 	}
 	if o.Verdict == "BLOCKED" {
 		c.note("blocked", string(cutBytes([]byte(openingLine(string(o.Message))), 300)))
@@ -2122,10 +2123,11 @@ func headLines(lines []string, n int) string {
 }
 
 var (
-	guardLine   = regexp.MustCompile(`^AC[0-9]+ FAIL weakened \(red-commit test fails at head\) same-guard-changed$`)
-	specLine    = regexp.MustCompile(`AC[0-9]+ FAIL (?:vacuous|head=missing)`)
-	missingLine = regexp.MustCompile(`AC[0-9]+ FAIL head=missing`)
-	criterionID = regexp.MustCompile(`^AC[0-9]+`)
+	guardLine       = regexp.MustCompile(`^AC[0-9]+ FAIL weakened \(red-commit test fails at head\) same-guard-changed$`)
+	specLine        = regexp.MustCompile(`AC[0-9]+ FAIL (?:vacuous|head=missing)`)
+	missingLine     = regexp.MustCompile(`AC[0-9]+ FAIL head=missing`)
+	redUnusableLine = regexp.MustCompile(`(?m)^red-unusable red@[0-9a-f]{7,64}(?: corrected@[0-9a-f]{7,64})?$`)
+	criterionID     = regexp.MustCompile(`^AC[0-9]+`)
 )
 
 // qaRound sorts a QA failure: a spec QA cannot use, a broken environment, a
@@ -2153,6 +2155,9 @@ func (c *call) qaRound(ctx context.Context, run *StageRun, o *Outcome) (*Round, 
 		return nil, c.flaky(ctx, pr, issue, fails)
 	}
 	if err := c.specFault(ctx, pr, issue, fails); err != nil {
+		return nil, err
+	}
+	if err := c.redFault(ctx, pr, issue, run.QARun); err != nil {
 		return nil, err
 	}
 	if o.Effect != "qa-failure" {
@@ -2270,6 +2275,24 @@ func (c *call) specFault(ctx context.Context, pr, issue int, fails []string) err
 	c.blockLabels(ctx, issue, pr)
 	c.note("spec-unusable", headLines(fails, 24))
 	return end("reason=spec-unusable" + where)
+}
+
+// redFault: a red commit whose own test files cannot run (#1761). The first
+// time it is a developer round, which may make the head meet the red tests or
+// add a baseline correction commit; the same fault again (same red commit, same
+// correction) stops, since another round would get the same answer.
+func (c *call) redFault(ctx context.Context, pr, issue int, results []byte) error {
+	line := redUnusableLine.FindString(string(results))
+	if line == "" {
+		return nil
+	}
+	if c.k.mem.qaRedFault[pr] != line {
+		c.k.mem.qaRedFault[pr] = line
+		return nil
+	}
+	c.blockLabels(ctx, issue, pr)
+	c.note("red-unusable", line)
+	return end("reason=red-unusable issue=" + num(issue) + " pr=" + num(pr))
 }
 
 // qaComment: the developer reads QA's verdict comment, so one that never landed

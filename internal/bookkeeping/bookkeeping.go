@@ -357,6 +357,7 @@ type memory struct {
 	qaFailHead    map[int]string
 	qaComments    map[int]int
 	qaSpecFault   map[int]string
+	qaRedFault    map[int]string // the last red-unusable line, #1761
 	repeat        map[string]string
 	lastFailure   map[string][2]string
 	developerSaid map[int][]byte
@@ -450,6 +451,7 @@ func New(client Client, lookup Lookup, env Env) (*Keeper, error) {
 			qaFailHead:    map[int]string{},
 			qaComments:    map[int]int{},
 			qaSpecFault:   map[int]string{},
+			qaRedFault:    map[int]string{},
 			repeat:        map[string]string{},
 			lastFailure:   map[string][2]string{},
 			developerSaid: map[int][]byte{},

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -356,6 +357,10 @@ type job struct {
 	mergeBase        string
 	red, redLabel    string
 	redWhy, redTests string
+	// The baseline correction in use (#1761): a later tests-only commit whose
+	// versions of the red commit's broken test files the red tree holds.
+	redFix      string
+	redFixFiles map[string]bool
 }
 
 func (j *job) say(format string, a ...any)  { fmt.Fprintf(&j.out, format+"\n", a...) }
@@ -507,6 +512,7 @@ func short(sha string) string { return cutBytes(sha, 8) }
 func (j *job) setRed(ref, base string) {
 	j.setMergeBase(ref, base)
 	j.red, j.redLabel, j.redWhy, j.redTests = "", "", "", ""
+	j.redFix, j.redFixFiles = "", nil
 	none := "no red commit found after the merge-base with " + j.baseRef
 	if j.mergeBase != "" {
 		j.red, _, _ = strings.Cut(j.gitText("rev-list", "--reverse", j.mergeBase+".."+ref), "\n")
@@ -535,10 +541,75 @@ func (j *job) setRed(ref, base string) {
 
 // redRev is the commit whose version of path the red tree holds.
 func (j *job) redRev(path string) string {
+	if j.redFixFiles[path] {
+		return j.redFix
+	}
 	if j.redTests != "" && IsRedCommitPath(path) && j.exists(j.redTests, path) {
 		return j.redTests
 	}
 	return j.red
+}
+
+// brokenWhy is what an unusable baseline did.
+const brokenWhy = "its test files error at the red commit and at the head"
+
+// RedCorrectionTrailer names, in a later commit of the pull request, the red
+// commit whose broken test files that commit corrects (#1761).
+const RedCorrectionTrailer = "Talos-Red-Correction"
+
+// redCorrection is the commit that corrects the red commit's test files: the
+// last commit after it on the branch whose message has the trailer
+// "Talos-Red-Correction: <the red commit's full SHA>". It corrects without a
+// history rewrite and stays in the branch's history, where anyone can audit it.
+// It must be a single-parent commit on the branch's own first-parent line after
+// the red commit (a descendant of it, never a side branch merged in), and it
+// may only edit, in place, test files the red commit changed: never another
+// file, never drop or retype one. refused says why one does not qualify. None
+// for a fallback red tree, which has no red commit to correct.
+func (j *job) redCorrection(ref string) (sha string, files []string, refused string) {
+	if j.red == "" || j.redTests != "" {
+		return "", nil, ""
+	}
+	format := "--format=%H %(trailers:key=" + RedCorrectionTrailer + ",valueonly,separator=%x20)"
+	for _, line := range textLines(j.gitText("log", "--reverse", format, j.red+".."+ref)) {
+		commit, names, _ := strings.Cut(line, " ")
+		if slices.Contains(strings.Fields(names), j.red) {
+			sha = commit
+		}
+	}
+	if sha == "" {
+		return "", nil, ""
+	}
+	label := "baseline correction " + short(sha) + " refused: "
+	line := textLines(j.gitText("rev-list", "--first-parent", "--ancestry-path", j.red+".."+ref))
+	if !slices.Contains(line, sha) {
+		return sha, nil, label + "it is not on the branch's own history after the red commit " + j.redLabel
+	}
+	if parents := strings.Fields(j.gitText("rev-list", "--parents", "-n", "1", sha)); len(parents) != 2 {
+		return sha, nil, label + "it is a merge commit"
+	}
+	red := map[string]bool{}
+	for _, f := range strings.Split(j.gitText("diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", j.red), "\x00") {
+		red[f] = f != ""
+	}
+	changes := strings.Split(strings.TrimRight(j.gitText("diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", "-z", sha), "\x00"), "\x00")
+	for i := 0; i+1 < len(changes); i += 2 {
+		status, f := changes[i], changes[i+1]
+		name := cutBytes(printableASCII(f), 80)
+		switch {
+		case !IsRedCommitPath(f) || !red[f]:
+			return sha, nil, label + "it changes " + name + ", not a test file of the red commit " + j.redLabel
+		case status == "D":
+			return sha, nil, label + "it drops " + name + ", a test file of the red commit " + j.redLabel
+		case status != "M":
+			return sha, nil, label + "it does not edit " + name + " in place"
+		}
+		files = append(files, f)
+	}
+	if len(files) == 0 {
+		return sha, nil, label + "it changes no test file of the red commit " + j.redLabel
+	}
+	return sha, files, ""
 }
 
 // overlay copies ref's version of every changed test file into the merge-base
@@ -1387,11 +1458,37 @@ func (q *qaRun) body(torn bool) int {
 		return exitCancelled
 	}
 
+	fix, fixFiles, refused := "", []string(nil), ""
+	if len(present) > 0 {
+		fix, fixFiles, refused = q.redCorrection(head)
+	}
+	if refused != "" {
+		return q.failRun(refused)
+	}
 	note, frozenFiles, frozenStatus, redOfFrozen, code, ok := q.redRun(present)
 	if !ok {
 		return code
 	}
-	if !q.art.collects() {
+	// A baseline correction counts only once this run proved the red commit's own
+	// files unusable; then the whole red proof and frozen run are taken again on
+	// the corrected files. It never excuses a red commit whose tests ran.
+	if fix != "" {
+		if _, broken := q.frozenState(frozenFiles, frozenStatus, redOfFrozen); !broken {
+			return q.failRun("baseline correction " + short(fix) + " refused: this run did not prove the red commit " + q.redLabel + " unusable")
+		}
+		q.redFix, q.redFixFiles = fix, map[string]bool{}
+		for _, f := range fixFiles {
+			q.redFixFiles[f] = true
+		}
+		q.outputs["red"] = []byte{}
+		delete(q.outputs, "frozen")
+		var again string
+		if again, frozenFiles, frozenStatus, redOfFrozen, code, ok = q.redRun(present); !ok {
+			return code
+		}
+		note = strings.TrimPrefix(again+"; ", "; ") + "red commit " + q.redLabel + " unusable (" + brokenWhy + "); baseline corrected by " + short(fix)
+	}
+	if !q.art.collects() && q.redFix == "" {
 		q.keepEvidence(qaEvidence{
 			Version: evidenceVersion, PR: q.req.PR, Inputs: inputs, Label: label, Note: note,
 			FrozenFiles: frozenFiles, RedOfFrozen: redOfFrozen, Outputs: maps.Clone(q.outputs),
@@ -1402,6 +1499,53 @@ func (q *qaRun) body(torn bool) int {
 		present: present, missing: missing, label: label, note: note, frozenFiles: frozenFiles, redOfFrozen: redOfFrozen,
 		head: headStatus, rerun: rerunStatus, regression: staysStatus, frozen: frozenStatus,
 	})
+}
+
+// fixFiles are the files the baseline correction replaces, sorted.
+func (q *qaRun) fixFiles() []string {
+	files := slices.Collect(maps.Keys(q.redFixFiles))
+	slices.Sort(files)
+	return files
+}
+
+// frozenState reads a failed frozen run: unfinished when it may hide a
+// criterion, and broken when, besides, the red commit's own files gave no
+// result at the red commit either (an error line, or neither a failed case nor
+// any criterion's result): no assertion ran anywhere, so the baseline itself is
+// unusable and no change of the head code makes it judge (#1761). A frozen run
+// that errors at the head after its files ran at the red commit is not broken:
+// the head stopped meeting the red tests, which is the developer's.
+func (q *qaRun) frozenState(files []string, frozenStatus int, redOfFrozen []byte) (unfinished, broken bool) {
+	if len(files) == 0 || frozenStatus == 0 {
+		return false, false
+	}
+	var source []string
+	for _, p := range files {
+		source = append(source, codeLines(q.git("show", q.redRev(p)+":"+p).Stdout)...)
+	}
+	run := frozenRun{table: q.spec.Table, head: q.outputs["head"], frozen: q.outputs["frozen"], red: redOfFrozen, source: source}
+	if !run.unfinished() {
+		return false, false
+	}
+	return true, baselineBroken(q.spec.Table, redOfFrozen)
+}
+
+// baselineBroken is true when a red run holds no assertion evidence at all:
+// neither a failed case nor a pass or fail result for any test criterion. Real
+// evidence always wins over errors: a run where one fixture errors while another
+// case fails its assertion, or a criterion reports, is a working baseline, and
+// no correction may replace it. An empty output is no proof of anything, so it
+// is not broken either.
+func baselineBroken(table Table, red []byte) bool {
+	if len(bytes.TrimSpace(red)) == 0 || failedCases(red) != "" {
+		return false
+	}
+	for _, st := range MapOutput(red, table.TestIDs()) {
+		if st.State == StatePass || st.State == StateFail {
+			return false
+		}
+	}
+	return true
 }
 
 func (q *qaRun) dirty() bool {
@@ -1437,7 +1581,7 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 	orig := q.currentRef()
 	for _, p := range atRed {
 		// The fallback tree holds the head's own tests: nothing to freeze.
-		if q.redTests != "" || q.gitOK("diff", "--quiet", q.red, "HEAD", "--", p) {
+		if q.redTests != "" || q.gitOK("diff", "--quiet", q.redRev(p), "HEAD", "--", p) {
 			unchanged = append(unchanged, p)
 		} else {
 			changed = append(changed, p)
@@ -1452,6 +1596,14 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 	q.orig = orig
 	if res := q.overlay(); res.ExitCode != 0 {
 		return stop(q.blockRedTree(res))
+	}
+	if q.redFix != "" {
+		if res := q.git(append([]string{"--literal-pathspecs", "checkout", "-q", q.redFix, "--"}, q.fixFiles()...)...); res.ExitCode != 0 {
+			if !q.restoreHead() {
+				return stop(q.failRun("could not return to " + orig + " after the baseline correction" + q.leftModified()))
+			}
+			return stop(q.failRun("could not apply the baseline correction " + short(q.redFix)))
+		}
 	}
 	at := q.redTests
 	if at == "" {
@@ -1477,7 +1629,18 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 	}
 	q.outputs["frozen"] = []byte{}
 	q.frozen = append([]string(nil), changed...)
-	swapped := q.gitOK(append([]string{"checkout", "-q", q.red, "--"}, changed...)...)
+	swapped := true
+	for _, rev := range []string{q.red, q.redFix} {
+		var files []string
+		for _, p := range changed {
+			if rev != "" && q.redRev(p) == rev {
+				files = append(files, p)
+			}
+		}
+		if len(files) > 0 {
+			swapped = swapped && q.gitOK(append([]string{"checkout", "-q", rev, "--"}, files...)...)
+		}
+	}
 	if swapped {
 		q.arm(q.red)
 		q.outputs["frozen"], frozenStatus = q.runTests(changed)
@@ -1579,12 +1742,21 @@ func (q *qaRun) judge(in judgement) int {
 	// only older cases failed, which are named, not judged.
 	if len(in.frozenFiles) > 0 && in.frozen != 0 && !weakenedFail {
 		cases := failedCases(q.outputs["frozen"])
-		var source []string
-		for _, p := range in.frozenFiles {
-			source = append(source, codeLines(q.git("show", q.red+":"+p).Stdout)...)
-		}
-		run := frozenRun{table: table, head: q.outputs["head"], frozen: q.outputs["frozen"], red: in.redOfFrozen, source: source}
-		if run.unfinished() {
+		unfinished, broken := q.frozenState(in.frozenFiles, in.frozen, in.redOfFrozen)
+		if broken {
+			// The baseline cannot judge: a fix round that only changes the head
+			// gets the same answer. Its own result line lets the driver stop
+			// the repeat (#1761).
+			label := "red-unusable red@" + q.redLabel
+			if q.redFix != "" {
+				label += " corrected@" + short(q.redFix)
+			}
+			q.result.Results += label + "\n"
+			why = append(why, "red commit "+q.redLabel+" unusable ("+brokenWhy+")")
+			if q.redFix == "" {
+				q.say("note: to correct it without rewriting history, add a tests-only commit that fixes only the red commit's test files, with the trailer %s: %s", RedCorrectionTrailer, q.red)
+			}
+		} else if unfinished {
 			why = append(why, fmt.Sprintf("frozen run exited %d", in.frozen))
 			if cases != "" {
 				q.say("incomplete frozen run: failed cases (test output, data):\n%s", cases)

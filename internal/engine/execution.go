@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -46,6 +48,7 @@ type Execution struct {
 	unsaved         bool
 	saved           lanes.SaveResult // what saveWork kept, for its report
 	keptRef         string
+	proofDir        string // QA's run-owned proof directory, outside the checkout (#1763)
 	interruptedHead string // local tip before saving an interrupted developer fix
 }
 
@@ -775,6 +778,9 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	tail, _ := ctx.Value(correctionTailKey{}).([]byte)
 	rendered.Prompt = append(rendered.Prompt, tail...)
 	x.Request.ReviewKey = rendered.ReviewKey
+	if x.proofDir, err = proofDir(ctx, dir, common, req, x.Dispatch.ID); err != nil {
+		return x, err
+	}
 	env = x.stageEnv(e.Env, dir, program)
 	plan := stagePlan{runner: r, ask: ask, primary: primary, rendered: rendered, dir: dir, common: common, program: program, scripts: scripts, env: env, profile: profile}
 	if prepared != nil {
@@ -918,7 +924,8 @@ func (x *Execution) stageEnv(base []string, dir, program string) []string {
 		case "TALOS_DISPATCH_ID", "TALOS_DISPATCH_SHA", "TALOS_DISPATCH_EPOCH", "TALOS_REVIEW_KEY", "TALOS_RESULT_CONTEXT",
 			"TALOS_ADMISSION_HELD", "TALOS_ADMISSION_WAIT_DIR", "TALOS_ADMISSION_DIRECT", "TALOS_ADMISSION_ISSUE",
 			"TALOS_RESULT_EFFECT", "TALOS_RESULT_DIGEST", "TALOS_QA_RESULTS", "TALOS_RUN_STAGE", "TALOS_WRITE_LOG", "TALOS_BIN",
-			"TALOS_ROLE", "TALOS_ISSUE", "TALOS_ISSUE_NUMBER", "TALOS_PR", "TALOS_WORKTREE_PATH", "MODEL_FROM_TOKEN", "CLAUDE_API_CREDITS_KEY":
+			"TALOS_ROLE", "TALOS_ISSUE", "TALOS_ISSUE_NUMBER", "TALOS_PR", "TALOS_WORKTREE_PATH", "MODEL_FROM_TOKEN", "CLAUDE_API_CREDITS_KEY",
+			"TALOS_PROOF_DIR":
 			continue
 		}
 		env = append(env, entry)
@@ -926,10 +933,76 @@ func (x *Execution) stageEnv(base []string, dir, program string) []string {
 	if req.ResultContext != "" || req.Shape == prompt.DesignReview {
 		env = append(env, "TALOS_RESULT_READONLY=1")
 	}
+	if x.proofDir != "" {
+		env = append(env, "TALOS_PROOF_DIR="+x.proofDir)
+	}
 	return append(env, "TALOS_BIN="+program, "TALOS_ROLE="+req.Role, "TALOS_ISSUE="+strconv.Itoa(req.Issue), "TALOS_PR="+pr,
 		"TALOS_ISSUE_NUMBER="+strconv.Itoa(req.Issue), "TALOS_WORKTREE_PATH="+dir, "TALOS_RUN_STAGE="+dir,
 		"TALOS_DISPATCH_ID="+x.Dispatch.ID, "TALOS_DISPATCH_SHA="+x.Dispatch.SHA, "TALOS_DISPATCH_EPOCH="+x.Dispatch.Epoch,
 		"TALOS_RESULT_CONTEXT="+req.ResultContext, "TALOS_REVIEW_KEY="+req.ReviewKey)
+}
+
+// proofDir makes QA's proof directory (#1763): screenshots, captured output and
+// scratch scripts go there, so nothing QA keeps as evidence is a new file of the
+// checkout that would hold the lane for the issue. It is .talos/proof/<name> in
+// the checkout when Git ignores it there and tracks nothing under .talos/proof
+// (QA can read it; .talos/ is Talos's own and excluded), else the same name
+// under the repository's git directory. It is the run's own, one per dispatch:
+// made new, never an existing directory, so it never writes into another
+// dispatch's proof (a name already taken gets a fresh sibling) and never follows
+// a link (a link at the name, or on the way to it, is refused). Talos never
+// deletes it. Other roles get none.
+func proofDir(ctx context.Context, checkout, common string, req prompt.Request, dispatch string) (string, error) {
+	if req.Role != router.StageQA {
+		return "", nil
+	}
+	name := fmt.Sprintf("%d-%s", req.Issue, req.Role)
+	if id := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return -1
+	}, dispatch); id != "" {
+		name += "-" + id
+	}
+	root, parts := common, []string{"talos", "proof"}
+	if proofIgnored(ctx, checkout, ".talos/proof/"+name) {
+		root, parts = checkout, []string{".talos", "proof"}
+	}
+	parent := filepath.Join(append([]string{root}, parts...)...)
+	if err := worktreeDirs(root, parts...); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", fmt.Errorf("proof directory: %w", err)
+	}
+	// Again once it exists: a link put on the way meanwhile is refused too.
+	if err := worktreeDirs(root, parts...); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(parent, name)
+	err := os.Mkdir(dir, 0o700)
+	if errors.Is(err, fs.ErrExist) {
+		if info, lerr := os.Lstat(dir); lerr != nil || !info.IsDir() {
+			return "", fmt.Errorf("unsafe proof directory: %q", dir)
+		}
+		dir, err = os.MkdirTemp(parent, name+"-")
+	}
+	if err != nil {
+		return "", fmt.Errorf("proof directory: %w", err)
+	}
+	return dir, nil
+}
+
+// proofIgnored is true when Git ignores path in checkout and tracks nothing
+// under .talos/proof, so no file QA writes there can be, or sit beside, a
+// tracked file. Any git failure is false: the proof then goes outside.
+func proofIgnored(ctx context.Context, checkout, path string) bool {
+	if exec.CommandContext(ctx, "git", "-C", checkout, "check-ignore", "-q", "--", path).Run() != nil {
+		return false
+	}
+	tracked, err := exec.CommandContext(ctx, "git", "-C", checkout, "ls-files", "-z", "--", ".talos/proof").Output()
+	return err == nil && len(tracked) == 0
 }
 
 // handSave saves the work of a hand-started stage that did not succeed and

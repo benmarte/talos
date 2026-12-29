@@ -97,6 +97,10 @@ Workflow (do ALL of it — the publish step is not optional):
       to `tests.e2e_journeys`. Unset: no change.
    Keep the red-first commit tests-only. Open a PR only after green (step 7);
    in a fix round keep the red-first commit local and push it with its green commit.
+   If QA reports `red commit <sha> unusable`, its test files cannot run at all;
+   never rewrite history. Make the head meet those tests, or add one commit on
+   this branch that only edits those files in place (never drops or renames one,
+   no merge), with the trailer `Talos-Red-Correction: <full sha>`.
 3. **Implement** until the tests pass (red to green). Match surrounding style;
    reuse shared logic, no duplicate branches. Keep the diff focused on the
    acceptance criteria — do NOT refactor unrelated code. Implement the

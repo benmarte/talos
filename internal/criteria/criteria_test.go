@@ -458,6 +458,7 @@ const (
 	baseSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	redSHA  = "1111111111111111111111111111111111111111"
 	headSHA = "2222222222222222222222222222222222222222"
+	fixSHA  = "cccccccccccccccccccccccccccccccccccccccc"
 	greet   = "tests/test-greet.sh"
 )
 
@@ -468,6 +469,10 @@ type fakeRepo struct {
 	dir     string
 	commits map[string]map[string]string
 	touched string // the red commit's changed files
+	fixLog  string // `git log` of the commits after red: "<sha> <correction trailers>" lines
+	fixed   string // the baseline correction commit's changed files, "<status>\t<path>" or "<path>" (M)
+	line    string // `git rev-list --first-parent --ancestry-path red..head`
+	parents string // `git rev-list --parents -n 1` of the correction
 	at      map[string]string
 	branch  bool
 	dirty   bool
@@ -563,6 +568,27 @@ func (r *fakeRepo) git(_ context.Context, dir string, args []string) (GitResult,
 		return ok(redSHA + "\n" + headSHA + "\n")
 	case is("rev-list --count"):
 		return ok("2\n")
+	case is("log --reverse"):
+		return ok(r.fixLog)
+	case is("rev-list --first-parent --ancestry-path"):
+		return ok(r.line)
+	case is("rev-list --parents"):
+		return ok(r.parents)
+	case is("diff-tree ") && last == fixSHA:
+		var z strings.Builder
+		for _, l := range strings.Split(r.fixed, "\n") {
+			if l == "" {
+				continue
+			}
+			status, path, found := strings.Cut(l, "\t")
+			if !found {
+				status, path = "M", l
+			}
+			z.WriteString(status + "\x00" + path + "\x00")
+		}
+		return ok(z.String())
+	case is("diff-tree ") && slices.Contains(args, "-z"):
+		return ok(strings.ReplaceAll(r.touched, "\n", "\x00"))
 	case is("diff-tree "):
 		return ok(r.touched)
 	case is("status "):
@@ -571,7 +597,7 @@ func (r *fakeRepo) git(_ context.Context, dir string, args []string) (GitResult,
 		}
 		return ok("")
 	case is("diff --quiet "):
-		if r.commits[redSHA][last] == r.commits[headSHA][last] {
+		if r.commits[r.sha(dir, args[2])][last] == r.commits[headSHA][last] {
 			return ok("")
 		}
 		return no()
@@ -622,6 +648,24 @@ func (r *fakeRepo) run(_ context.Context, cmd Command) (CommandResult, error) {
 			continue
 		}
 		text, _ := os.ReadFile(filepath.Join(cmd.Dir, cmd.Argv[i+1]))
+		// "mixed" has another fixture that errors beside a real greet assertion.
+		if strings.Contains(string(text), "mixed") {
+			out.WriteString("ERROR collecting tests/fixture-other.sh: no such column: legacy_id\n")
+			if strings.Contains(string(feature), "hello") {
+				out.WriteString(okGreet)
+			} else {
+				out.WriteString(badGreet)
+			}
+			code = 2
+			continue
+		}
+		// "broken" cannot even be collected (a fixture names a column that never
+		// existed); "renamed" runs until feature.txt says renamed (#1761).
+		if strings.Contains(string(text), "broken") || strings.Contains(string(text), "renamed") && strings.Contains(string(feature), "renamed") {
+			out.WriteString("ERROR collecting " + cmd.Argv[i+1] + ": no such column: legacy_id\n")
+			code = 2
+			continue
+		}
 		if strings.Contains(string(text), "weak") || strings.Contains(string(feature), "hello") {
 			out.WriteString(okGreet)
 		} else {

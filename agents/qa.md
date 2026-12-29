@@ -149,6 +149,12 @@ ends QA: the final message's first line is
    `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)
    before any ad-hoc command; never end `BLOCKED` merely for a refused command.
 
+Proof files: write every file you make as evidence or scratch (captured
+output, logs, scripts, extra screenshots, a proof directory) under
+`$TALOS_PROOF_DIR`, which Talos made for this run and keeps; never create a file
+or directory in the checkout. A new file left there holds the lane for this
+issue, and the next issue stops `checkout-held` until a person clears it.
+
 Scratch scripts: check every `mktemp`/`create` result is a non-empty directory before use, delete only via `"${VAR:?}"/...`, and never use a command's output after hiding its stderr unless you checked it.
 
 Outcome:

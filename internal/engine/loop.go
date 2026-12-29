@@ -791,7 +791,10 @@ func (f *foreground) checkoutHeld(ctx context.Context, issue int, reason string)
 	if err != nil || len(dirty) == 0 {
 		return loopError("state-unavailable")
 	}
-	return loopStop(fmt.Sprintf("action=wait reason=checkout-held issue=%d on=%s path=%s", issue, reason, driverLine(dirty[0])))
+	// What frees it keeps everything (#1763): the issue's own run, or a stash
+	// that takes untracked files too (a plain stash would leave a proof directory).
+	return loopStop(fmt.Sprintf("action=wait reason=checkout-held issue=%d on=%s path=%s dirty=%d free=talos run --issue %d, or git stash push --include-untracked -m talos-held-%d",
+		issue, reason, driverLine(dirty[0]), len(dirty), issue, issue))
 }
 
 func issueIsOpen(data []byte) (bool, error) {
