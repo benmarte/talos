@@ -28,6 +28,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/benmarte/talos/internal/events"
 )
 
 // Event is one decoded record of the events log.
@@ -1042,6 +1044,10 @@ func unordered(v any) any {
 }
 
 // ── the event rules every report shares ──────────────────────────────────────
+
+// automaticSkip is a gate's own decision marked automatic, such as the docs
+// gate's skip: no runner ran, so it is no stage run. The rule is the budget's.
+func automaticSkip(rec Event) bool { return events.Event(rec).AutomaticSkip() }
 
 var (
 	// notStageRuns are dispatch and write markers, run stops, hand notes,

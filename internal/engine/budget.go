@@ -212,7 +212,7 @@ func issueUsage(rows []events.Event, issue int, strict bool) budgetUsage {
 		case "stage_effect", "run_end", "hand_note", "finding_outcome", "scorer", "engineering_handoff", "stage_interrupted":
 			continue
 		}
-		if role == "orchestrator" {
+		if role == "orchestrator" || row.AutomaticSkip() {
 			continue
 		}
 		// A retry has its own usage but cannot complete a pending dispatch.

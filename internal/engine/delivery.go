@@ -50,7 +50,7 @@ func (e *Engine) postStage(ctx context.Context, stage events.Stage, id events.Id
 		return err
 	}
 	stage.Repo = (&stageLog{e: e}).repo()
-	if stage.Runner == "" {
+	if stage.Runner == "" && !stage.Automatic {
 		// The log names what the checkout is configured to run with where the
 		// caller doesn't know better, as it does for the orchestrator's events.
 		stage.Runner, _ = e.Config.Text("agents.runner")
@@ -106,7 +106,10 @@ func (l *keeperLog) event(ctx context.Context, v bookkeeping.Event) error {
 		if stage.SHA == "" {
 			stage.SHA = id.InputSHA
 		}
-	} else if v.Role != "orchestrator" && !v.DocsSkip {
+	} else if v.DocsSkip {
+		// The docs gate decided alone: no stage ran, so name no runner.
+		stage.Automatic = true
+	} else if v.Role != "orchestrator" {
 		stage.Tokens, stage.ToolUses, stage.DurationS = manualCount(v.Tokens), manualCount(v.ToolUses), manualCount(v.DurationS)
 		id = events.Identity{DispatchID: envValue(e.Env, "TALOS_DISPATCH_ID"), InputSHA: envValue(e.Env, "TALOS_DISPATCH_SHA"),
 			ResultContext: envValue(e.Env, "TALOS_RESULT_CONTEXT"), Effect: envValue(e.Env, "TALOS_RESULT_EFFECT"), ResultDigest: envValue(e.Env, "TALOS_RESULT_DIGEST")}

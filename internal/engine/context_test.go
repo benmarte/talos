@@ -239,6 +239,9 @@ func TestDocsSkipGuardAndBookkeeping(t *testing.T) {
 	}
 	if rows := keeperRows(t, e); len(rows) != 1 || rows[0]["event"] != "docs" || rows[0]["tokens"] != nil {
 		t.Fatalf("expected a docs event with no agent usage: %v", rows)
+	} else if rows[0]["automatic"] != true || rows[0]["model"] != nil || rows[0]["runner"] != nil || !rows[0].AutomaticSkip() {
+		// No runner ran: the row says so instead of naming the configured one.
+		t.Fatalf("the docs skip is not marked automatic: %v", rows[0])
 	}
 	_, err = gate.PostApproval(t.Context(), review.ApprovalRequest{Role: "docs", PR: 11})
 	if !errors.Is(err, ordinary) {

@@ -464,6 +464,10 @@ type Stage struct {
 	// ReportedModel is the busiest. Only a plain model name is written.
 	ReportedModel  string
 	ReportedModels int64
+	// Automatic marks a gate decision no stage made, such as the docs gate's
+	// skip: no runner ran, so it has no usage and is no stage run. It is
+	// written only on a docs row with no usage, runner or model.
+	Automatic bool
 	// PromptBytes is the size of the prompt one launch was given: a count,
 	// never content. Absent when the launch did not say, so unknown, not zero.
 	PromptBytes *int64
@@ -505,6 +509,11 @@ func PostStage(s Stage, id Identity, at time.Time) Event {
 		}
 	}
 	launch := s.Event == "stage_attempt" || s.Event == "stage_complete"
+	if s.Automatic && s.Event == "docs" && s.Role == "docs" && s.Tokens == nil && s.ToolUses == nil && s.DurationS == nil &&
+		s.InputTokens == nil && s.OutputTokens == nil && s.CacheWriteTokens == nil && s.CacheReadTokens == nil {
+		e["automatic"] = true
+		e["model"], e["runner"] = nil, nil
+	}
 	if id.RunID != "" {
 		e["run_id"] = id.RunID
 	}

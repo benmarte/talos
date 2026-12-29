@@ -327,7 +327,7 @@ func stageFigures(records []Event, window RetroWindow) []StageFigures {
 	groups := map[[2]string]*group{}
 	fold := newDoneFold()
 	for _, rec := range records {
-		if contains(notStageRuns, field(rec, "event")) || field(rec, "role") == "orchestrator" {
+		if contains(notStageRuns, field(rec, "event")) || field(rec, "role") == "orchestrator" || automaticSkip(rec) {
 			continue
 		}
 		// The fold sees every run, so a window never splits a pair.
@@ -1507,6 +1507,9 @@ func (q *qualityScan) signal(state [2]any) {
 }
 
 func (q *qualityScan) launch(rec Event, event, role string) {
+	if automaticSkip(rec) {
+		return // a gate's own decision: no launch, no spend
+	}
 	row := q.stage(role)
 	linked := matches(runPattern, rec["run_id"]) && matches(dispatchPattern, rec["dispatch_id"])
 	if event == role {

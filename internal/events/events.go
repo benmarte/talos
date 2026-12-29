@@ -582,6 +582,27 @@ func linkedCommonDir(top, dot string) (string, error) {
 	return common, nil
 }
 
+// AutomaticSkip is true for a proven automatic gate decision: the docs gate's
+// own "no docs stage needed" stamp, marked "automatic": true when written.
+// No runner ran, so it is no stage run and carries no usage. A docs row
+// without the marker, or with any usage, runner, model or dispatch, is a
+// stage run as before, and its missing usage stays unrecorded.
+func (e Event) AutomaticSkip() bool {
+	if e["automatic"] != true || e.Kind() != "docs" || e.Role() != "docs" {
+		return false
+	}
+	for _, key := range []string{"tokens", "tool_uses", "duration_s", "input_tokens", "output_tokens",
+		"cache_write_tokens", "cache_read_tokens", "model", "runner", "dispatch_id"} {
+		if e[key] != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// notStageRun: a marker, annotation or grade, or a gate's automatic decision.
+func notStageRun(e Event) bool { return notStageRuns[e.Kind()] || e.AutomaticSkip() }
+
 // Kind is the event's name, "" when it has none.
 func (e Event) Kind() string {
 	name, _ := e["event"].(string)

@@ -464,7 +464,7 @@ func Cost(log Log, filter CostFilter) *CostReport {
 	fold := newDoneFold()
 	for _, rec := range log.Events {
 		event := field(rec, "event")
-		if event != "scorer" && contains(notStageRuns, event) {
+		if event != "scorer" && contains(notStageRuns, event) || automaticSkip(rec) {
 			continue
 		}
 		if !filter.keeps(rec) {
@@ -798,21 +798,25 @@ func thisPR(runs []stageRun, pr string) string {
 }
 
 // CostLine is the one-line spend of an issue, or of one of its pull requests,
-// from its newest event that is not the orchestrator's. budgetAnswer is the
-// guard's JSON answer, shown at warn and exceeded only. "" when no event is in
-// scope. The line keeps to 200 characters by cutting the breakdown.
+// from its newest stage run. budgetAnswer is the guard's JSON answer, shown at
+// warn and exceeded only. "" when no run is in scope. The line keeps to 200
+// characters by cutting the breakdown.
+//
+// It counts runs as Cost does: a runner's stage_complete and the usage-less
+// verdict that follows it are one run, and dispatch markers, run ends, notes
+// and a gate's automatic decision are none. A developer's first run carries no
+// PR until its verdict names the one it opened; that run is the PR's.
 func CostLine(log Log, issue, pr, budgetAnswer string) string {
 	var newest Event
+	newestAt := -1
 	recorded := newOrdered[string, Number]()
 	total, unrecorded := IntNumber(0), 0
 	var read, write *Number
 	cacheUnrecorded := 0
-	filter := CostFilter{Issue: issue, PR: pr}
-	for _, rec := range log.Events {
-		if !filter.keeps(rec) || field(rec, "role") == "orchestrator" {
-			continue
+	count := func(rec Event, at int) {
+		if at > newestAt {
+			newest, newestAt = rec, at
 		}
-		newest = rec
 		if tokens := countOf(rec["tokens"]); tokens == nil {
 			unrecorded++
 		} else {
@@ -829,6 +833,41 @@ func CostLine(log Log, issue, pr, budgetAnswer string) string {
 			cacheUnrecorded++
 		}
 		read, write = addSome(read, cacheRead), addSome(write, countOf(rec["cache_write_tokens"]))
+	}
+	// Runs are summed as they are read. The only thing held back is, for a PR,
+	// a stage_complete with no PR yet: at most one per role, until the next row
+	// of its role says whether its verdict named this PR.
+	type held struct {
+		rec Event
+		at  int
+	}
+	pending := map[string]held{}
+	fold := newDoneFold()
+	ofIssue := CostFilter{Issue: issue}
+	for at, rec := range log.Events {
+		event := field(rec, "event")
+		if !ofIssue.keeps(rec) || field(rec, "role") == "orchestrator" || contains(notStageRuns, event) || automaticSkip(rec) {
+			continue
+		}
+		role := valueKey(rec["role"])
+		h, waiting := pending[role]
+		delete(pending, role)
+		if fold.folds(rec) {
+			if waiting && rec["pr"] != nil && text(rec["pr"]) == pr {
+				count(h.rec, h.at)
+			}
+			continue
+		}
+		switch {
+		case pr == "":
+			count(rec, at)
+		case rec["pr"] != nil:
+			if text(rec["pr"]) == pr {
+				count(rec, at)
+			}
+		case event == "stage_complete":
+			pending[role] = held{rec, at}
+		}
 	}
 	if newest == nil {
 		return ""

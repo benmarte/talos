@@ -202,6 +202,17 @@ func sharedLog(dirty bool) Log {
 	return parseLog(strings.Join(lines, "\n"))
 }
 
+// nativeCostLines are where the native spend line parts from the shell
+// scripts' capture on purpose: the scripts count a runner's stage_complete and
+// the usage-less verdict that follows it as two rows, one of them unrecorded,
+// as the cost table never did. The native line counts that run once, as Cost
+// does, so it has one unrecorded run and one cache figure fewer. The capture
+// stays as the scripts print it, for their own check.
+var nativeCostLines = map[string]string{
+	"cost --issue 21 --line":         "talos: #21 qa done — tokens unrecorded, 5 tools, 3m20s · issue total 65k (+1 unrecorded) (dev 50k, rev 12k, pm 2k, val 1k) · cache read 400k (not in total, +4 unrecorded), cache write 20k (in total)",
+	"cost --issue 21 --pr 31 --line": "talos: #31 qa done — tokens unrecorded, 5 tools, 3m20s · PR total 62k (+1 unrecorded) (dev 50k, rev 12k) · cache read 400k (not in total, +2 unrecorded), cache write 20k (in total)",
+}
+
 func TestGoldenOutput(t *testing.T) {
 	failed := errors.New("exit 1")
 	session, err := SessionFromTranscript(strings.NewReader(strings.Join([]string{
@@ -230,6 +241,17 @@ func TestGoldenOutput(t *testing.T) {
 				continue
 			}
 			compared++
+			if line, ok := nativeCostLines[command]; ok {
+				// The capture's spend line is the shell script's.
+				var lines []string
+				for _, l := range strings.Split(want, "\n") {
+					if strings.HasPrefix(l, "talos: #") {
+						l = line
+					}
+					lines = append(lines, l)
+				}
+				want = strings.Join(lines, "\n")
+			}
 			// The capture joined the streams, with stderr first.
 			code, out, errs := run(env, args[0], args[1:]...)
 			equal(t, mode+" "+command, errs+out+fmt.Sprintf("rc=%d", code), strings.TrimRight(want, "\n"))

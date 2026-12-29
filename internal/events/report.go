@@ -70,7 +70,7 @@ func StageRuns(events []Event) []StageRun {
 	var fold DoneFold
 	latest := make(map[string]int)
 	for _, e := range events {
-		if notStageRuns[e.Kind()] || e.Role() == "orchestrator" {
+		if notStageRun(e) || e.Role() == "orchestrator" {
 			continue
 		}
 		key := runKey(e)
@@ -143,7 +143,7 @@ func Cost(events []Event, issue, pr string) CostReport {
 	var fold DoneFold
 	pooled, counted := false, false
 	for _, e := range events {
-		if notStageRuns[e.Kind()] || !scope.Match(e) {
+		if notStageRun(e) || !scope.Match(e) {
 			continue
 		}
 		key := runKey(e)
@@ -1014,7 +1014,7 @@ func stageFigures(events []Event, options RetroOptions) []StageFigures {
 	var order []group
 	var fold DoneFold
 	for _, e := range events {
-		if notStageRuns[e.Kind()] || e.Role() == "orchestrator" {
+		if notStageRun(e) || e.Role() == "orchestrator" {
 			continue
 		}
 		// The fold sees every run, so a window never splits a pair.
