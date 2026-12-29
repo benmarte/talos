@@ -122,7 +122,7 @@ func (h *offlineGitHub) pull() offlineObject {
 		labels = append(labels, offlineObject{"name": "security:approved"})
 	}
 	pr := offlineObject{"number": 19, "title": "Add greeting", "body": "Closes #7", "user": offlineObject{"login": "operator"},
-		"state": "open", "mergeable": true, "draft": false, "labels": labels, "changed_files": 1,
+		"state": "open", "mergeable": true, "mergeable_state": "clean", "auto_merge": nil, "draft": false, "labels": labels, "changed_files": 1,
 		"head": offlineObject{"ref": offlineBranch, "sha": h.head, "repo": repo},
 		"base": offlineObject{"ref": "main", "sha": h.base, "repo": repo}, "html_url": "https://github.com/example/project/pull/19"}
 	if h.merge != "" {

@@ -119,8 +119,6 @@ func (f *foreground) redraft(ctx context.Context, r *bookkeeping.Round) bookkeep
 
 func humanMergeDetails(why string) string {
 	switch why {
-	case landing.HumanMergeRepo:
-		return "- Why: this repository does not allow auto-merge (its setting \"Allow auto-merge\" is off), so Talos does not merge.\n- Next: a person approves and merges this pull request."
 	case landing.HumanMergeRefused:
 		return "- Why: GitHub refused to arm auto-merge at this head because the repository does not allow it, so Talos does not merge.\n- Next: a person approves and merges this pull request."
 	}

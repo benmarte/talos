@@ -50,7 +50,8 @@ const (
 	// ExitArmed: nothing merged yet; the provider merges this head once its own
 	// rules are met.
 	ExitArmed = 8
-	// ExitHumanMerge: nothing merged; the repository does not allow auto-merge.
+	// ExitHumanMerge: nothing merged; GitHub refused to arm auto-merge at this
+	// head because the repository does not allow it.
 	ExitHumanMerge = 9
 )
 
@@ -962,13 +963,6 @@ func (s *Service) batch(ctx context.Context, lead int) ([]int, bool) {
 // A queued merge was judged on its candidate, so only its approvals are read.
 func (s *Service) regate(ctx context.Context, g Grant) (Result, bool, error) {
 	if g.Tree != "" {
-		if no, wait, err := s.AutoMergeRefused(ctx); wait > 0 {
-			return Result{Outcome: OutcomeRateLimited, Reason: "rate-limited", RetryAfter: wait}, false, nil
-		} else if err != nil {
-			return refused("merge-policy-unread"), false, nil
-		} else if no {
-			return refused("human-merge"), false, nil
-		}
 		reason, wait := s.queuedApprovals(ctx, g)
 		if reason == "" {
 			return Result{}, true, nil

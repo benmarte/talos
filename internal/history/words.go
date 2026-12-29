@@ -57,7 +57,6 @@ var reasons = map[string]struct {
 	"merge-failed":           {"", "A merge failed"},
 	"bookkeeping-pending":    {"", "Merged; labels or the board are updated on the next run"},
 	"auto-merge-armed":       {"", "Merges by itself once the provider's rules allow it"},
-	"merge-policy-unread":    {"", "The repository's merge settings could not be read"},
 	"handoff-unconfirmed":    {"", "The hand-over to a person was not confirmed"},
 	"checkout-return-failed": {"", "The checkout could not be put back"},
 	"work-unsaved":           {Failed, "Unfinished work could not be saved, so check the checkout"},

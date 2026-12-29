@@ -635,8 +635,6 @@ func TestDriver101HumanMerge(t *testing.T) {
 		why   string
 	}{
 		{"merge.auto", object{"auto": false}, func(*oracleSide) {}, "`merge.auto` is off"},
-		{"repository", nil, func(s *oracleSide) { s.host.noAuto = true }, "its setting \"Allow auto-merge\" is off"},
-		{"repository, queue", object{"queue": "talos"}, func(s *oracleSide) { s.host.noAuto = true }, "its setting \"Allow auto-merge\" is off"},
 		{"arming", nil, func(s *oracleSide) {
 			s.host.states = map[int]string{19: "blocked"}
 			s.host.before = func(r *http.Request, in []byte) (int, any) {
@@ -693,34 +691,89 @@ func TestDriver101HumanMerge(t *testing.T) {
 			}
 		})
 	}
-	for _, status := range []int{401, 403, 500} {
-		t.Run(fmt.Sprint("setting unread ", status), func(t *testing.T) {
-			t.Parallel()
-			s := driverSide(t, nil, nil)
-			s.host.before = func(r *http.Request, _ []byte) (int, any) {
-				if r.URL.Path == "/repos/"+oracleRepo {
-					return status, object{"message": "no"}
-				}
-				return 0, nil
-			}
-			if r := s.expect(t, "1", "stop reason=merge-policy-unread", "run", "--issue", "7"); r.writes != "" {
-				t.Error("wrote without knowing the setting")
-			}
-		})
-	}
-	t.Run("setting hidden from the login", func(t *testing.T) {
-		t.Parallel()
-		s := driverSide(t, nil, nil)
+}
+
+// TestDriver132AutoMergeSetting: GitHub's "Allow auto-merge" only lets Talos
+// arm a head that GitHub's rules still hold back. Off, hidden from the login or
+// unreadable, it is not the project's merge policy: a clean head merges, alone
+// or from the Talos queue, also after an earlier version handed it to a person.
+func TestDriver132AutoMergeSetting(t *testing.T) {
+	asked := func(s *oracleSide, status int) *int {
+		n := new(int)
 		s.host.before = func(r *http.Request, in []byte) (int, any) {
-			if r.URL.Path == "/repos/"+oracleRepo {
-				return 200, object{"full_name": oracleRepo, "default_branch": "dev"}
-			}
 			if strings.Contains(string(in), "autoMergeAllowed") {
-				return 200, object{"data": object{"repository": object{"autoMergeAllowed": false}}}
+				*n++
+			}
+			if status != 0 && r.Method == http.MethodGet && r.URL.Path == "/repos/"+oracleRepo {
+				if status == 200 {
+					return 200, object{"full_name": oracleRepo, "default_branch": "dev"}
+				}
+				return status, object{"message": "no"}
 			}
 			return 0, nil
 		}
-		s.expect(t, "0", end, "run", "--issue", "7")
+		return n
+	}
+	for _, tc := range []struct {
+		name    string
+		merge   object
+		status  int // the answer to a read of the repository, 0 for the usual one
+		handoff bool
+	}{
+		{"off", nil, 0, false},
+		{"hidden", nil, 200, false},
+		{"unread", nil, 403, false},
+		{"off, handed off before", nil, 0, true},
+		{"off, queue", object{"queue": "talos"}, 0, false},
+		{"off, queue, handed off before", object{"queue": "talos"}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var head string
+			s := driverSide(t, tc.merge, func(s *oracleSide) { head = s.approved(t, 7, 19) })
+			s.host.noAuto = true
+			if tc.handoff {
+				s.host.issues[19]["labels"] = append(s.host.issues[19]["labels"].([]object), object{"name": "pipeline:approved"})
+				s.host.note(19, oracleOwner, fmt.Sprintf("Talos finished #7 and needs a human merge.\n\n<!-- talos:handoff issue=7 head=%s -->", head))
+			}
+			n := asked(s, tc.status)
+			r := s.drive(t, "run", "--issue", "7")
+			if tc.merge != nil && s.host.issues[19]["merged"] != true {
+				r = s.drive(t, "queue", "run")
+			}
+			if s.host.issues[19]["merged"] != true || r.count(put19) != 1 || strings.Contains(r.last(), "human-merge") {
+				t.Errorf("not merged once: exit %s, %q", r.exit, r.last())
+			}
+			if *n != 0 || strings.Contains(r.writes, "enablePullRequestAutoMerge") {
+				t.Error("read the setting or armed a clean head")
+			}
+			if strings.Count(r.host, "needs a human merge") != map[bool]int{true: 1, false: 0}[tc.handoff] {
+				t.Error("handed a clean head to a person")
+			}
+		})
+	}
+	t.Run("off, blocked", func(t *testing.T) {
+		t.Parallel()
+		// An admin login could skip the rule; Talos asks GitHub to arm instead,
+		// and only GitHub's own refusal hands the head to a person.
+		s := driverSide(t, nil, nil)
+		s.host.noAuto, s.host.states = true, map[int]string{19: "blocked"}
+		r := s.expect(t, "0", "stop action=wait reason=human-merge pr=19 issue=7", "run", "--issue", "7")
+		if r.count("PUT ") != 0 || r.count(arm19) != 1 || !strings.Contains(r.host, "GitHub refused to arm auto-merge at this head") {
+			t.Error("not one refused request to arm and a hand-off")
+		}
+	})
+	t.Run("manual", func(t *testing.T) {
+		t.Parallel()
+		var head string
+		s := driverSide(t, object{"auto": false, "queue": "talos"}, func(s *oracleSide) { head = s.approved(t, 7, 19) })
+		// A queue marker from a time when merge.auto was on does not land it.
+		s.host.note(19, oracleOwner, fmt.Sprintf(oracleQueueMark, head, 0))
+		n := asked(s, 0)
+		r := s.expect(t, "0", "stop action=wait reason=human-merge pr=19 issue=7", "run", "--issue", "7")
+		if q := s.drive(t, "queue", "run"); q.last() != "verdict=off" || s.host.issues[19]["merged"] == true || r.count("PUT ")+q.count("PUT ") != 0 || *n != 0 {
+			t.Errorf("merge.auto false was not kept manual: %q", q.last())
+		}
 	})
 }
 
@@ -1013,8 +1066,7 @@ func TestDriver101Lane(t *testing.T) {
 	})
 	t.Run("human merge", func(t *testing.T) {
 		t.Parallel()
-		s := driverSide(t, nil, nil)
-		s.host.noAuto = true
+		s := driverSide(t, object{"auto": false}, nil)
 		for n := range 2 {
 			if r := s.expect(t, "0", "stop action=wait reason=human-merge pr=19 issue=7", lane...); r.count("PUT ") != 0 || r.count("/issues/19/comments") != 1-n {
 				t.Error("not handed off once")

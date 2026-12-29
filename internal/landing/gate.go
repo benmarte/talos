@@ -23,8 +23,8 @@ const (
 	VerdictRedispatch
 	// VerdictBlock: a human has to act.
 	VerdictBlock
-	// VerdictHandoff: merge.auto is off, or the repository or its provider does
-	// not allow auto-merge, so a human merges.
+	// VerdictHandoff: merge.auto is off, or GitHub explicitly refused to arm
+	// auto-merge at this head, so a human merges.
 	VerdictHandoff
 	// VerdictEnqueue: every gate passed, and merge.queue says that the pull
 	// request goes to a merge queue instead.

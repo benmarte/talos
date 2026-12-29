@@ -961,6 +961,7 @@ func TestStageFlow(t *testing.T) {
 			files: waiver(headA, "reviewer,security"), want: "security"},
 		{name: "a blocked PR", labels: BlockedLabel + "," + allApprovals, want: "blocked", never: "check-approval-sha"},
 		{name: "merge.auto off ends at the human", labels: allApprovals, set: manual, want: "human-merge"},
+		{name: "an older version's hand-off no longer parks a merge.auto PR", labels: allApprovals + "," + ApprovedLabel, want: "merge"},
 	} {
 		t.Run(c.name, c.check)
 	}

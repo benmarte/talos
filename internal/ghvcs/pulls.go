@@ -1011,6 +1011,7 @@ var refusedMerge = []int{400, 401, 403, 404, 405, 406, 409, 410, 412, 413, 415, 
 // commit. A guarded merge is sent at most once and its status says what is known:
 // 5 nothing was merged, 1 not known, 6 merged but the result is not as expected,
 // 8 GitHub holds the merge until its rules are met, 9 a person has to merge.
+// It is sent only where GitHub's own rules already let anyone merge (mergeGate).
 func (r *run) mergePR() error {
 	n := r.arg(0)
 	if err := r.number("PR", n); err != nil {
@@ -1038,15 +1039,10 @@ func (r *run) mergePR() error {
 	if r.guarded && !r.landable(n, pull) {
 		return exit(5)
 	}
-	// A direct landing never goes past GitHub's own rules, which the login may
-	// be allowed to skip: what they still hold back is armed at the same head.
-	if r.guarded && r.env("TALOS_MERGE_TREE") == "" {
-		if o, _ := pull.(*object); o.has("auto_merge") && o.get("auto_merge") != nil {
-			r.println("Armed PR #" + n + " at " + r.sha)
-			return exit(mergeArmed)
-		}
-		if text(field(pull, "mergeable_state")) == "blocked" {
-			return r.arm(pull, n, method)
+	if r.guarded {
+		var err error
+		if pull, err = r.mergeGate(n, method, pull, res.status, r.env("TALOS_MERGE_TREE") != ""); err != nil {
+			return err
 		}
 	}
 	res = r.write(http.MethodPut, at, body)

@@ -29,7 +29,7 @@ import (
 
 // readVerbs change nothing; TALOS_RESULT_READONLY=1 allows only these.
 var readVerbs = []string{
-	"auto-merge-allowed", "base-protection", "capabilities", "check-approval-sha", "check-attempt", "check-closing-keyword", "check-epic-acceptance",
+	"base-protection", "capabilities", "check-approval-sha", "check-attempt", "check-closing-keyword", "check-epic-acceptance",
 	"check-pr-body", "check-pr-files", "ci-failure-excerpt", "current-user", "diff-pr", "find-pr", "has-spec",
 	"issue-assignees", "list-assignees", "list-default-commits", "list-issues", "list-merged-prs", "list-prs",
 	"list-regresses", "list-sprint", "pr-behind", "pr-checks", "pr-checks-required", "pr-ci-runs",
@@ -71,8 +71,6 @@ func (r *run) handler() func() error {
 		return r.attachDesign
 	case "attach-files":
 		return r.attachFiles
-	case "auto-merge-allowed":
-		return r.autoMergeAllowed
 	case "base-protection":
 		return r.baseProtection
 	case "batch-members":

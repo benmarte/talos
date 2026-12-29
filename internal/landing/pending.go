@@ -397,7 +397,6 @@ func (s *Service) settleArmed(ctx context.Context, lock *BaseLock, path string, 
 // Why a gate hands a finished pull request to a person.
 const (
 	HumanMergeConfig  = "merge.auto"
-	HumanMergeRepo    = "repo-auto-merge-off"
 	HumanMergeRefused = "arming-refused"
 )
 
@@ -417,8 +416,11 @@ func keepHuman(p statePaths, lock *fileLock, pr int, head string) error {
 	return syncDir(filepath.Dir(path))
 }
 
-// humanMerge answers whether this repository leaves the merge to a person. A
-// setting that cannot be read stops the gate: it is never a yes or a no.
+// humanMerge answers whether this pull request is left to a person. The
+// repository's own auto-merge setting is no part of it: that setting only says
+// whether GitHub can arm a deferred merge, and a person's merge policy is
+// merge.auto. A head that GitHub explicitly refused to arm is kept by
+// keepHuman, and only that refusal hands a queue-off or Talos-queue PR over.
 func (g *gate) humanMerge(ctx context.Context) (string, error) {
 	if g.s.cfg.str("merge.auto") != "true" {
 		return HumanMergeConfig, nil
@@ -440,35 +442,7 @@ func (g *gate) humanMerge(ctx context.Context) (string, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", stop("state-unavailable")
 	}
-	refused, err := g.repoRefuses(ctx)
-	if err != nil || !refused {
-		return "", err
-	}
-	return HumanMergeRepo, nil
-}
-
-func (g *gate) repoRefuses(ctx context.Context) (bool, error) {
-	r, err := g.call(ctx, "auto-merge-allowed")
-	switch {
-	case err != nil:
-		return false, err
-	case r.code == 0 && r.out == "allowed":
-		return false, nil
-	case r.code == 0 && r.out == "refused":
-		return true, nil
-	}
-	return false, stop("merge-policy-unread")
-}
-
-// AutoMergeRefused reads the repository's own setting for a queue, which lands
-// without the gate. It answers false for a provider without such a setting.
-func (s *Service) AutoMergeRefused(ctx context.Context) (bool, time.Duration, error) {
-	if !s.cfg.github() {
-		return false, 0, nil
-	}
-	g := &gate{s: s}
-	refused, err := g.repoRefuses(ctx)
-	return refused, g.res.RetryAfter, err
+	return "", nil
 }
 
 // Explain says in one line which receipt holds a landing back.

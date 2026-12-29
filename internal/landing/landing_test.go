@@ -87,7 +87,6 @@ func newWorld(t *testing.T) *world {
 	w.set("current-user", "bot")
 	w.set("list-prs", "[]")
 	w.set("pr-merge-commit", mergeSHA)
-	w.set("auto-merge-allowed", "allowed")
 	w.hooks["merge-pr"] = func([]string, []byte) { w.set("pr-state", "merged") }
 	return w
 }
@@ -99,6 +98,9 @@ func (w *world) fail(key string, code int, out, text string) {
 }
 
 func (w *world) Do(ctx context.Context, verb string, args []string, stdin []byte) ([]byte, error) {
+	if verb == "auto-merge-allowed" {
+		w.t.Errorf("the repository's auto-merge setting is no veto, yet %s was called", verb)
+	}
 	w.calls = append(w.calls, strings.TrimSpace(verb+" "+strings.Join(args, " ")))
 	if len(stdin) > 0 {
 		w.bodies = append(w.bodies, string(stdin))
@@ -833,6 +835,12 @@ func TestQueuedMergeChecksTheTestedTree(t *testing.T) {
 	if err != nil || res.Reason != "approvals-stale" || w.count("merge-pr") != 0 {
 		t.Errorf("stale approvals: %+v, %v", res, err)
 	}
+	w = newWorld(t)
+	w.missing = []string{"qa:pass"}
+	res, err = w.service().Land(context.Background(), authorize(t, g), 0, false)
+	if err != nil || res.Reason != "approvals-missing" || w.count("merge-pr") != 0 {
+		t.Errorf("missing approvals: %+v, %v", res, err)
+	}
 }
 
 func TestSiblingsAreSynced(t *testing.T) {
@@ -1024,6 +1032,7 @@ func TestBusyLock(t *testing.T) {
 }
 
 func TestGateVerdicts(t *testing.T) {
+	approvedPR := `{"number":12,"baseRefName":"main","headRefOid":"` + headSHA + `","labels":[{"name":"qa:pass"},{"name":"pipeline:approved"}]}`
 	failed := "pr-checks-required: failed: test"
 	rerun := `{"author":{"login":"bot"},"body":"<!-- talos:ci-rerun ` + headSHA + ` -->"}`
 	for _, c := range []struct {
@@ -1072,7 +1081,16 @@ func TestGateVerdicts(t *testing.T) {
 		{"base unreadable", func(w *world) { w.fail("pr-behind", 2, "", "") }, false, VerdictWait, "base-check-unverified", nil},
 		{"human merge", func(w *world) { w.config["merge.auto"] = false }, false, VerdictHandoff, "",
 			[]string{"label-pr 12 --add pipeline:approved"}},
+		{"human merge, already handed off", func(w *world) {
+			w.config["merge.auto"] = false
+			w.set("view-pr", approvedPR)
+		}, false, VerdictWait, "awaiting-human-merge", nil},
+		{"merge.auto on, handed off by an older version", func(w *world) { w.set("view-pr", approvedPR) }, false, VerdictMerge, "", nil},
 		{"queue", func(w *world) { w.config["merge.queue"] = "talos" }, false, VerdictEnqueue, "", nil},
+		{"queue, handed off by an older version", func(w *world) {
+			w.config["merge.queue"] = "talos"
+			w.set("view-pr", approvedPR)
+		}, false, VerdictEnqueue, "", nil},
 		{"rate limited", func(w *world) { w.fail("pr-mergeable", 7, "", "rate-limited reset=1") }, false, VerdictWait, "rate-limited", nil},
 	} {
 		w := newWorld(t)
@@ -1116,6 +1134,53 @@ func TestGateVerdicts(t *testing.T) {
 		if !errors.As(err, &stopped) || stopped.Reason != reason || res.Verdict != VerdictNone {
 			t.Errorf("%s: %+v, %v", reason, res, err)
 		}
+	}
+}
+
+// Only GitHub's explicit refusal to arm hands a head over to a person, once
+// per head. The repository's own setting is never read for it.
+func TestGateHandsOverOnlyAnExplicitRefusal(t *testing.T) {
+	human := func(w *world) string { return filepath.Join(w.common, "talos", "human-merge-main-12") }
+	for _, queue := range []string{"", "talos"} {
+		for name, c := range map[string]struct {
+			head    string
+			verdict Verdict
+			reason  string
+		}{
+			"the current head": {headSHA, VerdictHandoff, ""},
+			"an older head":    {baseSHA, map[bool]Verdict{true: VerdictEnqueue, false: VerdictMerge}[queue != ""], ""},
+		} {
+			w := newWorld(t)
+			if queue != "" {
+				w.config["merge.queue"] = queue
+			}
+			if err := os.MkdirAll(filepath.Dir(human(w)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(human(w), []byte(c.head+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res, err := w.service().Gate(context.Background(), GateRequest{PR: 12, Issue: 9})
+			if err != nil || res.Verdict != c.verdict || res.Reason != c.reason {
+				t.Errorf("queue %q, %s: %s %q, %v", queue, name, res.Verdict, res.Reason, err)
+			}
+			if c.verdict == VerdictHandoff && res.HumanMerge != HumanMergeRefused {
+				t.Errorf("queue %q, %s: handed over for %q", queue, name, res.HumanMerge)
+			}
+		}
+	}
+}
+
+func TestExplicitRefusalToArmIsKeptForTheNextGate(t *testing.T) {
+	w := newWorld(t)
+	w.fail("merge-pr", ExitHumanMerge, "", "auto-merge is not allowed")
+	res, err := w.service().Land(context.Background(), authorize(t, grant()), 0, false)
+	if err != nil || res.Outcome != OutcomeHumanMerge || res.Reason != HumanMergeRefused {
+		t.Fatalf("land: %+v, %v", res, err)
+	}
+	gate, err := w.service().Gate(context.Background(), GateRequest{PR: 12, Issue: 9})
+	if err != nil || gate.Verdict != VerdictHandoff || gate.HumanMerge != HumanMergeRefused {
+		t.Fatalf("gate: %+v, %v", gate, err)
 	}
 }
 

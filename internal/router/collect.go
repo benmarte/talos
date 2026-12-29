@@ -584,7 +584,7 @@ type CollectOptions struct {
 	CI *CIRun
 
 	// HumanMerge holds the PRs that a person merges although merge.auto is on:
-	// the driver's gate learned it from the repository.
+	// the driver's gate saw GitHub refuse to arm auto-merge at their head.
 	HumanMerge []int
 
 	// Titles receives the titles the issue list already read, for a cache. It

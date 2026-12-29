@@ -16,50 +16,127 @@ const (
 )
 
 const (
-	autoMergeQuery   = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { autoMergeAllowed } }"
 	armMutation      = "mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method}) { pullRequest { headRefOid autoMergeRequest { enabledAt } } } }"
 	disarmMutation   = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { autoMergeRequest { enabledAt } } } }"
 	saidLimit        = 200
 	noProviderReason = "no-reason-given"
 )
 
-// autoMergeAllowed prints whether the repository lets a pull request be armed.
-// REST leaves the member out for a login that may not read the settings, so
-// GraphQL is asked then. An answer without it is unread, never a yes or a no.
-func (r *run) autoMergeAllowed() error {
-	if len(r.args) != 0 {
-		return r.fail(1, "usage: auto-merge-allowed")
-	}
-	if r.dry {
-		r.println("[dry-run] GET " + r.api + " (allow_auto_merge); POST graphql repository.autoMergeAllowed when it is missing")
-		return nil
-	}
-	res := r.get(r.api)
-	if !res.ok {
-		return exit(1)
-	}
-	v, _ := decodeJSON(res.body)
-	allowed, known := field(v, "allow_auto_merge").(bool)
-	if !known {
-		owner, name, _ := strings.Cut(strings.TrimPrefix(r.api, "repos/"), "/")
-		res = r.write(http.MethodPost, "graphql", newObject("query", autoMergeQuery, "variables", newObject("owner", owner, "name", name)))
+const mergeReads = 5 // reads of a pull request while GitHub works out its mergeability
+
+var (
+	// States in which GitHub's own rules already let anyone merge.
+	mergeableStates = []string{"clean", "has_hooks", "unstable"}
+	stateToken      = regexp.MustCompile(`^[a-z_]{1,32}$`)
+)
+
+// mergeGate decides whether a guarded merge may be sent. It does when the
+// pull request just read is mergeable in a state where GitHub's own rules
+// already let anyone merge, whatever the login could skip: an administrator's
+// merge must never get past a protection, and GitHub may compute the state for
+// the viewer, so "unstable" counts only when the required checks at the pinned
+// head are all green. A direct landing that is armed already answers 8, and
+// one that a rule holds back (blocked, with a mergeable answer) is armed at the
+// same head. A tested queue tree is never deferred and never races an armed
+// pull request, so it is refused instead, also when the answer does not say
+// whether the pull request is armed (GitHub always shows auto_merge, null when
+// it is not armed). While GitHub has not worked out the
+// answer the pull request is read again; the read that decides passes landable
+// like the first. The pull request it was decided on is returned, an error
+// when nothing may be sent.
+func (r *run) mergeGate(n, method string, pull any, status int, tree bool) (any, error) {
+	for read := 1; ; read++ {
+		o, _ := pull.(*object)
+		armed := o.has("auto_merge") && o.get("auto_merge") != nil
+		switch {
+		case armed && !tree:
+			r.println("Armed PR #" + n + " at " + r.sha)
+			return nil, exit(mergeArmed)
+		case armed:
+			return nil, r.refuse(5, "auto-merge-armed", status, "")
+		case tree && !o.has("auto_merge"):
+			return nil, r.refuse(5, "auto-merge-unread", status, "auto_merge=missing")
+		}
+		state := text(field(pull, "mergeable_state"))
+		said := "mergeable_state=unreadable"
+		if stateToken.MatchString(state) {
+			said = "mergeable_state=" + state
+		}
+		raw := field(pull, "mergeable")
+		mergeable, isBool := raw.(bool)
+		switch {
+		case tree && state == "blocked":
+			return nil, r.refuse(5, "branch-protection", status, said)
+		case !o.has("mergeable") || raw != nil && !isBool:
+			return nil, r.refuse(5, "not-mergeable", status, said+" mergeable=unreadable")
+		case isBool && !mergeable:
+			return nil, r.refuse(5, "not-mergeable", status, said+" mergeable=false")
+		case isBool && state == "blocked":
+			return nil, r.arm(pull, n, method)
+		case isBool && state == "unstable":
+			switch r.requiredChecks() {
+			case checksGreen:
+				return pull, nil
+			case checksNotGreen:
+				return nil, r.refuse(5, "branch-protection", status, said+" checks=not-green")
+			}
+			return nil, r.refuse(5, "mergeability-unknown", status, said+" checks=unreadable")
+		case isBool && slices.Contains(mergeableStates, state):
+			return pull, nil
+		case isBool && state != "unknown":
+			return nil, r.refuse(5, "not-mergeable", status, said)
+		}
+		if read == mergeReads || r.sleep(2) != nil {
+			return nil, r.refuse(5, "mergeability-unknown", status, said)
+		}
+		res := r.get(r.pullPath(n))
 		if !res.ok {
-			return exit(1)
+			return nil, exit(r.setupStatus())
 		}
-		v, _ = decodeJSON(res.body)
-		if !truthy(field(v, "errors")) {
-			allowed, known = field(v, "data.repository.autoMergeAllowed").(bool)
+		status = res.status
+		pull, _ = decodeJSON(res.body)
+		if !r.landable(n, pull) {
+			return nil, exit(5)
 		}
 	}
+}
+
+type checksVerdict int
+
+const (
+	checksGreen checksVerdict = iota
+	checksNotGreen
+	checksUnreadable
+)
+
+// requiredChecks reads the checks of the pinned head just now and judges them
+// as pr-checks-required does: every name of merge.required_checks must pass,
+// and a pending, missing or failed one does not. Without names every check
+// must pass, all of them listed. Nothing it reads is passed on as diagnostics.
+func (r *run) requiredChecks() checksVerdict {
+	required := itemLines(r.cfg("merge.required_checks"))
+	var t table
+	var readable bool
+	var status int
+	r.capture(func() {
+		if t, readable = r.checksOf(r.sha, required); !readable {
+			return
+		}
+		if len(required) > 0 {
+			status = r.judge(required, t.rows)
+			return
+		}
+		if !t.whole || len(t.rows) == 0 || slices.ContainsFunc(t.rows, func(c check) bool { return c.state != "pass" }) {
+			status = 1
+		}
+	})
 	switch {
-	case !known:
-		return r.fail(1, "GitHub does not show this login whether the repository allows auto-merge")
-	case allowed:
-		r.println("allowed")
-	default:
-		r.println("refused")
+	case !readable:
+		return checksUnreadable
+	case status != 0:
+		return checksNotGreen
 	}
-	return nil
+	return checksGreen
 }
 
 // prAutoMerge prints `armed <head>` or `off <head>`.
@@ -154,6 +231,9 @@ var refusalHints = map[string]string{
 	"auto-merge-not-allowed": "the repository does not allow auto-merge, so a person merges this pull request",
 	"branch-protection":      "a rule of the base branch is not met; see the merge box of the pull request",
 	"not-mergeable":          "GitHub cannot merge this head now; see the merge box of the pull request",
+	"auto-merge-armed":       "the pull request is armed for GitHub auto-merge; the queue does not race it; a person disarms it or lets GitHub merge",
+	"mergeability-unknown":   "GitHub has not yet worked out whether this head can merge; run again",
+	"auto-merge-unread":      "GitHub did not say whether the pull request is armed for auto-merge, so the queue sends nothing; run again",
 	"base-modified":          "the base branch moved during the merge; run again",
 	"head-moved":             "the head moved after the review; run again so that the new head is reviewed",
 	"method-not-allowed":     "merge.method is not allowed in this repository; change merge.method or the repository setting",

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -138,6 +139,40 @@ func TestQueueDrainUsesFinalBatchAndCheckout(t *testing.T) {
 			}
 		} else if s.Kind != bookkeeping.StepStop || s.Exit != 0 || s.Line != tc.want || out.String() != warning+"\n" {
 			t.Fatalf("target %d tail %q: %+v %q", tc.target, tc.tail, s, out.String())
+		}
+	}
+}
+
+// The repository's auto-merge setting is no veto of the Talos queue: only
+// merge.auto decides whether the queue lands anything.
+func TestQueueRunFollowsMergeAutoNotTheRepositorySetting(t *testing.T) {
+	for _, tc := range []struct {
+		auto string
+		off  bool
+	}{{"false", true}, {"true", false}} {
+		e := sweepEngine(t, `{"base_branch":"main","merge":{"auto":`+tc.auto+`,"queue":"talos"}}`, nextClient(func(verb string, args []string, _ []byte) ([]byte, error) {
+			if verb == "auto-merge-allowed" {
+				t.Fatalf("merge.auto %s: the repository setting was read", tc.auto)
+			}
+			switch verb {
+			case "current-user":
+				return []byte("owner"), nil
+			case "list-prs":
+				return []byte("[]"), nil
+			}
+			return nil, nil
+		}))
+		if out, err := exec.CommandContext(t.Context(), "git", "-C", e.Dir, "remote", "add", "origin", "https://example.test/r.git").CombinedOutput(); err != nil {
+			t.Fatalf("git remote add: %v: %s", err, out)
+		}
+		var out strings.Builder
+		var diag strings.Builder
+		code := e.Queue(t.Context(), []string{"run"}, &out, &diag)
+		if tc.off && (code != 0 || out.String() != "verdict=off\n") {
+			t.Errorf("merge.auto %s: exit=%d out=%q", tc.auto, code, out.String())
+		}
+		if !tc.off && (code != 0 || !strings.HasPrefix(out.String(), "verdict=empty\n")) {
+			t.Errorf("merge.auto %s: exit=%d out=%q", tc.auto, code, out.String())
 		}
 	}
 }

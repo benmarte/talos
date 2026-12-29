@@ -313,8 +313,19 @@ func TestLabels(t *testing.T) {
 	}
 }
 
-func pullJSON(sha, labels string) string {
-	return `{"number":9,"state":"open","draft":false,"title":"t","node_id":"PR_1","labels":` + labels +
+// cleanFields is what GitHub shows of a pull request that its own rules let anyone merge.
+const cleanFields = `"mergeable":true,"mergeable_state":"clean"`
+
+func pullJSON(sha, labels string) string { return pullWith(sha, labels, cleanFields) }
+
+// pullWith is a pull request with the given extra top-level members, as raw JSON.
+// Like GitHub it shows "auto_merge":null unless the members name auto_merge.
+func pullWith(sha, labels, fields string) string {
+	if !strings.Contains(fields, `"auto_merge"`) {
+		fields = strings.TrimPrefix(fields+`,"auto_merge":null`, ",")
+	}
+	fields += ","
+	return `{"number":9,"state":"open","draft":false,` + fields + `"title":"t","node_id":"PR_1","labels":` + labels +
 		`,"head":{"sha":"` + sha + `","ref":"feature/x","repo":{"full_name":"acme/widget"}}` +
 		`,"base":{"ref":"main","sha":"` + shaB + `","repo":{"full_name":"acme/widget","default_branch":"main"}}}`
 }

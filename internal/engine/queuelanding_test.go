@@ -64,8 +64,6 @@ func (j *queueJournal) Missing(_ context.Context, pr int, head string, labels, i
 
 func (j *queueJournal) Do(ctx context.Context, verb string, args []string, _ []byte) ([]byte, error) {
 	switch verb {
-	case "auto-merge-allowed":
-		return []byte("allowed"), nil
 	case "check-approval-sha":
 		if j.stale {
 			return nil, queueLandStatus(1)

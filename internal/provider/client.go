@@ -235,7 +235,7 @@ func readOnly(verb string) bool {
 	case "capabilities", "resolve-repo", "slug-for", "current-user", "user-id", "issue-assignees", "list-assignees", "list-sprint",
 		"list-issues", "view-issue", "has-spec", "check-epic-acceptance", "read-comments", "previous-comment", "read-attempt", "check-attempt",
 		"list-prs", "view-pr", "diff-pr", "pr-files", "pr-head", "pr-head-ref", "pr-merge-commit", "pr-state", "pr-behind",
-		"auto-merge-allowed", "pr-auto-merge", "pr-is-draft", "pr-mergeable", "pr-closes-issue", "check-approval-sha", "check-pr-body", "check-pr-files",
+		"pr-auto-merge", "pr-is-draft", "pr-mergeable", "pr-closes-issue", "check-approval-sha", "check-pr-body", "check-pr-files",
 		"check-closing-keyword", "find-pr", "base-protection", "required-roles", "pr-ci-runs", "pr-checks",
 		"pr-checks-required", "ref-checks-required", "ci-failure-excerpt", "rate-limit", "list-default-commits", "list-regresses", "list-merged-prs":
 		return true
@@ -336,11 +336,10 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 		return nil, failure{3, "ref-checks-required: need a valid ref and merge.required_checks"}
 	}
 	switch verb {
-	case "auto-merge-allowed", "pr-auto-merge", "disarm-pr":
-		// Only GitHub lets a repository turn auto-merge off, and only there does
-		// a landing arm a pull request.
+	case "pr-auto-merge", "disarm-pr":
+		// Only on GitHub does a landing arm a pull request.
 		if !github(name) {
-			return map[string][]byte{"auto-merge-allowed": []byte("allowed\n"), "pr-auto-merge": []byte("off\n"), "disarm-pr": nil}[verb], nil
+			return map[string][]byte{"pr-auto-merge": []byte("off\n"), "disarm-pr": nil}[verb], nil
 		}
 	case "list-sprint", "rate-limit", "cancel-pr-runs", "cancel-ref-runs":
 		if !github(name) {
