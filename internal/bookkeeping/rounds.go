@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -111,7 +112,7 @@ func (g *gating) run(ctx context.Context) error {
 			if err := g.sameArea(ctx); err != nil {
 				return err
 			}
-		} else if a.Stage == "qa" && a.Answered {
+		} else if (a.Stage == "qa" || a.Stage == "developer") && a.Answered {
 			if err := g.ownerAnswered(ctx); err != nil {
 				return err
 			}
@@ -142,6 +143,12 @@ func (g *gating) run(ctx context.Context) error {
 	if m := lastMatch(attemptLine, r.out); m != nil {
 		g.emit(m[1], m[2])
 		g.emit("total", m[3])
+	}
+	if a.Answered && a.Stage == "developer" && a.PR > 0 {
+		// The hold stays, taken: only Done's acceptance of this round ends it.
+		if !g.k.owe(a.Issue, ownerState{state: "taken", pr: a.PR}) {
+			return stop("state-unavailable pr=" + num(a.PR) + " issue=" + num(a.Issue) + " detail=owner-question-state")
+		}
 	}
 	// Only here is pipeline:blocked cleared, right before the round.
 	if a.PR > 0 {
@@ -524,6 +531,240 @@ func (g *gating) sameArea(ctx context.Context) error {
 		}
 	}
 	return &halt{verdict: "ask-owner"}
+}
+
+// ── a developer that stopped on its pull request ───────────────────────────
+
+// ownerOwed names the state file, one an issue, of a developer question that
+// holds the issue's pull request (#1766). Its states: "owed" before the
+// question is on the provider (also while comments are off), "asked" after
+// it, "taken" once a developer round from the owner's reply is counted. It
+// goes only when Done accepts that round's result, so neither a lost label,
+// a failed write, a failed dispatch nor a resumed run lets the PR past it.
+const ownerOwed = "talos-owner-question"
+
+// developerQuestionLead opens the question; readParked knows the role by it.
+func developerQuestionLead(pr int) string {
+	return "Design decision needed: developer blocked PR #" + num(pr)
+}
+
+// developerQuestionText is all the question says. The developer's own words
+// stay in the run's diagnostics and its blocked comment: none is copied here.
+func developerQuestionText(pr, issue int) string {
+	return developerQuestionLead(pr) + ". The developer stopped on this PR without finishing it; its reason is in " +
+		"its blocked comment on issue #" + num(issue) + ".\n\nReply on this PR with the decision; the next run sends " +
+		"the developer on from your reply. Removing pipeline:blocked alone does not move this PR on.\n"
+}
+
+type ownerState struct {
+	state string
+	pr    int
+}
+
+// owe writes the state file: the state, then the pull request.
+func (k *Keeper) owe(issue int, st ownerState) bool {
+	path, ok := k.stateFile(ownerOwed, issue)
+	return ok && k.writeState(path, ownerOwed+"."+num(issue)+".*", []byte(st.state+"\n"+num(st.pr)+"\n")) == nil
+}
+
+// owed reads the state file. ok is false when there is none; err when it is
+// there and cannot be used, which holds the issue all the same.
+func (k *Keeper) owed(issue int) (st ownerState, ok bool, err error) {
+	path, has := k.stateFile(ownerOwed, issue)
+	if !has {
+		return st, false, nil
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return st, true, errors.New("owner question state unreadable")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return st, true, err
+	}
+	fields := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(fields) != 2 {
+		return st, true, errors.New("owner question state malformed")
+	}
+	st.state = fields[0]
+	st.pr, err = strconv.Atoi(fields[1])
+	if st.state != "owed" && st.state != "asked" && st.state != "taken" || err != nil || st.pr < 0 {
+		return ownerState{}, true, errors.New("owner question state malformed")
+	}
+	return st, true, nil
+}
+
+func (k *Keeper) ownerDone(issue int) {
+	if path, ok := k.stateFile(ownerOwed, issue); ok {
+		_ = os.Remove(path)
+	}
+}
+
+// questionPR is the pull request a developer stopped on: its own, else the
+// one it opened in the same stage, else the issue's open one. 0 with ok is
+// none; !ok is a list that cannot be read.
+func (c *call) questionPR(ctx context.Context, run *StageRun) (int, bool) {
+	if run.PR > 0 {
+		return run.PR, true
+	}
+	open, ok := c.openPRs(ctx, run.Issue)
+	if !ok {
+		return 0, false
+	}
+	pr := 0
+	for _, n := range open {
+		if !containsInt(run.OpenBefore, n) && (pr == 0 || n < pr) {
+			pr = n
+		}
+	}
+	if pr == 0 {
+		for _, n := range open {
+			if pr == 0 || n < pr {
+				pr = n
+			}
+		}
+	}
+	return pr, true
+}
+
+// developerQuestion holds the issue on a developer's stop. With a pull request
+// the owner is asked on it; with none known yet (an unreadable list, comments
+// off) the hold is kept and asked when it can be.
+func (c *call) developerQuestion(ctx context.Context, run *StageRun, o *Outcome) {
+	pr, ok := c.questionPR(ctx, run)
+	if !ok {
+		c.warn("owner-question-pr-unproven", "issue="+num(run.Issue))
+	} else if pr == 0 {
+		return // no pull request: the stop stays as it was
+	}
+	st := ownerState{state: "owed", pr: pr}
+	if !c.k.owe(run.Issue, st) {
+		c.warn("owner-question-unsaved", "issue="+num(run.Issue))
+	}
+	if pr == 0 {
+		c.blockLabels(ctx, run.Issue, 0)
+		return
+	}
+	c.blockLabels(ctx, run.Issue, pr)
+	c.askQuestion(ctx, run.Issue, st)
+}
+
+// askQuestion posts the question of an owed hold. False when it stays owed.
+func (c *call) askQuestion(ctx context.Context, issue int, st ownerState) bool {
+	if !c.k.commentsOn() {
+		c.warn("owner-question-comments-off", "issue="+num(issue), "pr="+num(st.pr))
+		return false
+	}
+	if !c.askOwner(ctx, st.pr, developerQuestionText(st.pr, issue), false) {
+		c.warn("comment-failed")
+		return false
+	}
+	if !c.k.owe(issue, ownerState{state: "asked", pr: st.pr}) {
+		c.warn("owner-question-unsaved", "issue="+num(issue))
+	}
+	return true
+}
+
+// The holds OwnerHold names.
+const (
+	HoldQuestion    = "developer-question"
+	HoldCommentsOff = "developer-question-comments-off"
+)
+
+// OwnerHold is the hold of a developer question, checked before any other
+// stage, the ready step or the merge of the issue's pull request pr. held is
+// empty when nothing holds it, else HoldQuestion or HoldCommentsOff. Held, the Step is a developer round (from the
+// owner's reply, or the one already taken from it and kept), a stop, or empty:
+// wait for the owner.
+func (k *Keeper) OwnerHold(ctx context.Context, pr, issue int) (s Step, held string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	c := k.runCall(issue)
+	st, ok, err := k.owed(issue)
+	if !ok {
+		return c.step(Step{}, nil), ""
+	}
+	if err != nil {
+		return c.step(Step{}, stop("state-unavailable pr="+num(pr)+" issue="+num(issue)+" detail=owner-question-state")), HoldQuestion
+	}
+	if st.pr > 0 && st.pr != pr {
+		return c.step(Step{}, nil), "" // it holds its own pull request, not this one
+	}
+	if st.pr != pr {
+		// Kept with no pull request known: ask on the issue's PR it reaches.
+		st = ownerState{state: "owed", pr: pr}
+		if !k.owe(issue, st) {
+			return c.step(Step{}, stop("state-unavailable pr="+num(pr)+" issue="+num(issue)+" detail=owner-question-state")), HoldQuestion
+		}
+	}
+	if !k.commentsOn() {
+		c.note("owner-question", "issue #"+num(issue)+": a developer question holds PR #"+num(pr)+
+			"; turn comments.enabled on and the next run asks the owner on the PR")
+		return c.step(Step{}, nil), HoldCommentsOff
+	}
+	switch st.state {
+	case "owed":
+		c.blockLabels(ctx, issue, pr)
+		c.askQuestion(ctx, issue, st)
+		return c.step(Step{}, nil), HoldQuestion
+	case "taken":
+		// A round from the reply was counted: carry it on, never past it.
+		r, err := c.resumeRound(ctx, pr, issue, true)
+		if err != nil || r != nil {
+			return c.step(Step{Kind: StepRound, Round: r}, err), HoldQuestion
+		}
+	}
+	r, err := c.developerAnswer(ctx, pr, issue)
+	if err != nil || r != nil {
+		return c.step(Step{Kind: StepRound, Round: r}, err), HoldQuestion
+	}
+	// No trusted reply yet. Asking again changes nothing on a question that is
+	// up and unanswered but its label, which an unblock may have taken.
+	if !c.askOwner(ctx, pr, developerQuestionText(pr, issue), false) {
+		c.warn("comment-failed")
+	}
+	return c.step(Step{}, nil), HoldQuestion
+}
+
+// developerAnswer is the developer round from the owner's trusted reply to the
+// newest question on the pull request, when that question is the developer's
+// and has one. nil for none: a question with no reply, another role's, or none.
+func (c *call) developerAnswer(ctx context.Context, pr, issue int) (*Round, error) {
+	t, err := c.trusted(ctx)
+	if err != nil {
+		return nil, err
+	}
+	thread, err := c.ask(ctx, "read-comments", num(pr))
+	if err != nil {
+		return nil, err
+	}
+	list, ok := decodeComments(thread.out)
+	if !thread.ok() || !ok {
+		return nil, stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=comments-unreadable")
+	}
+	bodies := trustedBodies(list, t)
+	asked := newestQuestion(bodies)
+	if asked < 0 || !strings.HasPrefix(bodies[asked], developerQuestionLead(pr)+".") {
+		return nil, nil
+	}
+	p, err := readParked(list, t, c.k.cfg("comments.header"), true)
+	if err != nil || p.Role != "developer" {
+		return nil, err
+	}
+	if !t.on {
+		c.note("owner-question", "PR #"+num(pr)+": the reply's author cannot be verified (markers.verify_authors is false, or no identity and no markers.trusted_authors); the PR stays held")
+		return nil, nil
+	}
+	return &Round{Issue: issue, PR: pr, Stage: "developer", Summary: p.Summary, Leased: true, Answered: true}, nil
+}
+
+// ownerUnverified: a decision is taken only from a reply whose author was
+// checked. With no identity and no markers.trusted_authors anyone's would do.
+func ownerUnverified(pr, issue int) error {
+	return stop("trust-unverified pr=" + num(pr) + " issue=" + num(issue) + " detail=owner-reply")
 }
 
 // askOwner parks a question: the comment ends in the needs-owner marker and
@@ -1297,6 +1538,9 @@ func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased 
 	if err != nil || p.Role == "" {
 		return nil, false, err
 	}
+	if p.Role == "developer" && !t.on {
+		return nil, false, ownerUnverified(pr, issue)
+	}
 	if p.Rerun {
 		for _, label := range []string{LabelBlocked, LabelNeedsOwner} {
 			if !c.vcs(ctx, "label-pr", num(pr), "--remove", label).ok() {
@@ -1309,7 +1553,7 @@ func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased 
 		c.release(ctx, issue)
 		return nil, true, nil
 	}
-	return &Round{Issue: issue, PR: pr, Stage: p.Role, Summary: p.Summary, Leased: leased, Answered: p.Role == "qa"}, false, nil
+	return &Round{Issue: issue, PR: pr, Stage: p.Role, Summary: p.Summary, Leased: leased, Answered: p.Role == "qa" || p.Role == "developer"}, false, nil
 }
 
 // ── from the final message to a verdict ─────────────────────────────────────
@@ -1900,6 +2144,14 @@ func (c *call) settle(ctx context.Context, run *StageRun, o *Outcome, r Result) 
 			return Step{}, failed(role, "decision-write")
 		}
 		c.k.dropRound(pr)
+		if st, ok, err := c.k.owed(issue); ok && err == nil && st.state == "taken" && st.pr == pr && r.Next == "continue" {
+			c.k.ownerDone(issue) // the round from the owner's reply is done
+		}
+	}
+	if role == "developer" && pr == 0 && o.Verdict == "PR_OPENED" && r.OK && r.Next == "continue" {
+		if st, ok, err := c.k.owed(issue); ok && err == nil && st.pr == 0 {
+			c.k.ownerDone(issue) // kept with no PR known; this developer finished and opened one
+		}
 	}
 	if o.Effect == "restamp-failure" || o.Effect == "blocked" {
 		if !r.OK || r.Next == "" {
@@ -1988,6 +2240,11 @@ func (c *call) stopped(ctx context.Context, run *StageRun, o *Outcome) error {
 			return end("reason=environment issue=" + issue + pr)
 		case role == "qa" && opens(o.Message, "BLOCKED: verify: timed out after "):
 			return end("reason=verify-timeout role=qa" + pr)
+		case role == "developer" && !opens(o.Message, "BLOCKED: spec:"):
+			// A developer that stops on a pull request needs a decision before
+			// that PR goes anywhere: a later unblock alone must not send the
+			// unchanged head on to QA or the merge (#1766).
+			c.developerQuestion(ctx, run, o)
 		}
 	}
 	return end("reason=stage-blocked role=" + role)

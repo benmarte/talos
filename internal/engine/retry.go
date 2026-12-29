@@ -511,6 +511,10 @@ func personHint(a router.Action, issue int) string {
 		return "the design of " + where + " waits for its owner. Add design:approved, or design:changes and a comment"
 	case "spec-unusable":
 		return "pipeline:blocked on " + where + ", for its unusable spec. Correct the spec and remove the label"
+	case bookkeeping.HoldQuestion:
+		return "the developer stopped on " + where + " for a decision. Reply to its question there; removing labels does not move it on"
+	case bookkeeping.HoldCommentsOff:
+		return "the developer stopped on " + where + " for a decision, and comments.enabled is off, so it cannot be asked. Turn comments on; the next run asks the question there"
 	}
 	if member, ok := strings.CutPrefix(a.Hint, "design-member:"); ok {
 		if n, err := router.ParseIssue(member); err == nil {

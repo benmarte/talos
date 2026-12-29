@@ -935,6 +935,15 @@ func readParked(list []comment, t trust, headerTemplate string, answered bool) (
 			questioned = m[1]
 		}
 	}
+	if questioned == "developer" {
+		// The developer's own question: the reply below it is the decision.
+		said := replies()
+		if len(said) == 0 {
+			return Parked{}, nil
+		}
+		text, err := parkedSummary([]string{"developer"}, []string{bodies[asked]}, said)
+		return Parked{Role: "developer", Summary: text}, err
+	}
 	if questioned == "qa" {
 		var flaky []string
 		for _, line := range bodyLines(bodies[asked]) {

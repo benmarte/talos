@@ -306,6 +306,23 @@ func (f *foreground) parkUnchangedRepair(ctx context.Context, r *bookkeeping.Rou
 	return s
 }
 
+// ownerHeld keeps a pull request whose developer stopped on it for a decision
+// (#1766) from every other stage, the ready step and the merge, whatever its
+// labels say: the developer round from the owner's reply, or the owner wait.
+func (f *foreground) ownerHeld(ctx context.Context, pr, issue int) bookkeeping.Step {
+	s, held := f.keeper.OwnerHold(ctx, pr, issue)
+	if held == "" {
+		return bookkeeping.Step{}
+	}
+	if s = f.observe(ctx, s); s.Kind != bookkeeping.StepNext {
+		return s
+	}
+	if f.hold(issue, true, held) {
+		return loopNext()
+	}
+	return f.wait(ctx, router.Action{Kind: router.Wait, Reason: router.WaitOwner, Issue: issue, PR: pr, On: "pr", Hint: held})
+}
+
 // RedCheckOwed keeps its marker when verification could not start. After
 // a sleep return to routing rather than continuing with the pre-wait head.
 func (f *foreground) redOwed(ctx context.Context, pr, issue int) bookkeeping.Step {
@@ -369,6 +386,11 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 		req.PR = 0
 	}
 	if req.PR > 0 {
+		if req.Role != router.StageDeveloper {
+			if s := f.ownerHeld(ctx, req.PR, req.Issue); s.Kind != "" {
+				return s
+			}
+		}
 		if s := f.redOwed(ctx, req.PR, req.Issue); s.Kind != "" {
 			return s
 		}
@@ -1101,6 +1123,9 @@ func (f *foreground) draft(ctx context.Context, a router.Action) bookkeeping.Ste
 	}
 	if s := f.admit(ctx, a.Issue, a.PR); s.Kind != "" {
 		return s
+	}
+	if s := f.ownerHeld(ctx, a.PR, a.Issue); s.Kind != "" {
+		return f.advance(ctx, s)
 	}
 	if s, ok := f.keeper.ResumeRound(ctx, a.PR, a.Issue, true); ok {
 		return f.advance(ctx, s)

@@ -392,9 +392,23 @@ Only a person does these:
 - Merge, when `merge.auto: false`: the PR gets `pipeline:approved` and a hand-off comment; the next `sweep` closes the issue.
 - Add `skip-qa`, which waives the approval labels only, never CI or the forbidden-files check.
 - Answer a `pipeline:needs-owner` question (`next` answers `ask-owner`).
+- Answer a developer's `Design decision needed` question on its PR (see [A developer stopped on its pull request](#a-developer-stopped-on-its-pull-request)).
 - Decide the design when `gate fix-round` answers `ask-owner reason=design-decision`: reply on the PR under the `Design decision needed` comment; the next `gate fix-round` continues from the reply. See [Retries and attempt counting](#retries-and-attempt-counting).
 
 There is no switch that removes the CI gate: `gate merge` stops with `reason=ci-unverified` when `merge.required_checks` is empty (on `azure` the PR's blocking policy evaluations stand in, on `gitlab` the MR's head pipeline; see `pr-checks-required`).
+
+#### A developer stopped on its pull request
+
+When the developer ends `BLOCKED` on a pull request (its own, one it opened in that stage, or the issue's open one), the run still ends `stop reason=stage-blocked role=developer`, and Talos also:
+
+- adds `pipeline:blocked` to the issue and the PR and posts a `Design decision needed: developer blocked PR #<n>.` question on the PR, ending in `<!-- talos:needs-owner -->`, with `pipeline:needs-owner`. The question points at the developer's blocked comment on the issue; none of the developer's output is copied into it.
+- keeps the hold in `talos-owner-question.<issue>` in the git common directory, so every lane of the checkout sees it. While it is there the PR goes to no other stage, ready step or merge, whatever its labels and approvals say: a queue run holds the issue (`warn reason=issue-held ... detail=developer-question`), a targeted run ends `stop action=wait reason=owner ... hint=developer-question`.
+
+To decide, reply on the PR under that question from an account Talos trusts (the token's own account or `markers.trusted_authors`). The next run sends the developer a round with your reply; the hold ends only when Done accepts that round. Removing `pipeline:blocked` or `pipeline:needs-owner`, a CI or base sync, a comment above the question, or a reply from another author changes nothing. With no verifiable identity and no `markers.trusted_authors`, or with `markers.verify_authors: false`, no reply is taken: the PR stays held (a note says why), and a run sent to the reply by the router stops `trust-unverified ... detail=owner-reply`. A round from the reply that stops again (for example `BLOCKED: environment:`) keeps the hold, and the next run sends the developer from the same reply. The hold is on that one PR: another PR of the issue is not held by it. The hold file is local to the checkout's git directory; a driver in another clone sees only the question and `pipeline:needs-owner` on the PR, so leave that label on until the reply is in. With `comments.enabled: false` the question cannot be asked: the PR stays held (`hint=developer-question-comments-off`) until comments are on, and the next run then asks it. A question that could not be posted is asked again by the next run.
+
+`BLOCKED: spec:`, `BLOCKED: environment:`, a rate limit and a developer stop with no pull request end as before.
+
+**Blocks from before this version.** A developer that stopped before this version left no question and no hold: removing `pipeline:blocked` still routes its PR on as it is. Before unblocking such a PR, post the question yourself with `talos vcs mark-needs-owner <pr> --body-file -`, starting the text with `Design decision needed: developer blocked PR #<pr>.` exactly, then reply under it; the next run sends the developer from your reply.
 
 #### A review-blocked PR is resumed
 

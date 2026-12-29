@@ -118,6 +118,9 @@ func (f *foreground) head(ctx context.Context, pr int) (string, bookkeeping.Step
 
 func (f *foreground) merge(ctx context.Context, a router.Action) bookkeeping.Step {
 	f.stage(ctx, "merge", a.Issue, a.PR)
+	if s := f.ownerHeld(ctx, a.PR, a.Issue); s.Kind != "" {
+		return s
+	}
 	if s := f.redOwed(ctx, a.PR, a.Issue); s.Kind != "" {
 		return s
 	}
