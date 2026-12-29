@@ -518,9 +518,7 @@ func (c *Client) credential(ctx context.Context, name, endpoint string) (string,
 				token = c.output(ctx, "gh", "auth", "token", "--hostname", "github.com")
 			}
 		case "gitlab":
-			if u, err := url.Parse(endpoint); err == nil && u.Scheme == "https" && u.Host != "" {
-				token = c.output(ctx, "glab", "auth", "token", "--hostname", u.Host)
-			}
+			token = c.gitlabLogin(ctx, endpoint)
 		case "azure":
 			// Entra's DevOps resource token is not scoped to an arbitrary
 			// organization URL supplied by a checkout.
@@ -677,6 +675,19 @@ func (c *Client) output(ctx context.Context, program string, args ...string) str
 }
 
 func (c *Client) commandOutput(ctx context.Context, program string, args ...string) (string, bool) {
+	cmd := c.command(ctx, program, args...)
+	if cmd == nil {
+		return "", false
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(string(out), "\n"), true
+}
+
+// command finds program in an absolute PATH entry only; nil means none.
+func (c *Client) command(ctx context.Context, program string, args ...string) *exec.Cmd {
 	for _, dir := range filepath.SplitList(c.getenv("PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue
@@ -688,13 +699,97 @@ func (c *Client) commandOutput(ctx context.Context, program string, args ...stri
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Dir, cmd.Env, cmd.Stderr = c.opts.Dir, c.env, io.Discard
 		cmd.WaitDelay = time.Second
-		out, err := cmd.Output()
-		if err != nil {
-			return "", false
-		}
-		return strings.TrimSuffix(string(out), "\n"), true
+		return cmd
 	}
-	return "", false
+	return nil
+}
+
+// A git credential reply is a few short lines; anything larger is refused.
+const maxCredentialReply = 64 << 10
+
+var plainHost = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+
+// credentialHost is the host a stored login may be asked for: an https
+// endpoint's plain hostname. Ports, userinfo and IP literals in brackets
+// are refused; it is not known that glab matches a host with a port.
+func credentialHost(endpoint string) (string, bool) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Host != u.Hostname() || !plainHost.MatchString(u.Host) {
+		return "", false
+	}
+	return u.Host, true
+}
+
+// gitlabLogin asks glab's git credential helper (glab has no `auth token`)
+// for the endpoint host's stored token. Any doubt means no token.
+func (c *Client) gitlabLogin(ctx context.Context, endpoint string) string {
+	host, ok := credentialHost(endpoint)
+	if !ok {
+		return ""
+	}
+	cmd := c.command(ctx, "glab", "auth", "git-credential", "get")
+	if cmd == nil {
+		return ""
+	}
+	var out cappedBuffer
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=" + host + "\n\n")
+	cmd.Stdout = &out
+	if cmd.Run() != nil || out.over {
+		return ""
+	}
+	return credentialPassword(out.buf.String(), host)
+}
+
+// cappedBuffer keeps draining the helper past the cap so it cannot block,
+// but remembers that the reply was too large.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	over bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.over || b.buf.Len()+len(p) > maxCredentialReply {
+		b.over = true
+	} else {
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+// credentialPassword accepts a git credential reply only with exactly one
+// non-blank password and host and protocol lines that echo the request.
+// Blank lines may only end the reply.
+func credentialPassword(reply, host string) string {
+	if !utf8.ValidString(reply) {
+		return ""
+	}
+	lines := strings.Split(reply, "\n")
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	password, passwords := "", 0
+	for _, line := range lines {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || hasControl(line) {
+			return ""
+		}
+		switch key {
+		case "password":
+			password, passwords = value, passwords+1
+		case "host":
+			if !strings.EqualFold(value, host) {
+				return ""
+			}
+		case "protocol":
+			if value != "https" {
+				return ""
+			}
+		}
+	}
+	if passwords != 1 || strings.TrimSpace(password) == "" {
+		return ""
+	}
+	return password
 }
 
 func (c *Client) repository(ctx context.Context, name string, o *options) error {

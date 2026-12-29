@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/lanes"
@@ -321,5 +322,187 @@ func TestLaneReadsRequireCompleteLists(t *testing.T) {
 	reply += "{broken"
 	if got, err := c.MergedPRs(t.Context(), 5); err == nil || got != nil {
 		t.Fatal("partial merged history authorized branch deletion")
+	}
+}
+
+// fakeGlab installs a synthetic glab that records its argv and stdin in dir
+// and answers with reply and exit code. It never runs a real glab.
+func fakeGlab(t *testing.T, dir, body string) {
+	t.Helper()
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + dir + "/argv'\n/bin/cat > '" + dir + "/stdin'\n" + body + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "glab"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func cannedGlab(t *testing.T, dir, reply string, code int) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "reply"), []byte(reply), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fakeGlab(t, dir, "/bin/cat '"+dir+"/reply'\nexit "+fmt.Sprint(code))
+}
+
+func glabRan(t *testing.T, dir string) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(dir, "argv"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+const glabSecret = "glpat-synthetic-value"
+
+func TestGitLabLoginUsesTheCredentialHelper(t *testing.T) {
+	bin := t.TempDir()
+	cannedGlab(t, bin, "protocol=https\nhost=gitlab.example.com\nusername=oauth2\npassword="+glabSecret+"\n", 0)
+	c := client(t, `{"vcs":{"provider":"gitlab"}}`, "PATH="+bin)
+	token, err := c.credential(t.Context(), "gitlab", "https://gitlab.example.com/api/v4")
+	if err != nil || token != glabSecret {
+		t.Fatalf("token not read from the helper: %v", err)
+	}
+	argv, _ := os.ReadFile(filepath.Join(bin, "argv"))
+	stdin, _ := os.ReadFile(filepath.Join(bin, "stdin"))
+	if string(argv) != "auth\ngit-credential\nget\n" {
+		t.Fatalf("argv = %q", argv)
+	}
+	if string(stdin) != "protocol=https\nhost=gitlab.example.com\n\n" {
+		t.Fatalf("stdin = %q", stdin)
+	}
+}
+
+func TestGitLabLoginIsBoundToTheEndpointHost(t *testing.T) {
+	bin := t.TempDir()
+	cannedGlab(t, bin, "password="+glabSecret+"\n", 0)
+	c := client(t, `{"base_branch":"main","vcs":{"provider":"gitlab","repo":"group/app"}}`,
+		"PATH="+bin, "GITLAB_HOST=self.example.org")
+	var got options
+	c.connect = func(name string, o options) (adapter, error) {
+		got = o
+		return transport(func(string, []string, []byte) ([]byte, error) { return []byte("[]"), nil }), nil
+	}
+	if _, err := c.Do(t.Context(), "list-issues", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	stdin, _ := os.ReadFile(filepath.Join(bin, "stdin"))
+	if got.Token != glabSecret || got.Endpoint != "https://self.example.org" || string(stdin) != "protocol=https\nhost=self.example.org\n\n" {
+		t.Fatalf("helper not bound to the API host: endpoint %q, stdin %q", got.Endpoint, stdin)
+	}
+	for _, endpoint := range []string{
+		"", "gitlab.com", "http://gitlab.com", "ssh://gitlab.com", "https:gitlab.com", "https://",
+		"https://user@gitlab.com", "https://user:pw@gitlab.com", "https://gitlab.com:8443", "https://gitlab.com:",
+		"https://[::1]", "https://[::1]:443", "https://bad_host.example", "https://gitlab.com.", "https://-gitlab.com",
+		"https://gitlab.com%0a", "https://git lab.com", "https://gitlab.com\nhost=evil.example", "https://gitlab.com\r",
+		"https://gitlab.com%00", "https://xn--\t.com",
+	} {
+		_ = os.Remove(filepath.Join(bin, "argv"))
+		c := client(t, `{"vcs":{"provider":"gitlab"}}`, "PATH="+bin)
+		if token, err := c.credential(t.Context(), "gitlab", endpoint); token != "" || err != nil || glabRan(t, bin) {
+			t.Fatalf("%q: unsafe endpoint reached the helper (token %t, %v)", endpoint, token != "", err)
+		}
+	}
+}
+
+func TestGitLabTokenVariablesWinOverTheHelper(t *testing.T) {
+	bin := t.TempDir()
+	cannedGlab(t, bin, "password="+glabSecret+"\n", 0)
+	for _, tc := range []struct {
+		config, want string
+		env          []string
+	}{
+		{`{"vcs":{"provider":"gitlab"}}`, "chosen", []string{"GITLAB_TOKEN=chosen"}},
+		{`{"vcs":{"provider":"gitlab"}}`, "chosen", []string{"GITLAB_ACCESS_TOKEN=chosen"}},
+		{`{"vcs":{"provider":"gitlab"}}`, "chosen", []string{"OAUTH_TOKEN=chosen"}},
+		{`{"vcs":{"provider":"gitlab","token_env":"BOT"}}`, "chosen", []string{"BOT=chosen", "GITLAB_TOKEN=wrong"}},
+		{`{"vcs":{"provider":"gitlab","token_env":"BOT"}}`, "chosen", []string{"GITLAB_TOKEN=chosen"}},
+		// A named but unset variable is an identity request: no stored login.
+		{`{"vcs":{"provider":"gitlab","token_env":"BOT"}}`, "", nil},
+		{`{"vcs":{"provider":"gitlab","token_command":"echo chosen"}}`, "chosen", nil},
+	} {
+		_ = os.Remove(filepath.Join(bin, "argv"))
+		c := client(t, tc.config, append([]string{"PATH=" + bin}, tc.env...)...)
+		token, err := c.credential(t.Context(), "gitlab", "https://gitlab.com")
+		if err != nil || token != tc.want || glabRan(t, bin) {
+			t.Fatalf("%s %v: precedence broken (ran %t, %v)", tc.config, tc.env, glabRan(t, bin), err)
+		}
+	}
+}
+
+func TestGitLabHelperRepliesAreParsedStrictly(t *testing.T) {
+	pad := strings.Repeat("a", maxCredentialReply)
+	for name, tc := range map[string]struct {
+		reply string
+		code  int
+	}{
+		"no password":       {"protocol=https\nhost=gitlab.com\nusername=oauth2\n", 0},
+		"two passwords":     {"password=" + glabSecret + "\npassword=" + glabSecret + "\n", 0},
+		"empty password":    {"password=\n", 0},
+		"blank password":    {"password=  \n", 0},
+		"malformed line":    {"password=" + glabSecret + "\n" + glabSecret + "\n", 0},
+		"carriage return":   {"password=" + glabSecret + "\r\n", 0},
+		"nul":               {"password=" + glabSecret + "\x00\n", 0},
+		"control in value":  {"password=" + glabSecret + "\x01\n", 0},
+		"control elsewhere": {"username=a\tb\npassword=" + glabSecret + "\n", 0},
+		"other host":        {"protocol=https\nhost=evil.example\npassword=" + glabSecret + "\n", 0},
+		"other protocol":    {"protocol=http\nhost=gitlab.com\npassword=" + glabSecret + "\n", 0},
+		"line after blank":  {"username=oauth2\n\npassword=" + glabSecret + "\n", 0},
+		"invalid utf-8":     {"password=" + glabSecret + "\xff\n", 0},
+		"oversize":          {"username=" + pad + "\npassword=" + glabSecret + "\n", 0},
+		"non-zero exit":     {"password=" + glabSecret + "\n", 1},
+		"empty reply":       {"", 0},
+	} {
+		bin := t.TempDir()
+		cannedGlab(t, bin, tc.reply, tc.code)
+		c := client(t, `{"base_branch":"main","vcs":{"provider":"gitlab","repo":"group/app"}}`, "PATH="+bin)
+		token, err := c.credential(t.Context(), "gitlab", "https://gitlab.com")
+		if token != "" || err != nil || !glabRan(t, bin) {
+			t.Fatalf("%s: reply accepted or helper not run (token %t, %v)", name, token != "", err)
+		}
+		// The refusal reaches the adapter as no token, and nothing that
+		// fails afterwards can quote the helper's reply.
+		c.connect = func(_ string, o options) (adapter, error) {
+			if o.Token != "" {
+				t.Fatalf("%s: refused reply became a token", name)
+			}
+			return nil, failure{1, "no credential"}
+		}
+		out, err := c.Do(t.Context(), "list-issues", nil, nil)
+		if err == nil || strings.Contains(string(out)+err.Error()+fmt.Sprintf("%#v", c), glabSecret) {
+			t.Fatalf("%s: refusal leaked the reply or succeeded: %v", name, err)
+		}
+	}
+}
+
+func TestGitLabHelperTimeoutMeansNoToken(t *testing.T) {
+	bin := t.TempDir()
+	fakeGlab(t, bin, "exec /bin/sleep 30")
+	c := client(t, `{"vcs":{"provider":"gitlab"}}`, "PATH="+bin)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	token, err := c.credential(ctx, "gitlab", "https://gitlab.com")
+	if token != "" || err != nil || !glabRan(t, bin) || time.Since(start) > 10*time.Second {
+		t.Fatalf("timed-out helper gave a token or hung: %v", err)
+	}
+}
+
+func TestGitLabHelperIgnoresRelativePathEntries(t *testing.T) {
+	bin := t.TempDir()
+	cannedGlab(t, bin, "password="+glabSecret+"\n", 0)
+	c := client(t, `{"vcs":{"provider":"gitlab"}}`, "PATH=.:rel")
+	for _, dir := range []string{c.opts.Dir, filepath.Join(c.opts.Dir, "rel")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		cannedGlab(t, dir, "password=relative-value\n", 0)
+	}
+	if token, err := c.credential(t.Context(), "gitlab", "https://gitlab.com"); token != "" || err != nil || glabRan(t, c.opts.Dir) {
+		t.Fatal("a relative PATH entry supplied the helper")
+	}
+	c = client(t, `{"vcs":{"provider":"gitlab"}}`, "PATH=.:"+bin)
+	cannedGlab(t, c.opts.Dir, "password=relative-value\n", 0)
+	if token, err := c.credential(t.Context(), "gitlab", "https://gitlab.com"); token != glabSecret || err != nil || glabRan(t, c.opts.Dir) {
+		t.Fatal("the absolute PATH entry's helper was not the one run")
 	}
 }
