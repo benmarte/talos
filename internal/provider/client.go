@@ -139,6 +139,13 @@ type Client struct {
 
 var _ lanes.Provider = (*Client)(nil)
 
+// MirrorIssues hands the board's add to GitHub's create-issue, which calls it
+// for a new pipeline issue when board.enabled and board.project_number are
+// set (#1770). Call it once, before the client is shared; nil unwires it.
+func (c *Client) MirrorIssues(add func(ctx context.Context, issue int, labels []string) error) {
+	c.opts.BoardAdd = add
+}
+
 func (c *Client) String() string   { return "provider.Client{...}" }
 func (c *Client) GoString() string { return c.String() }
 

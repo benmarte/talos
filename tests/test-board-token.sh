@@ -32,7 +32,7 @@ case "$*" in
   *user\(login*) echo '{"data":{"user":{"projectV2":{"id":"PVT_1"}}}}' ;;
   *fields\(first*) echo '{"data":{"node":{"fields":{"nodes":[{"id":"F1","name":"Status","options":[{"id":"O2","name":"In review"}]}]}}}}' ;;
   *items\(first*) echo '{"data":{"node":{"items":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}' ;;
-  *addProjectV2Item*) echo '{"data":{"addProjectV2ItemByContentId":{"item":{"id":"ITEM7"}}}}' ;;
+  *addProjectV2Item*) echo '{"data":{"addProjectV2ItemById":{"item":{"id":"ITEM7"}}}}' ;;
   *) echo '{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"ITEM7"}}}}' ;;
 esac
 CURLSHIM

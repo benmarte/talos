@@ -58,10 +58,14 @@ func fixture(t *testing.T, text string, extra ...string) *Board {
 
 type recorder struct {
 	calls [][]string
+	repo  string // resolve-repo's answer; empty: none
 }
 
 func (p *recorder) Do(_ context.Context, op string, args []string, _ []byte) ([]byte, error) {
 	p.calls = append(p.calls, append([]string{op}, args...))
+	if op == "resolve-repo" && p.repo != "" {
+		return []byte(p.repo + "\n"), nil
+	}
 	return nil, nil
 }
 
@@ -138,7 +142,7 @@ func page(nodes, info string) string {
 const (
 	lastPage = `{"hasNextPage":false}`
 	matching = `[{"id":"M","project":{"id":"P"}}]`
-	added    = `{"data":{"addProjectV2ItemByContentId":{"item":{"id":"M","project":{"id":"P"},"content":{"id":"I"}}}}}`
+	added    = `{"data":{"addProjectV2ItemById":{"item":{"id":"M","project":{"id":"P"},"content":{"id":"I"}}}}}`
 	moved    = `{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"M","project":{"id":"P"},"content":{"id":"I"},"fieldValueByName":{"field":{"id":"F"},"optionId":"O"}}}}}`
 )
 
@@ -170,7 +174,7 @@ func TestGitHubMove(t *testing.T) {
 			}
 			return response(page("[]", lastPage))
 		case 3:
-			if !strings.Contains(q.Query, "addProjectV2ItemByContentId") || v["project"] != "P" || v["issue"] != "I" {
+			if !strings.Contains(q.Query, "addProjectV2ItemById") || v["project"] != "P" || v["issue"] != "I" {
 				t.Fatal(v)
 			}
 			return response(added)
@@ -268,7 +272,7 @@ func TestGitHubTransientAnswers(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch {
-				case strings.Contains(q.Query, "addProjectV2ItemByContentId"):
+				case strings.Contains(q.Query, "addProjectV2ItemById"):
 					asked += "a"
 				case strings.Contains(q.Query, "updateProjectV2ItemFieldValue"):
 					asked += "s"
@@ -492,20 +496,20 @@ func TestGitHubErrorCategories(t *testing.T) {
 		data       bool
 		want, hint string // hint empty when none is printed
 	}{
-		{"project full", `[{"message":"The project has reached the maximum number of items.` + secret + `","path":["addProjectV2ItemByContentId"]}]`, true,
-			"errors=project-full path=addProjectV2ItemByContentId partial-data (operation=add-item)", "at its item limit"},
+		{"project full", `[{"message":"The project has reached the maximum number of items.` + secret + `","path":["addProjectV2ItemById"]}]`, true,
+			"errors=project-full path=addProjectV2ItemById partial-data (operation=add-item)", "at its item limit"},
 		{"project full typed", `[{"type":"UNPROCESSABLE","message":"Item limit reached.` + secret + `"}]`, false,
 			"errors=project-full (operation=add-item)", "archive or delete items"},
-		{"token cannot see project", `[{"message":"Resource not accessible by personal access token` + secret + `","path":["addProjectV2ItemByContentId"]}]`, false,
-			"errors=project-access path=addProjectV2ItemByContentId (operation=add-item)", "project scope"},
+		{"token cannot see project", `[{"message":"Resource not accessible by personal access token` + secret + `","path":["addProjectV2ItemById"]}]`, false,
+			"errors=project-access path=addProjectV2ItemById (operation=add-item)", "project scope"},
 		{"read:project scope", `[{"message":"needs read:project` + secret + `"}]`, true,
 			"errors=project-access partial-data (operation=add-item)", "project scope"},
-		{"issue gone", `[{"type":"NOT_FOUND","message":"Could not resolve to a node.` + secret + `","path":["addProjectV2ItemByContentId"]}]`, false,
-			"errors=content-gone path=addProjectV2ItemByContentId (operation=add-item)", "transferred or deleted"},
+		{"issue gone", `[{"type":"NOT_FOUND","message":"Could not resolve to a node.` + secret + `","path":["addProjectV2ItemById"]}]`, false,
+			"errors=content-gone path=addProjectV2ItemById (operation=add-item)", "transferred or deleted"},
 		{"read not found is unchanged", `[{"type":"NOT_FOUND","message":"x` + secret + `","path":["repositoryOwner","projectV2"]}]`, false,
 			"owner, project, repository or issue not found (operation=add-item)", ""},
-		{"unknown untyped", `[{"message":"Something else.` + secret + `","path":["addProjectV2ItemByContentId"]}]`, true,
-			"errors=untyped path=addProjectV2ItemByContentId partial-data (operation=add-item)", "board.project_number"},
+		{"unknown untyped", `[{"message":"Something else.` + secret + `","path":["addProjectV2ItemById"]}]`, true,
+			"errors=untyped path=addProjectV2ItemById partial-data (operation=add-item)", "board.project_number"},
 		{"unknown typed has no hint", `[{"type":"INTERNAL","message":"x` + secret + `"}]`, false, "errors=INTERNAL (operation=add-item)", ""},
 		{"one unknown error keeps the readback", `[{"message":"maximum number of items` + secret + `"},{"message":"other` + secret + `"}]`, false,
 			"errors=project-full,untyped (operation=add-item)", "at its item limit"},
@@ -541,10 +545,10 @@ func TestGitHubAmbiguousAddIsReadBack(t *testing.T) {
 	const (
 		secret  = `"message":"private-repo-name ghp_fixture"`
 		empty   = `{"hasNextPage":false}`
-		partial = `{"errors":[{` + secret + `,"path":["addProjectV2ItemByContentId"]}],"data":{"addProjectV2ItemByContentId":{"item":{"id":"M","project":{"id":"P"},"content":{"id":"I"}}}}}`
-		noData  = `{"data":null,"errors":[{` + secret + `,"path":["addProjectV2ItemByContentId"]}]}`
+		partial = `{"errors":[{` + secret + `,"path":["addProjectV2ItemById"]}],"data":{"addProjectV2ItemById":{"item":{"id":"M","project":{"id":"P"},"content":{"id":"I"}}}}}`
+		noData  = `{"data":null,"errors":[{` + secret + `,"path":["addProjectV2ItemById"]}]}`
 		gone    = `{"data":null,"errors":[{"message":"` + gaveUp + ` ghp_fixture"}]}`
-		full    = `{"data":null,"errors":[{"message":"maximum number of items ghp_fixture","path":["addProjectV2ItemByContentId"]}]}`
+		full    = `{"data":null,"errors":[{"message":"maximum number of items ghp_fixture","path":["addProjectV2ItemById"]}]}`
 		limited = `{"data":null,"errors":[{"type":"RATE_LIMITED",` + secret + `}]}`
 		denied  = `{"data":null,"errors":[{"type":"FORBIDDEN",` + secret + `}]}`
 	)
@@ -560,12 +564,12 @@ func TestGitHubAmbiguousAddIsReadBack(t *testing.T) {
 		{"GitHub gave up, card found", "rars", []string{missing, gone, found, moved}, ""},
 		{"lost response, card found", "rars", []string{missing, "", found, moved}, ""},
 		{"card found already in its column", "rar", []string{missing, partial, page(`[{"id":"M","project":{"id":"P"},"fieldValueByName":{"field":{"id":"F"},"optionId":"O"}}]`, empty)}, ""},
-		{"card not found", "rar", []string{missing, partial, missing}, "errors=untyped path=addProjectV2ItemByContentId partial-data (operation=add-item); hint: check board.project_number"},
+		{"card not found", "rar", []string{missing, partial, missing}, "errors=untyped path=addProjectV2ItemById partial-data (operation=add-item); hint: check board.project_number"},
 		{"readback incomplete", "rar", []string{missing, partial, page("[]", `{}`)}, "partial-data (operation=add-item)"},
-		{"readback refused", "rar", []string{missing, noData, `{"data":null,"errors":[{"type":"INTERNAL",` + secret + `}]}`}, "errors=untyped path=addProjectV2ItemByContentId (operation=add-item)"},
+		{"readback refused", "rar", []string{missing, noData, `{"data":null,"errors":[{"type":"INTERNAL",` + secret + `}]}`}, "errors=untyped path=addProjectV2ItemById (operation=add-item)"},
 		{"card on another project", "rar", []string{missing, noData, page(`[{"id":"M","project":{"id":"Z"}}]`, empty)}, "(operation=add-item)"},
 		{"another card than the receipt", "rar", []string{missing, partial, page(`[{"id":"N","project":{"id":"P"}}]`, empty)}, "(operation=add-item)"},
-		{"project full is still read back", "rar", []string{missing, full, missing}, "errors=project-full path=addProjectV2ItemByContentId (operation=add-item); hint: the project is at its item limit"},
+		{"project full is still read back", "rar", []string{missing, full, missing}, "errors=project-full path=addProjectV2ItemById (operation=add-item); hint: the project is at its item limit"},
 		{"project full, card found after all", "rars", []string{missing, full, found, moved}, ""},
 		{"rate limit is not read back", "ra", []string{missing, limited}, "rate limited (operation=add-item)"},
 		{"refusal is not read back", "ra", []string{missing, denied}, "refused access (operation=add-item)"},
@@ -583,7 +587,7 @@ func TestGitHubAmbiguousAddIsReadBack(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch {
-				case strings.Contains(q.Query, "addProjectV2ItemByContentId"):
+				case strings.Contains(q.Query, "addProjectV2ItemById"):
 					adds++
 					asked += "a"
 					if strings.HasPrefix(tc.answers[len(asked)-1:], "x") {

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/benmarte/talos/internal/board"
 	"github.com/benmarte/talos/internal/engine"
 	"github.com/benmarte/talos/internal/provider"
 	"github.com/benmarte/talos/internal/review"
@@ -51,7 +52,18 @@ func runVCS(ctx context.Context, args []string, stdin *os.File, stdout, stderr i
 			client = e.Gate
 		}
 	} else {
-		client, err = provider.Open(ctx, dir, env, cfg)
+		var p *provider.Client
+		if p, err = provider.Open(ctx, dir, env, cfg); err == nil {
+			client = p
+			if verb == "create-issue" {
+				// A new pipeline issue goes on the project board (#1770).
+				// A board that cannot be opened leaves create-issue's
+				// warn cause=board-unavailable; the issue is created anyway.
+				if b, boardErr := board.New(dir, env, cfg, p); boardErr == nil {
+					p.MirrorIssues(b.AddIssue)
+				}
+			}
+		}
 	}
 	if err != nil {
 		return vcsFailure(stderr, err)

@@ -1312,20 +1312,43 @@ func (r *run) quietly(fn func()) {
 	r.stdout = outer
 }
 
-// boardNotice reports that a new pipeline issue is not on the project board:
-// adding it there is the work of the board code, not of this package.
+// boardNotice puts a new pipeline issue on the project board through the
+// board code the caller wired in (#1770); the move itself is not this
+// package's work. A board that could not take it never fails the verb: it is
+// one `warn reason=board-add-failed issue=N cause=<word>` line, the cause a
+// fixed word (board-unavailable when no board code was wired in).
 func (r *run) boardNotice(n string, labels []string) {
 	if n == "" || strings.EqualFold(r.cfg("board.enabled"), "false") || r.cfg("board.project_number") == "" {
 		return
 	}
-	for _, label := range labels {
+	if !slices.ContainsFunc(labels, func(label string) bool {
 		switch label {
 		case "pipeline:blocked", "pipeline:dev", "pipeline:confirmed", "pipeline:ready":
-			r.warnf("warn reason=board-add-failed issue=%s", n)
+			return true
+		}
+		return false
+	}) {
+		return
+	}
+	cause := "board-unavailable"
+	if issue, err := strconv.Atoi(n); err != nil || issue <= 0 {
+		cause = "unverified"
+	} else if r.a.boardAdd != nil {
+		err := r.a.boardAdd(r.ctx, issue, slices.Clone(labels))
+		if err == nil {
 			return
 		}
+		cause = "unverified"
+		var named interface{ Cause() string }
+		if errors.As(err, &named) && causeWord.MatchString(named.Cause()) {
+			cause = named.Cause()
+		}
 	}
+	r.warnf("warn reason=board-add-failed issue=%s cause=%s", n, cause)
 }
+
+// causeWord is the shape of a cause that may be printed: a fixed word.
+var causeWord = regexp.MustCompile(`^[a-z][a-z-]{0,39}$`)
 
 // postSection publishes the latest trusted PM spec with the new section.
 func (r *run) postSection() error {

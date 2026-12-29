@@ -167,7 +167,7 @@ assert_eq 4 "$items_calls6" "pipeline-status: page 1 is processed normally under
 : > "$CURL_LOG"
 export CURL_ARGV_LOG="$SANDBOX/curl.argv.log"; : > "$CURL_ARGV_LOG"
 NO_MATCH_PAGE='{"data":{"node":{"items":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}'
-ADD_RESP='{"data":{"addProjectV2ItemByContentId":{"item":{"id":"ITEM_251"}}}}'
+ADD_RESP='{"data":{"addProjectV2ItemById":{"item":{"id":"ITEM_251"}}}}'
 printf '%s\n' "$USER_RESP" "$FIELDS_RESP" "$NO_MATCH_PAGE" '{"node_id":"I_NODE_251"}' "$ADD_RESP" "$UPDATE_RESP" > "$CURL_QUEUE"
 
 out="$(bash "$STATUS" 251 "In review" 2>"$SANDBOX/err6b.txt")"

@@ -32,7 +32,7 @@ const lookup = `query Board($owner:String!, $project:Int!, $org:String!, $repo:S
 }`
 
 const addItem = `mutation Add($project:ID!, $issue:ID!) {
-  addProjectV2ItemByContentId(input:{projectId:$project, contentId:$issue}) {
+  addProjectV2ItemById(input:{projectId:$project, contentId:$issue}) {
     item { id project { id } content { ... on Issue { id } } }
   }
 }`
@@ -59,7 +59,7 @@ type item struct {
 }
 
 type discovery struct {
-	RepositoryOwner struct {
+	RepositoryOwner *struct { // null when board.owner names no user or organization
 		ProjectV2 struct {
 			ID     string
 			Number int64
@@ -91,7 +91,7 @@ func (b *Board) denied() error {
 	vcs, _ := b.cfg.Get("vcs.token_command")
 	board, _ := b.cfg.Get("board.token_command")
 	if vcs != "" && board == "" {
-		return fmt.Errorf("%w: reason=board-token-needed", errDenied)
+		return because(CauseTokenNeeded, fmt.Errorf("%w: reason=board-token-needed", errDenied))
 	}
 	return errDenied
 }
@@ -141,7 +141,7 @@ var shapes = []shape{
 		// transferred, deleted or removed in between.
 		category: "content-gone",
 		kind:     "NOT_FOUND",
-		path:     "addProjectV2ItemByContentId",
+		path:     "addProjectV2ItemById",
 		hint:     "the issue or project no longer resolves (transferred or deleted); check the issue and board.project_number",
 	},
 }
@@ -168,7 +168,7 @@ func classify(e graphqlError) *shape {
 
 // answerError is a refused answer in fixed words. The hint follows the
 // operation name, so it is printed by during, not by Error.
-type answerError struct{ text, hint string }
+type answerError struct{ text, hint, category string }
 
 func (e *answerError) Error() string { return e.text }
 
@@ -191,7 +191,7 @@ func unverified(refused []graphqlError, data bool) error {
 		case e.Type == "RATE_LIMITED":
 			return errRateLimited
 		case e.Type == "NOT_FOUND" && known[i] == nil:
-			return errors.New("board: GraphQL response unverified: owner, project, repository or issue not found")
+			return because(notFound(e.Path), errors.New("board: GraphQL response unverified: owner, project, repository or issue not found"))
 		}
 		transient = transient && e.Type == "" && strings.HasPrefix(e.Message, gaveUp)
 	}
@@ -209,7 +209,7 @@ func unverified(refused []graphqlError, data bool) error {
 		case known[i] != nil:
 			kind = known[i].category
 			if answer.hint == "" {
-				answer.hint = known[i].hint
+				answer.hint, answer.category = known[i].hint, known[i].category
 			}
 		case schemaWord.MatchString(e.Type):
 			kind = e.Type
@@ -242,6 +242,26 @@ func unverified(refused []graphqlError, data bool) error {
 }
 
 var schemaWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// notFound names what a NOT_FOUND error's path in the lookup points at.
+func notFound(path []any) string {
+	at := make([]string, 0, 2)
+	for _, part := range path[:min(len(path), 2)] {
+		s, _ := part.(string)
+		at = append(at, s)
+	}
+	switch strings.Join(at, ".") {
+	case "repositoryOwner":
+		return CauseOwner
+	case "repositoryOwner.projectV2":
+		return CauseProject
+	case "repository":
+		return CauseRepoHidden
+	case "repository.issue":
+		return CauseIssue
+	}
+	return CauseUnverified
+}
 
 // during names the board operation that failed, keeping the error itself, and
 // then the fixed hint of a recognized or untyped GitHub error.
@@ -338,16 +358,27 @@ func (b *Board) locate(ctx context.Context, auth string, target map[string]any, 
 		if err != nil {
 			return place{}, err
 		}
+		// One fixed text, but each check names its own cause (#1770).
+		unseen := func(cause string) (place, error) {
+			return place{}, because(cause, errors.New("board: project, single-select field or issue unverified"))
+		}
+		if data.RepositoryOwner == nil {
+			return unseen(CauseOwner)
+		}
 		project, issue := data.RepositoryOwner.ProjectV2, data.Repository.Issue
-		if project.Number != b.project || !valid(project.ID) || project.Field.Name != vars["field"] || !valid(project.Field.ID) || project.Field.Options == nil ||
-			!strings.EqualFold(data.Repository.NameWithOwner, slug) || issue.Number != vars["number"] || !valid(issue.ID) {
-			return refuse("project, single-select field or issue unverified")
+		switch {
+		case project.Number != b.project || !valid(project.ID):
+			return unseen(CauseProject)
+		case project.Field.Name != vars["field"] || !valid(project.Field.ID) || project.Field.Options == nil:
+			return unseen(CauseField)
+		case !strings.EqualFold(data.Repository.NameWithOwner, slug) || issue.Number != vars["number"] || !valid(issue.ID):
+			return unseen(CauseIssue)
 		}
 		var option string
 		for _, opt := range project.Field.Options {
 			if opt.Name == status {
 				if option != "" || !valid(opt.ID) {
-					return refuse("invalid or ambiguous status option")
+					return place{}, because(CauseField, errors.New("board: invalid or ambiguous status option"))
 				}
 				option = opt.ID
 			}
@@ -382,12 +413,43 @@ func (b *Board) locate(ctx context.Context, auth string, target map[string]any, 
 	}
 }
 
+// errRepository is the one text for a repository Talos cannot name. The
+// provider's own refusal is not kept: it adds nothing the cause does not say.
+var errRepository = errors.New("board: cannot resolve the repository; set vcs.repo (PIPELINE_REPO) or use a github.com origin")
+
+// target names the project owner and the repository of a GitHub move, the
+// same for a dry run, a status update and create-issue's board add (#1770).
+// The repository is the provider's resolve-repo, never a second parser:
+// vcs.repo (PIPELINE_REPO) as configured, else the origin remote when it is a
+// github.com repository, read by git in the checkout, linked worktrees
+// included. The owner is board.owner (PIPELINE_BOARD_OWNER), which may name a
+// user or an organization other than the repository's, else the repository's
+// owner. It reads no network and no credential.
+func (b *Board) target(ctx context.Context) (owner, slug string, err error) {
+	raw, configured := b.cfg.Get("board.owner")
+	owner, ok := raw.(string)
+	if configured && !ok || owner != "" && !githubPart.MatchString(owner) {
+		return "", "", because(CauseConfig, errConfig)
+	}
+	out, err := b.client.Do(ctx, "resolve-repo", nil, nil)
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	slug = strings.TrimSuffix(string(out), "\n")
+	org, repo, found := strings.Cut(slug, "/")
+	if err != nil || !found || !githubPart.MatchString(org) || !githubPart.MatchString(repo) {
+		return "", "", because(CauseRepository, errRepository)
+	}
+	if owner == "" {
+		owner = org
+	}
+	return owner, slug, nil
+}
+
 func (b *Board) github(ctx context.Context, number int, status string) error {
-	owner, configured := b.cfg.Get("board.owner")
 	field, _ := b.cfg.Get("board.status_field")
-	ownerName, ownerOK := owner.(string)
 	fieldName, fieldOK := field.(string)
-	if configured && !ownerOK || !fieldOK || !valid(fieldName) {
+	if !fieldOK || !valid(fieldName) {
 		return errConfig
 	}
 	if raw, set := b.cfg.Get("board.status_map"); set {
@@ -402,21 +464,17 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 			}
 		}
 	}
-	out, err := b.client.Do(ctx, "resolve-repo", nil, nil)
+	ownerName, slug, err := b.target(ctx)
 	if err != nil {
 		return err
 	}
-	slug := strings.TrimSuffix(string(out), "\n")
 	org, repo, _ := strings.Cut(slug, "/")
-	if ownerName == "" {
-		ownerName = org
-	}
-	if !valid(org) || !valid(repo) || strings.Contains(repo, "/") || !valid(ownerName) {
-		return errors.New("board: cannot resolve repository or owner")
-	}
 	token, err := b.client.BoardToken(ctx)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return because(CauseToken, err)
 	}
 	auth := "Bearer " + token
 	target := map[string]any{"owner": ownerName, "project": b.project, "field": fieldName, "org": org, "repo": repo, "number": number}
@@ -427,9 +485,9 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 	if at.item.ID == "" {
 		// Even a board missing an option should receive the issue in its
 		// default column.
-		var added struct{ AddProjectV2ItemByContentID struct{ Item item } }
+		var added struct{ AddProjectV2ItemByID struct{ Item item } }
 		err := b.graphql(ctx, auth, addItem, map[string]any{"project": at.project, "issue": at.issue}, &added)
-		got := added.AddProjectV2ItemByContentID.Item
+		got := added.AddProjectV2ItemByID.Item
 		if err == nil && (!valid(got.ID) || got.Project.ID != at.project || got.Content.ID != at.issue) {
 			err = errors.New("board: unverified item addition")
 		}

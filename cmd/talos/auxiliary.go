@@ -129,7 +129,8 @@ func runBoard(ctx context.Context, args []string, out, diag io.Writer) int {
 		err = b.Status(ctx, issue, pos[1], dry, state, out, diag)
 	}
 	if err != nil {
-		fmt.Fprintln(diag, "board:", err)
+		// The cause is a fixed word, as in create-issue's warn (#1770).
+		fmt.Fprintf(diag, "board: %v (cause=%s)\n", err, board.Cause(err))
 		return 1
 	}
 	return 0

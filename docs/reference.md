@@ -2175,6 +2175,36 @@ A GraphQL error Talos recognizes is named by a fixed category in `errors=`, foll
 
 A board failure is one `warn reason=board-failed`, and the run goes on.
 
+**Which repository and owner (#1770).** `talos board`, its `--dry-run`, the pipeline's moves and the board add after `create-issue` all resolve the target the same way, the way `talos vcs resolve-repo` does:
+
+- Repository: `vcs.repo` (`PIPELINE_REPO`) as configured. Otherwise it is the `origin` remote of the checkout, read by `git remote get-url origin`. That includes a linked worktree, whose origin lives in the main checkout's config; an inherited `GIT_DIR` or `GIT_COMMON_DIR` is ignored. The origin counts only when its host is `github.com` (or `ssh.github.com`) and its path is exactly `owner/name`: `git@github.com:o/r.git`, `ssh://git@github.com/o/r`, `ssh://git@ssh.github.com:443/o/r.git`, `https://github.com/o/r` with or without `.git`, or with a login in the URL (never printed). Talos never guesses. Any other host, no origin, or an unreadable URL skips the board update.
+- Owner: `board.owner` (`PIPELINE_BOARD_OWNER`), a user or an organization, which may differ from the repository's owner (a personal project for an organization's repository, or the reverse). Unset, it is the repository's owner. `PIPELINE_BOARD_OWNER` alone never names a repository.
+
+A dry run reads only these settings and the origin remote. It sends no request, asks for no credential and claims nothing. It prints the `item-add`/`item-edit` it would make. When the repository cannot be resolved, it prints `pipeline-status: board update skipped cause=repository-unresolved; set vcs.repo (PIPELINE_REPO) or use a github.com origin` on stderr and exits 0. A disabled board (`board.enabled: false`, or no `board.project_number`) stays a silent no-op, as before.
+
+**`create-issue` and the board.** With `board.enabled` and `board.project_number`, a new issue labelled `pipeline:ready`, `pipeline:dev`, `pipeline:confirmed` or `pipeline:blocked` is added to the project and gets the matching status. When that fails, the issue is still created, its URL is still printed, and the exit status is still 0. Stderr gets one line, `warn reason=board-add-failed issue=<n> cause=<cause>`. The prefix is the same as before, so a parser matching `warn reason=board-add-failed issue=<n>` as a prefix still works. The cause is one fixed word, never GitHub's text, a token, a URL or a path:
+
+| Cause | Meaning and what to do |
+|---|---|
+| `repository-unresolved` | No `vcs.repo`/`PIPELINE_REPO` and no usable github.com origin. Set `vcs.repo` |
+| `config-invalid` | A board setting Talos cannot use, such as an invalid `board.owner` or `board.status_field` |
+| `token-unavailable` | No board credential: `board.token_command` failed (`reason=board-token-command-failed`), there is no token or `gh` login, or the context is read-only |
+| `board-token-needed` | GitHub refused the `vcs.token_command` token. Set `board.token_command` ([A board owned by a personal account](#a-board-owned-by-a-personal-account)) |
+| `access-denied` | GitHub refused the board credential. Check its `project` scope, and `repo` for a private repository |
+| `owner-not-found` | `board.owner` names no user or organization |
+| `project-not-found` | That owner has no project `board.project_number` the credential can see |
+| `repository-not-found` | The board credential cannot see the resolved repository |
+| `issue-not-found` | The issue is not in the resolved repository |
+| `field-or-option-missing` | No single-select `board.status_field`, or no option for the status (after `status_map`). An add that succeeded keeps the card in the default column |
+| `project-full`, `project-access`, `content-gone` | The categories above |
+| `rate-limited` | GitHub's rate limit. Move the card later with `talos board <n> <status>` |
+| `provider-unavailable` | GitHub did not finish the request. Try again later |
+| `cancelled` | The run ended first |
+| `board-unavailable` | No board code was wired into this client (not expected from `talos vcs` or a run) |
+| `unverified` | Anything else. The outcome is unknown, so check the project |
+
+A live `talos board <n> <status>` that fails exits 1 with its fixed error text and the same word: `board: <error> (cause=<cause>)`.
+
 ```json
 { "board": { "enabled": true, "project_number": 4, "owner": "myorg",
              "status_map": { "Blocked": "Needs attention" } } }

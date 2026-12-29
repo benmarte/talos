@@ -78,18 +78,17 @@ func (b *Board) Status(ctx context.Context, issue int, status string, dry, state
 		return nil
 	}
 	if dry {
-		slug, _ := b.cfg.Text("vcs.repo")
-		owner, _ := b.cfg.Text("board.owner")
-		if owner == "" {
-			owner, _, _ = strings.Cut(slug, "/")
-		}
-		org, repo, found := strings.Cut(slug, "/")
-		if !found || !githubPart.MatchString(org) || !githubPart.MatchString(repo) || !githubPart.MatchString(owner) {
-			fmt.Fprintln(diag, "pipeline-status: board.owner or repository not set; skipping")
+		// The same owner and repository as a live move (#1770): a local read
+		// of the settings and the origin remote, no request, no credential.
+		owner, slug, err := b.target(ctx)
+		if cause := Cause(err); cause == CauseRepository {
+			fmt.Fprintf(diag, "pipeline-status: board update skipped cause=%s; set vcs.repo (PIPELINE_REPO) or use a github.com origin\n", cause)
 			return nil
+		} else if err != nil {
+			return err
 		}
 		if b.host == "github-api" {
-			fmt.Fprintf(out, "[dry-run] token-graphql: addProjectV2ItemByContentId for https://github.com/%s/issues/%d\n", slug, issue)
+			fmt.Fprintf(out, "[dry-run] token-graphql: addProjectV2ItemById for https://github.com/%s/issues/%d\n", slug, issue)
 			fmt.Fprintln(out, "[dry-run] token-graphql: updateProjectV2ItemFieldValue project=<project-id> item=<item-id> field=<field-id> option=<option-id>")
 			fmt.Fprintf(out, "#%d → %s (dry-run via token-graphql)\n", issue, status)
 			return nil

@@ -83,6 +83,8 @@ func Open(ctx context.Context, dir string, env []string, c *config.Config, warn 
 	if err != nil {
 		return nil, err
 	}
+	// A pipeline issue the pipeline creates goes on the board (#1770).
+	e.Provider.MirrorIssues(e.Board.AddIssue)
 	git := landing.GitCLI{Dir: dir, Env: gitEnv}
 	e.Base, _ = c.Text("base_branch")
 	if e.Base == "" && gitErr == nil {

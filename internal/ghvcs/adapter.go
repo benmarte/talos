@@ -53,6 +53,11 @@ type Options struct {
 	Dir, Repo, Base, Org, Project, Endpoint, Token string
 	Env                                            []string
 	Client                                         *http.Client
+	// BoardAdd puts an issue create-issue just made on the project board,
+	// its status from the labels (#1770). The board code supplies it; nil
+	// means no board is wired. A non-nil error may name its cause through
+	// a Cause() string method.
+	BoardAdd func(ctx context.Context, issue int, labels []string) error
 }
 
 // Adapter runs verbs against one GitHub repository. It is safe for concurrent
@@ -68,6 +73,7 @@ type Adapter struct {
 	env             map[string]string
 	environ         []string
 	client          *http.Client
+	boardAdd        func(context.Context, int, []string) error
 }
 
 const (
@@ -177,12 +183,13 @@ func New(opts Options) (*Adapter, error) {
 		source = os.Environ()
 	}
 	a := &Adapter{
-		dir:     opts.Dir,
-		repo:    opts.Repo,
-		base:    opts.Base,
-		token:   opts.Token,
-		env:     make(map[string]string, len(source)),
-		environ: append([]string{}, source...),
+		dir:      opts.Dir,
+		repo:     opts.Repo,
+		base:     opts.Base,
+		token:    opts.Token,
+		boardAdd: opts.BoardAdd,
+		env:      make(map[string]string, len(source)),
+		environ:  append([]string{}, source...),
 	}
 	for _, pair := range source {
 		if name, value, ok := strings.Cut(pair, "="); ok && name != "" {

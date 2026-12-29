@@ -786,7 +786,8 @@ func TestDiagnosticsOfASuccess(t *testing.T) {
 	if err != nil || string(out) != "https://github.com/acme/widget/issues/7\n" {
 		t.Fatalf("%q, %v", out, err)
 	}
-	if said.String() != "warn reason=board-add-failed issue=7\n" {
+	// No board code wired in (#1770): the issue stands, the warn says why.
+	if said.String() != "warn reason=board-add-failed issue=7 cause=board-unavailable\n" {
 		t.Errorf("diagnostics %q", said.String())
 	}
 	if want := `{"title": "a title", "body": "one\ntwo\n", "labels": ["pipeline:ready"]}`; f.seen[0].body != want {

@@ -181,7 +181,13 @@ func (b *Board) move(ctx context.Context, issue int, status string, result *azur
 
 // AddIssue mirrors a newly created GitHub issue only when its labels put it in
 // the pipeline. Blocked outranks development, which in turn outranks ready.
+// A non-nil error names its cause with a Cause() string method (#1770).
 func (b *Board) AddIssue(ctx context.Context, issue int, labels []string) error {
+	err := b.addIssue(ctx, issue, labels)
+	return because(Cause(err), err)
+}
+
+func (b *Board) addIssue(ctx context.Context, issue int, labels []string) error {
 	if !b.active || b.host == "azure" {
 		return nil
 	}
