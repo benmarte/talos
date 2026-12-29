@@ -481,6 +481,8 @@ def cmd_guard(a):
 
 # ── seed and corpus ───────────────────────────────────────────────────────────
 
+# The seed's one test command, for CI and the full `verify` run alike.
+FULL_SUITE = "python3 -m unittest discover -s tests -t ."
 CHECKOUT_ACTION = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0"
 
 WORKFLOW = """name: test
@@ -499,15 +501,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Unit tests
-        run: python3 -m unittest discover -s tests -t .
-""" % CHECKOUT_ACTION
+        run: %s
+""" % (CHECKOUT_ACTION, FULL_SUITE)
+
+
+# QA, the red and frozen runs and the developer's targeted runs name one test
+# file. Appended to FULL_SUITE, a file becomes discover's start directory, which
+# unittest refuses ("Start directory is not importable"), so a test file runs
+# through this entry instead: unittest by path, from the repo root. An import
+# error, a failing test or a file with no test still exits non-zero.
+# A criterion's case is labelled with its id, as the developer is told: in
+# `unittest -v` that is a method named test_ac<n>_... (`test_ac1_empty (...) ...
+# ok`) or a docstring whose first line starts with AC<n> (`AC1 ... ok`). A skip
+# or an expected failure is no result; ERROR and an unexpected success fail.
+_CASE = r"^(test_[Aa][Cc]{n}(_[A-Za-z0-9_]*)? [(].*[)]|AC{n}([^0-9].*)?) [.][.][.] "
+TARGETED = {"match": "tests/**/*.py", "run": "python3 -m unittest -v {file}",
+            "pass": _CASE + "ok$", "fail": _CASE + "(FAIL|ERROR|unexpected success)$"}
 
 
 def repo_config():
     return {
         "vcs": {"provider": "github"},
         "base_branch": "main",
-        "verify": {"commands": ["python3 -m unittest discover -s tests -t ."], "qa_mode": "local"},
+        "verify": {"commands": [FULL_SUITE], "qa_mode": "local", "targeted_commands": [TARGETED]},
         "merge": {"required_checks": ["test"], "queue": "talos", "queue_lock": "remote", "queue_ci": "pr"},
         "roles": {"designer": False, "planner": False, "adversarial": False},
         "docs": {"paths": ["README.md"]},
@@ -548,12 +564,22 @@ TASKS = [
 ]
 
 
+# What a task relies on that another task adds. Lanes run the tasks in
+# parallel, so none may assume another is merged: the shared format is stated.
+CONTEXT = {
+    "T05": ("An exported document is the JSON that `export_json` (T04) writes: an object of note id to "
+            "`{\"title\": <string>, \"body\": <string>}`. T04 may not be merged yet, so build test "
+            "documents with `json.dumps` and do not depend on `notes/export.py`."),
+}
+
+
 def task_body(tid, module, title, rule):
-    return ("## Summary\n\n%s\n\nPut the function in `notes/%s.py`. Use only the standard library.\n\n"
+    context = "\n\n" + CONTEXT[tid] if tid in CONTEXT else ""
+    return ("## Summary\n\n%s%s\n\nPut the function in `notes/%s.py`. Use only the standard library.\n\n"
             "## Acceptance criteria\n\n- [ ] AC1. %s (test) `tests/test_%s.py`\n"
             "- [ ] AC2. Existing tests still pass and no other module changes. (test) `tests/test_%s.py`\n\n"
             "**Files touched:**\n- `notes/%s.py`\n- `tests/test_%s.py`\n\n**Tests:** `tests/test_%s.py`\n"
-            % (title + ".", module, rule, module, module, module, module, module))
+            % (title + ".", context, module, rule, module, module, module, module, module))
 
 
 # Review cases for the #1722 matched replay: a finished change on the trial base

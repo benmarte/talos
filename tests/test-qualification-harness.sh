@@ -14,6 +14,9 @@
 #   AC7 verdict advances only on a gain in every pair outside noise with no regression; unknown or
 #       regressions never advance
 #   AC8 lanes maps a session's task lists to issue numbers; score-review scores review cases against the key
+#   AC9 the seed's verify.targeted_commands runs one test file (QA, red, frozen) and its patterns read
+#       unittest's AC lines; CI and verify stay the whole suite; failures stay failures
+#   AC10 T05 states the export format it imports instead of assuming T04 is merged
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -276,5 +279,88 @@ V="$SANDBOX/v3"; for p in 1 2 3; do mkres "$V" lanes $p L4 2.0 1000 1.0; mkres "
 assert_contains "$(python3 -I "$TRIAL" verdict --results "$V")" "comparison=lanes decision=regression pairs=3 regressions=3" "AC7 a token regression blocks"
 V="$SANDBOX/v4"; for p in 1 2 3; do mkres "$V" lanes $p L4 2.0 1000 1.0; mkres "$V" lanes $p L8 3.0 1000 null; done
 assert_contains "$(python3 -I "$TRIAL" verdict --results "$V")" "comparison=lanes decision=insufficient" "AC7 an unknown guard metric never advances"
+
+# AC9 -------------------------------------------------------------------------
+# What QA, the red run and the frozen run execute for a Tests: file, run for real in a
+# copy of the generated seed: the entry's run with {file} substituted, from the repo
+# root, read with the entry's pass/fail patterns ({n} the criterion, never one digit more).
+seedcfg() { python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1]))["verify"]; e = (v.get("targeted_commands") or [{}])[0]
+print(v["commands"][0] if sys.argv[2] == "full" else e.get(sys.argv[2], ""))' \
+  "$SANDBOX/seed1/talos.pipeline.json" "$1"; }
+FULL="$(seedcfg full)"; RUN="$(seedcfg run)"; PASS_RE="$(seedcfg pass)"; FAIL_RE="$(seedcfg fail)"
+assert_contains "$(cat "$SANDBOX/seed1/.github/workflows/test.yml")" "run: $FULL" "AC9 CI runs the same whole-suite command as verify"
+assert_eq "tests/**/*.py" "$(seedcfg match)" "AC9 the entry takes every test file under tests/"
+ac_state() {  # OUTPUT N -- pass, fail or missing, as qa-run reads the entry's patterns
+  local p="${PASS_RE//\{n\}/$2}" f="${FAIL_RE//\{n\}/$2}" pl="${PASS_RE//\{n\}/$2[0-9]}" fl="${FAIL_RE//\{n\}/$2[0-9]}"
+  if printf '%s\n' "$1" | grep -E "$f" | grep -Evq "$fl"; then echo fail
+  elif printf '%s\n' "$1" | grep -E "$p" | grep -Evq "$pl"; then echo pass
+  else echo missing; fi
+}
+qa_tree() {  # NAME MODULE -- the seed plus the count task's test; MODULE is notes/count.py ("" for none)
+  rm -rf "${SANDBOX:?}/qa9/$1"; mkdir -p "$SANDBOX/qa9"; cp -R "$SANDBOX/seed1" "$SANDBOX/qa9/$1"
+  find "$SANDBOX/qa9/$1" -name __pycache__ -type d -prune -exec rm -rf {} +  # AC4's run left bytecode in seed1
+  cat > "$SANDBOX/qa9/$1/tests/test_count.py" <<'PY'
+import unittest
+
+from notes.store import Store
+
+
+class CountTest(unittest.TestCase):
+    def test_ac1_empty_store(self):
+        from notes.count import count
+        self.assertEqual(count(Store()), 0)
+
+    def test_two_notes(self):
+        """AC1 counts every note held"""
+        from notes.count import count
+        s = Store()
+        s.put("a", "A")
+        s.put("b", "B")
+        self.assertEqual(count(s), 2)
+PY
+  [ -z "$2" ] || printf '%s\n' "$2" > "$SANDBOX/qa9/$1/notes/count.py"
+}
+targeted() {  # NAME FILE -- one entry run; sets OUT and RC
+  OUT="$(cd "$SANDBOX/qa9/$1" && PYTHONDONTWRITEBYTECODE=1 bash -c "${RUN//\{file\}/$2}" 2>&1)"; RC=$?
+}
+whole() {  # NAME -- the whole suite, as CI and verify run it; sets OUT and RC
+  OUT="$(cd "$SANDBOX/qa9/$1" && PYTHONDONTWRITEBYTECODE=1 bash -c "$FULL" 2>&1)"; RC=$?
+}
+GOOD='def count(store):
+    return len(store.ids())'
+qa_tree head "$GOOD"; qa_tree red ""; qa_tree wrong 'def count(store):
+    return len(store.ids()) + 1'
+targeted head tests/test_count.py
+assert_exit_code 0 "$RC" "AC9 head: the entry runs the Tests file and passes"
+assert_contains "$OUT" "Ran 2 tests" "AC9 head: only that file's tests ran"
+assert_eq pass "$(ac_state "$OUT" 1)" "AC9 head: AC1 reads pass from unittest's method and docstring lines"
+assert_eq missing "$(ac_state "$OUT" 2)" "AC9 head: AC2 has no line, so it is missing, never pass"
+targeted red tests/test_count.py
+assert_eq 1 "$([ "$RC" -ne 0 ] && echo 1)" "AC9 red: the test fails without the module"
+assert_eq fail "$(ac_state "$OUT" 1)" "AC9 red: AC1 reads fail, the red proof"
+targeted wrong tests/test_count.py
+assert_eq 1 "$([ "$RC" -ne 0 ] && echo 1)" "AC9 a wrong head exits non-zero"
+assert_eq fail "$(ac_state "$OUT" 1)" "AC9 a wrong head: AC1 reads fail"
+printf 'import unittest\n' > "$SANDBOX/qa9/head/tests/test_none.py"
+targeted head tests/test_none.py
+assert_eq 1 "$([ "$RC" -ne 0 ] && echo 1)" "AC9 a Tests file with no test exits non-zero, not a silent pass"
+rm -f "$SANDBOX/qa9/head/tests/test_none.py"
+OUT="$(cd "$SANDBOX/qa9/head" && PYTHONDONTWRITEBYTECODE=1 bash -c "$FULL \"\$@\"" talos-qa tests/test_count.py 2>&1)"; RC=$?
+assert_contains "$OUT" "Start directory is not importable" "AC9 the old shape (verify line plus the file) is the reported failure"
+SEEDN="$(cd "$SANDBOX/seed1" && PYTHONDONTWRITEBYTECODE=1 bash -c "$FULL" 2>&1 | sed -n 's/^Ran \([0-9]*\) tests\{0,1\} .*/\1/p')"
+whole head
+assert_exit_code 0 "$RC" "AC9 the whole suite passes on the head"
+assert_contains "$OUT" "Ran $((SEEDN + 2)) tests" "AC9 the whole suite runs every seed test and the new file"
+whole wrong
+assert_eq 1 "$([ "$RC" -ne 0 ] && echo 1)" "AC9 the whole suite fails when a test fails"
+assert_eq "" "$(find "$SANDBOX/qa9" -name __pycache__)" "AC9 no bytecode left in the trees"
+
+# AC10 ------------------------------------------------------------------------
+T05="$(cat "$SANDBOX"/c1/issues/T05*)"
+assert_contains "$T05" 'an object of note id to `{"title": <string>, "body": <string>}`' "AC10 T05 states the export format"
+assert_contains "$T05" "T04 may not be merged yet" "AC10 T05 does not assume T04 is merged"
+assert_contains "$T05" '- [ ] AC1. `import_json(store, text)` stores every note of an exported document; any invalid note raises `NoteError` and stores nothing at all. (test)' "AC10 T05's criterion is unchanged"
+assert_eq "" "$(grep -l "may not be merged" "$SANDBOX"/c1/issues/* | grep -v T05 || true)" "AC10 no other task changed"
 
 finish
