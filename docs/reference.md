@@ -2164,6 +2164,17 @@ A missing option never stops the run: the issue is still added in the default co
 
 GitHub sometimes gives up on a query and says so with HTTP 200. The native board move repeats only its read then, after 1 and 3 seconds. It never sends a write twice: when GitHub gave up on the status change, the move counts only if a new read shows the card in its column. Any other GraphQL error, a rate limit or a partial answer fails the move at once (`GraphQL response unverified`, with the kind of error when it is known).
 
+Adding the issue to the project is never sent twice either. When the add is answered with errors (with or without partial data), not answered, or answered with an item Talos cannot verify, the move reads the board once and sets the status only if that read shows the issue's card on the same project. Otherwise the add fails. Only a rate limit, a refusal of access or a cancelled run fails at once; a category below changes only the words, never whether the board is read.
+
+A GraphQL error Talos recognizes is named by a fixed category in `errors=`, followed after the operation by a fixed hint. GitHub's message text is never printed:
+
+- `project-full`: the project is at its item limit. Archive or delete items on it, or use another project.
+- `project-access`: the board token cannot see the project. Use a token with project scope (`project`, or `read:project` to read) that can see it.
+- `content-gone`: the issue or project no longer resolves, for example because the issue was transferred or deleted.
+- `untyped`: an error Talos does not recognize. The hint says what to check: `board.project_number` and `board.owner`, the board token's project scope, and the project's item count.
+
+A board failure is one `warn reason=board-failed`, and the run goes on.
+
 ```json
 { "board": { "enabled": true, "project_number": 4, "owner": "myorg",
              "status_map": { "Blocked": "Needs attention" } } }

@@ -109,16 +109,88 @@ var errTransient = errors.New("board: GraphQL response unverified: GitHub did no
 
 var errRateLimited = errors.New("board: GraphQL response unverified: rate limited")
 
+// shape is one GitHub error Talos recognizes. A shape matches on GitHub's error
+// type, the first element of its path and fixed fragments of its message, all
+// compared internally; only category and hint, both fixed words, are printed.
+type shape struct {
+	category string
+	kind     string   // GitHub's error type; empty matches any
+	path     string   // first path element; empty matches any
+	phrases  []string // lower case; one must occur in the message, none matches any
+	hint     string
+}
+
+// shapes is the table of recognized GitHub error shapes, first match wins. Add
+// a row for a shape seen from GitHub (#1755); a phrase that never occurs only
+// leaves an error untyped. Whatever graphql maps to a refusal of access never
+// reaches this table. A row only names the error: it never decides whether an
+// uncertain add is read back, so a phrase matched too broadly cannot skip it.
+var shapes = []shape{
+	{
+		category: "project-full",
+		phrases:  []string{"maximum number of items", "item limit"},
+		hint:     "the project is at its item limit: archive or delete items on it, or use another project",
+	},
+	{
+		category: "project-access",
+		phrases:  []string{"not accessible by personal access token", "read:project"},
+		hint:     "use a board token with project scope (project, or read:project to read) that can see this project",
+	},
+	{
+		// The issue or project read a moment ago no longer resolves: it was
+		// transferred, deleted or removed in between.
+		category: "content-gone",
+		kind:     "NOT_FOUND",
+		path:     "addProjectV2ItemByContentId",
+		hint:     "the issue or project no longer resolves (transferred or deleted); check the issue and board.project_number",
+	},
+}
+
+// checkUntyped is the hint for an error no row recognizes.
+const checkUntyped = "check board.project_number and board.owner, the board token's project scope, and the project's item count"
+
+func classify(e graphqlError) *shape {
+	message := strings.ToLower(e.Message)
+	for i := range shapes {
+		s := &shapes[i]
+		if s.kind != "" && s.kind != e.Type {
+			continue
+		}
+		if s.path != "" && (len(e.Path) == 0 || e.Path[0] != s.path) {
+			continue
+		}
+		if len(s.phrases) == 0 || slices.ContainsFunc(s.phrases, func(p string) bool { return strings.Contains(message, p) }) {
+			return s
+		}
+	}
+	return nil
+}
+
+// answerError is a refused answer in fixed words. The hint follows the
+// operation name, so it is printed by during, not by Error.
+type answerError struct{ text, hint string }
+
+func (e *answerError) Error() string { return e.text }
+
+// final reports that a new read would only be refused as well: a rate limit, a
+// refusal of access or a cancelled context.
+func final(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, errRateLimited) || errors.Is(err, errDenied)
+}
+
 // unverified names a refused answer in fixed words, never in GitHub's own. It
 // is transient only when every error in it is. Error codes and field paths are
-// GitHub's schema words, kept only when they look like one (#1755).
+// GitHub's schema words, kept only when they look like one; a recognized shape
+// is named by its category instead (#1755).
 func unverified(refused []graphqlError, data bool) error {
 	transient := len(refused) > 0
-	for _, e := range refused {
-		switch e.Type {
-		case "RATE_LIMITED":
+	known := make([]*shape, len(refused))
+	for i, e := range refused {
+		known[i] = classify(e)
+		switch {
+		case e.Type == "RATE_LIMITED":
 			return errRateLimited
-		case "NOT_FOUND":
+		case e.Type == "NOT_FOUND" && known[i] == nil:
 			return errors.New("board: GraphQL response unverified: owner, project, repository or issue not found")
 		}
 		transient = transient && e.Type == "" && strings.HasPrefix(e.Message, gaveUp)
@@ -130,9 +202,16 @@ func unverified(refused []graphqlError, data bool) error {
 		return errors.New("board: GraphQL response unverified: no data")
 	}
 	var types, paths []string
-	for _, e := range refused {
+	answer := &answerError{}
+	for i, e := range refused {
 		kind := "untyped"
-		if schemaWord.MatchString(e.Type) {
+		switch {
+		case known[i] != nil:
+			kind = known[i].category
+			if answer.hint == "" {
+				answer.hint = known[i].hint
+			}
+		case schemaWord.MatchString(e.Type):
 			kind = e.Type
 		}
 		if !slices.Contains(types, kind) {
@@ -155,15 +234,24 @@ func unverified(refused []graphqlError, data bool) error {
 	if data {
 		why += " partial-data"
 	}
-	return errors.New(why)
+	if answer.hint == "" && slices.Contains(types, "untyped") {
+		answer.hint = checkUntyped
+	}
+	answer.text = why
+	return answer
 }
 
 var schemaWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
-// during names the board operation that failed, keeping the error itself.
+// during names the board operation that failed, keeping the error itself, and
+// then the fixed hint of a recognized or untyped GitHub error.
 func during(op string, err error) error {
 	if err == nil {
 		return nil
+	}
+	var answer *answerError
+	if errors.As(err, &answer) && answer.hint != "" {
+		return fmt.Errorf("%w (operation=%s); hint: %s", err, op, answer.hint)
 	}
 	return fmt.Errorf("%w (operation=%s)", err, op)
 }
@@ -226,6 +314,14 @@ func (p place) shown() bool {
 // same reports that q is the same card and the same wanted column.
 func (p place) same(q place) bool {
 	return p.project == q.project && p.issue == q.issue && p.field == q.field && p.option == q.option && p.item.ID == q.item.ID
+}
+
+// landed reports that p, read after an uncertain add from before, shows a card
+// for the same issue on the same project, and the one the add's receipt named
+// when it named one.
+func (p place) landed(before place, receipt item) bool {
+	return p.item.ID != "" && p.project == before.project && p.issue == before.issue && p.field == before.field && p.option == before.option &&
+		(!valid(receipt.ID) || receipt.ID == p.item.ID)
 }
 
 // locate finds the project, its status option and the issue's card, page by
@@ -330,15 +426,27 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 	}
 	if at.item.ID == "" {
 		// Even a board missing an option should receive the issue in its
-		// default column. An ambiguous add must never be followed by an edit.
+		// default column.
 		var added struct{ AddProjectV2ItemByContentID struct{ Item item } }
-		if err := b.graphql(ctx, auth, addItem, map[string]any{"project": at.project, "issue": at.issue}, &added); err != nil {
-			return during("add-item", err)
+		err := b.graphql(ctx, auth, addItem, map[string]any{"project": at.project, "issue": at.issue}, &added)
+		got := added.AddProjectV2ItemByContentID.Item
+		if err == nil && (!valid(got.ID) || got.Project.ID != at.project || got.Content.ID != at.issue) {
+			err = errors.New("board: unverified item addition")
 		}
-		at.item = added.AddProjectV2ItemByContentID.Item
-		if !valid(at.item.ID) || at.item.Project.ID != at.project || at.item.Content.ID != at.issue {
-			return during("add-item", errors.New("board: unverified item addition"))
+		if err != nil {
+			// The add may have landed. It is never sent again: only one new
+			// read that shows the issue's card on this very project lets the
+			// move go on. A refusal or a rate limit is not read again.
+			if final(ctx, err) {
+				return during("add-item", err)
+			}
+			now, readErr := b.locate(ctx, auth, target, slug, status)
+			if readErr != nil || !now.landed(at, got) {
+				return during("add-item", err)
+			}
+			got = now.item
 		}
+		at.item = got
 	}
 	if at.option == "" {
 		return during("map-status", errNoOption)
@@ -360,7 +468,7 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 	// The write may have landed. It is never sent again: only a new read that
 	// shows the same card in its column makes this a success. A refusal or a
 	// rate limit is not read again.
-	if ctx.Err() == nil && !errors.Is(err, errRateLimited) && !errors.Is(err, errDenied) {
+	if !final(ctx, err) {
 		if now, readErr := b.locate(ctx, auth, target, slug, status); readErr == nil && now.shown() && now.same(at) {
 			return nil
 		}
