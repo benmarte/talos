@@ -412,7 +412,9 @@ An untargeted `next` does not resume a blocked PR: it passes it over ([Which iss
 
 ### Prerequisites
 
-Required: `bash`, `git`, `python3`. Optional: `curl` (notifications, token transport), `npm` (fetching the [TanStack Oracles skills](#install) at install), `nak` (Buzz), `gh` with the `project` scope for a Projects v2 board.
+Required to install from source: `bash`, `git` and Go (the version in `go.mod` or newer). Native Talos, its dashboard and the default installer do not use Python, and the pipeline needs no tracker CLI (the table below); optional integrations may, as listed here. Optional: `curl` (notifications, token transport), `npm` (fetching the [TanStack Oracles skills](#install) at install), `nak` (Buzz), `gh` with the `project` scope for a Projects v2 board.
+
+`python3` is needed only outside that path: by the legacy Bash path (the shell scripts in `~/.talos/scripts`, such as `talos.sh`, and the v0.29.0 shell installer that `TALOS_INSTALLER=bash` selects), by the external qualification harness in `qualification/`, and by this repository's own development and test tools. A project Talos works on may need Python for its own build or tests; that is the project's requirement, not Talos's.
 
 | `vcs.provider` | Tool and auth |
 |----------------|---------------|
