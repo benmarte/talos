@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -178,8 +179,22 @@ func skipFolder(name string) bool {
 	}
 	return strings.HasPrefix(name, ".")
 }
+
+// homeScan is the filesystem the suggestions read: the host's, or a test's.
+type homeScan struct {
+	open  func(string) *os.File
+	lstat func(string) (os.FileInfo, error)
+}
+
 func (d *Deck) suggestions() string {
-	if !filepath.IsAbs(d.home) || filepath.Clean(d.home) == "/" {
+	return d.suggestionsOn(runtime.GOOS, homeScan{open: openDir, lstat: os.Lstat})
+}
+
+func (d *Deck) suggestionsOn(platform string, fs homeScan) string {
+	// On macOS listing home's folders reads Desktop, Documents and mounted
+	// network volumes, each behind a privacy prompt, just to draw the page. The
+	// chooser and a typed path add a checkout there instead.
+	if platform == "darwin" || !filepath.IsAbs(d.home) || filepath.Clean(d.home) == "/" {
 		return ""
 	}
 	known := map[string]bool{}
@@ -197,7 +212,7 @@ scan:
 			if time.Now().After(deadline) {
 				break scan
 			}
-			f := openDir(dir)
+			f := fs.open(dir)
 			if f == nil {
 				continue
 			}
@@ -218,11 +233,11 @@ scan:
 				if known[path] {
 					continue
 				}
-				if st, err := os.Lstat(filepath.Join(path, ".git")); err != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
+				if st, err := fs.lstat(filepath.Join(path, ".git")); err != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
 					continue
 				}
 				tags := "git"
-				if st, err := os.Lstat(filepath.Join(path, "talos.pipeline.json")); err == nil && st.Mode().IsRegular() {
+				if st, err := fs.lstat(filepath.Join(path, "talos.pipeline.json")); err == nil && st.Mode().IsRegular() {
 					tags += " talos"
 				}
 				v := esc(path)

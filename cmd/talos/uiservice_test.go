@@ -45,6 +45,9 @@ func newUITestManager(t *testing.T, platform string) *uiTestManager {
 	}
 	m := &uiTestManager{t: t, s: s, exe: filepath.Join(root, `talos & %i "bin"`), fragment: s.unit}
 	m.s.exec = m.invoke
+	if m.s.codesign != nil {
+		m.s.codesign = m.codesign
+	}
 	if err := os.WriteFile(m.exe, nil, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -147,12 +150,26 @@ func TestUpgradeOnlyRefreshesItsRunningDashboard(t *testing.T) {
 			if err := s.refresh(t.Context(), m.exe+"-elsewhere"); err != nil || len(m.calls) > 0 {
 				t.Fatal(err, m.calls)
 			}
+			unit, _ := os.ReadFile(s.unit)
 			if err := s.refresh(t.Context(), m.exe); err != nil {
 				t.Fatal(err)
 			}
+			// macOS: the service runs its own copy. The CLI's update leaves
+			// it, and its unit, as they are, and reports nothing wrong.
 			want := []string{"show", "try-restart"}
 			if platform == "darwin" {
-				want = []string{"print", "kickstart"}
+				want = nil
+				if after, _ := os.ReadFile(s.unit); !bytes.Equal(after, unit) {
+					t.Fatal("refresh rewrote the unit")
+				}
+				if err := os.WriteFile(s.unit, s.contents(m.exe), 0600); err != nil {
+					t.Fatal(err)
+				}
+				// A unit from before the copy still restarts with the CLI.
+				if err := s.refresh(t.Context(), m.exe); err != nil || !slices.Equal(m.calls, []string{"print", "kickstart"}) {
+					t.Fatal(err, m.calls)
+				}
+				m.calls = nil
 			}
 			if !slices.Equal(m.calls, want) {
 				t.Fatal(m.calls)
@@ -228,7 +245,7 @@ func TestUIServiceLifecycle(t *testing.T) {
 					t.Fatal(m.actions)
 				}
 			} else {
-				expected = []string{`talos &amp; %i &#34;bin&#34;</string><string>ui</string><string>--no-open</string><string>--service</string>`, `<key>RunAtLoad</key><true/>`, `<key>SuccessfulExit</key><false/>`, `<key>Umask</key><integer>63</integer>`, `<key>StandardOutPath</key>`, `<key>StandardErrorPath</key>`}
+				expected = []string{`data &amp; %h &#34;Home&#34;/bin/talos-ui</string><string>ui</string><string>--no-open</string><string>--service</string>`, `<key>RunAtLoad</key><true/>`, `<key>SuccessfulExit</key><false/>`, `<key>Umask</key><integer>63</integer>`, `<key>StandardOutPath</key>`, `<key>StandardErrorPath</key>`}
 			}
 			for _, want := range expected {
 				if !strings.Contains(text, want) {
@@ -242,8 +259,9 @@ func TestUIServiceLifecycle(t *testing.T) {
 			if platform == "linux" && !slices.Equal(m.actions, []string{"daemon-reload", "enable talos-ui.service", "restart talos-ui.service"}) {
 				t.Fatal(m.actions)
 			}
-			if platform == "darwin" && (len(m.actions) != 2 || !strings.HasPrefix(m.actions[0], "bootout ") || !strings.HasPrefix(m.actions[1], "bootstrap ")) {
-				t.Fatal(m.actions)
+			// macOS: the same build again changes nothing and touches no job.
+			if platform == "darwin" && (len(m.actions) != 0 || !strings.Contains(out.String(), "unchanged")) {
+				t.Fatal(m.actions, out.String())
 			}
 			if err := s.change(t.Context(), "", &out); err != nil {
 				t.Fatal(err)
@@ -424,7 +442,7 @@ func TestUIServiceRollsBackManagerFailures(t *testing.T) {
 			exe := ""
 			if tc.op != "remove" {
 				exe = filepath.Join(filepath.Dir(m.exe), "$new")
-				if err := os.WriteFile(exe, nil, 0700); err != nil {
+				if err := os.WriteFile(exe, []byte("another build"), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}

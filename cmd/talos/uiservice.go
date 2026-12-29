@@ -25,6 +25,10 @@ const (
 	uiLabel       = "dev.talos.ui"
 	uiUnit        = "talos-ui.service"
 	uiServicePath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	// uiCopy is the dashboard's own program on macOS, beside the CLI in
+	// TALOS_HOME/bin: one path that only `ui --install-service` changes.
+	uiCopy     = "talos-ui"
+	uiCodesign = "/usr/bin/codesign"
 )
 
 type uiService struct {
@@ -33,6 +37,8 @@ type uiService struct {
 	// fleet is an explicit TALOS_FLEET_DIR to hand the service, "" for none:
 	// without one the service finds the default share from HOME (#1713).
 	fleet string
+	// codesign runs /usr/bin/codesign (macOS only; nil on Linux).
+	codesign func(context.Context, ...string) (string, error)
 }
 
 // withFleet takes an explicit TALOS_FLEET_DIR from the installing shell: an
@@ -96,6 +102,7 @@ func newUIService(platform, userHome, home, xdg string) (uiService, error) {
 		s.unit = filepath.Join(userHome, "Library/LaunchAgents", uiLabel+".plist")
 		s.domain = fmt.Sprintf("gui/%d", os.Getuid())
 		s.program = "/bin/launchctl"
+		s.codesign = s.sign
 	case "linux":
 		if xdg == "" {
 			xdg = filepath.Join(userHome, ".config")
@@ -433,6 +440,11 @@ func (s uiService) refresh(ctx context.Context, exe string) error {
 		return errors.New("another dashboard service operation is running")
 	}
 	before, err := s.read()
+	if err == nil && s.domain != "" && before != nil && bytes.Equal(before, s.contents(s.copyPath())) {
+		// Healthy, nothing to do. Never point the unit back at the CLI or
+		// change its program: only `ui --install-service` updates the copy.
+		return nil
+	}
 	if err != nil || !bytes.Equal(before, s.contents(exe)) {
 		return err
 	}
@@ -501,13 +513,37 @@ func (s uiService) change(ctx context.Context, exe string, stdout io.Writer) err
 		return err
 	}
 	var after []byte
+	var copied *uiStaged
 	if install {
 		if err := s.prepare(exe); err != nil {
 			return err
 		}
+		if s.domain != "" {
+			if copied, err = s.stage(ctx, exe, before); err != nil {
+				return err
+			}
+			defer copied.discard()
+			exe = copied.target
+		}
 		after = s.contents(exe)
+		if copied != nil && copied.same && bytes.Equal(before, after) && job.loaded {
+			// Same program, same unit: nothing to write or reload. A loaded job
+			// may have no process (a stop, then a plain `talos ui` that ended):
+			// kickstart without -k starts it and leaves a running one alone.
+			stopped := filepath.Join(s.home, "ui.stopped")
+			if _, err := os.Lstat(stopped); err == nil {
+				fmt.Fprintf(stdout, "ui: service already installed, unchanged (%s)\n", s.unit)
+				fmt.Fprintf(stdout, "ui: the dashboard stays off while %s exists; run talos ui to start it\n", stopped)
+				return nil
+			}
+			if err := s.run(ctx, "kickstart", s.domain+"/"+uiLabel); err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "ui: service already installed, unchanged (%s)\n", s.unit)
+			return nil
+		}
 	}
-	if err := s.apply(ctx, before, after, job); err != nil {
+	if err := s.apply(ctx, before, after, job, copied); err != nil {
 		return err
 	}
 	if !install {
@@ -522,12 +558,24 @@ func (s uiService) change(ctx context.Context, exe string, stdout io.Writer) err
 	return nil
 }
 
-func (s uiService) apply(ctx context.Context, before, after []byte, old uiJob) (err error) {
+func (s uiService) apply(ctx context.Context, before, after []byte, old uiJob, copied *uiStaged) (err error) {
 	current := before
-	var acted bool
+	var acted, swapped bool
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, s.restore(context.WithoutCancel(ctx), current, before, old, acted))
+			// Put the previous program back before the previous unit can start it.
+			restart := old
+			if swapped {
+				if undo := copied.rollback(); undo != nil {
+					err = errors.Join(err, undo)
+					// Not our program at the stable path: put the unit back,
+					// but start nothing from it.
+					if s.runsCopy(before) {
+						restart = uiJob{}
+					}
+				}
+			}
+			err = errors.Join(err, s.restore(context.WithoutCancel(ctx), current, before, restart, acted, swapped))
 		}
 	}()
 	if s.domain != "" && old.loaded {
@@ -535,6 +583,13 @@ func (s uiService) apply(ctx context.Context, before, after []byte, old uiJob) (
 		if err = s.run(ctx, "bootout", s.domain+"/"+uiLabel); err != nil {
 			return err
 		}
+	}
+	// Swap the program only while no job of ours runs from it.
+	if copied != nil && !copied.same {
+		if err = copied.commit(); err != nil {
+			return err
+		}
+		swapped = true
 	}
 	if s.domain == "" && after == nil {
 		if !old.loaded {
@@ -582,8 +637,8 @@ func (s uiService) apply(ctx context.Context, before, after []byte, old uiJob) (
 
 // A failed manager command may have partially succeeded. Preserve a previous
 // disabled or stopped job as such, and never overwrite a concurrent unit edit.
-func (s uiService) restore(ctx context.Context, current, before []byte, old uiJob, acted bool) error {
-	if !acted && bytes.Equal(current, before) {
+func (s uiService) restore(ctx context.Context, current, before []byte, old uiJob, acted, swapped bool) error {
+	if !acted && !swapped && bytes.Equal(current, before) {
 		return nil
 	}
 	if err := s.expect(current); err != nil {
@@ -595,7 +650,8 @@ func (s uiService) restore(ctx context.Context, current, before []byte, old uiJo
 		if err != nil {
 			undo = err
 		} else if s.domain != "" {
-			if job.loaded && old.loaded && bytes.Equal(current, before) {
+			// A job started from a swapped program must not keep running it.
+			if job.loaded && old.loaded && bytes.Equal(current, before) && !swapped {
 				return nil
 			}
 			if job.loaded {
