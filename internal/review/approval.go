@@ -469,6 +469,8 @@ func (g *Gate) checkSnapshot(ctx context.Context, snap Snapshot, active []string
 		c := claim{Approval: a}
 		c.sha, _ = reader.find(a.Role, false)
 		switch {
+		case c.sha == "" && reader.voided[a.Role]:
+			c.reason = "the PR body changed after review findings at this head; " + a.Role + " reviews again (talos:rereview)"
 		case c.sha == "":
 			reader.stderr = append(reader.stderr, "pipeline-vcs: check-approval-sha: "+a.Label+" has no SHA marker — treating as stale")
 			c.reason = "no SHA marker in PR comments"

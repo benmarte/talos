@@ -253,7 +253,7 @@ func (d *dashboard) shared(ctx context.Context, now time.Time) []mission.SharedL
 	rows := d.fleet.source.records(ctx, now)
 	lanes := make([]mission.SharedLane, len(rows))
 	for i, r := range rows {
-		lanes[i] = mission.SharedLane{Repo: r.Repo, Worktree: r.Worktree, Stage: r.Stage, Runner: r.Runner, Profile: r.Profile, StartedAt: r.StageStart, UpdatedAt: r.Timestamp, Issue: r.Issue, PR: r.PR, PID: r.PID}
+		lanes[i] = mission.SharedLane{Repo: r.Repo, Worktree: r.Worktree, Stage: r.Stage, Runner: r.Runner, Profile: r.Profile, Provider: r.Provider, Model: r.Model, StartedAt: r.StageStart, UpdatedAt: r.Timestamp, Issue: r.Issue, PR: r.PR, PID: r.PID}
 	}
 	return lanes
 }

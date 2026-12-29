@@ -168,6 +168,7 @@ func (f *foreground) advance(ctx context.Context, s bookkeeping.Step) bookkeepin
 			req := prompt.Request{Issue: r.Issue, PR: r.PR, Role: s.Role}
 			if s.Kind == bookkeeping.StepDevelop {
 				req.Shape, req.Prior = prompt.FixRound, r.Summary
+				req.BodyOnly = f.keeper.BodyOnly(r) // #1714
 			}
 			s = f.runStage(ctx, req, r)
 		default:

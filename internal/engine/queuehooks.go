@@ -26,6 +26,12 @@ func (e *Engine) bindQueue(opt *queue.Options) {
 		}
 		return landingApprovals{e.Gate}.Missing(ctx, req.PR, req.Head, req.PRLabels, req.Labels)
 	}
+	// A member whose developer stopped on its PR waits for the owner's answer
+	// (#1766); one whose hold cannot be read waits too.
+	opt.Held = func(ctx context.Context, pr, issue int) string {
+		held, _ := e.questionHold(ctx, pr, issue)
+		return held
+	}
 	opt.ForbiddenPatterns = func(ctx context.Context) ([]string, error) {
 		if err := e.checkRoute(ctx); err != nil {
 			return nil, err

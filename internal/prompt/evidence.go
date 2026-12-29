@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	checklist "github.com/benmarte/talos/internal/review"
 )
 
 // ── text as the reference reads it ───────────────────────────────────────────
@@ -1500,6 +1502,9 @@ type rereview struct {
 	previous  string   // what the prompt says of them
 	empty     bool     // no PR file changed since sha
 	sections  string
+	// voided: a trusted re-review marker for this role follows its last look
+	// (#1714), so that look is no evidence and the whole change is judged.
+	voided bool
 }
 
 // reviewDelta finds the head this role last judged and the commits since. The
@@ -1524,6 +1529,10 @@ func (j *job) reviewDelta() error {
 		return nil
 	}
 	if marked == 0 {
+		return nil
+	}
+	if rr.voided {
+		rr.state, rr.sha = "full:pr-metadata-changed", ""
 		return nil
 	}
 	if !t.on || marked > 1 {
@@ -1561,11 +1570,16 @@ func (j *job) lastReview(raw string, t trust, rr *rereview) (int, error) {
 	found, sha := false, ""
 	var reviews []review
 	var bodies []string
+	voidAt, lookAt := -1, -1
 	for i, c := range comments {
 		if _, ok := c.get("body").(string); !ok || !t.allows(c) {
 			continue
 		}
 		last := lastLine(commentLines(c.body))
+		if checklist.Voids(last, j.req.Role) {
+			voidAt = i
+			continue
+		}
 		head := ""
 		if m := reviewedRE.FindStringSubmatch(last); m != nil && firstLine(c.body) == header {
 			head = m[1]
@@ -1577,6 +1591,7 @@ func (j *job) lastReview(raw string, t trust, rr *rereview) (int, error) {
 		if !found || sha != head {
 			found, sha, bodies = true, head, nil
 		}
+		lookAt = i
 		reviews = append(reviews, review{sha, c.body})
 		if !oneOf(c.body, bodies...) {
 			bodies = append(bodies, c.body)
@@ -1586,6 +1601,7 @@ func (j *job) lastReview(raw string, t trust, rr *rereview) (int, error) {
 		return 0, nil
 	}
 	previous, sources := restated(bodies, reviews, t.on)
+	rr.voided = voidAt > lookAt
 	rr.sha = sha
 	rr.previous = strings.Join(previous, "\n\n")
 	for _, body := range sources {

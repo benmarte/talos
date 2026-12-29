@@ -33,7 +33,8 @@ a linter covers. Also:
   only an external dependency's. `Important`: a ticket-named test file duplicating an
   existing test's coverage, or a change to an older test the fix does not need.
 - PR body (`view-pr <pr>`, `body`): a finding when `How to revert` is wrong or omits a
-  config key, migration, data change or flag the diff adds.
+  config key, migration, data change or flag the diff adds. A finding on the PR
+  body, not a file, has the site `PR-body:<line>`.
 
 **Reach:** The change's reach is the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves the

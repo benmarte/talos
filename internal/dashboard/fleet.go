@@ -33,6 +33,7 @@ const (
 var (
 	laneFile    = regexp.MustCompile(`^lane-[1-9][0-9]{0,9}\.json$`)
 	projectFile = regexp.MustCompile(`^[0-9a-f]{12}\.json$`)
+	launchFile  = regexp.MustCompile(`^(lane-[1-9][0-9]{0,9}|[0-9a-f]{12})\.launch$`)
 	laneName    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 	laneSlug    = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`)
 	runID       = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -41,13 +42,19 @@ var (
 // FleetLane is one dispatch. Repo is a provider slug, not a URL. Worktree is
 // the absolute checkout name, used for identity only. A zero StartedAt means now.
 type FleetLane struct {
-	Repo      string    `json:"slug"`
-	Worktree  string    `json:"worktree"`
-	Stage     string    `json:"role"`
-	Issue     int       `json:"issue"`
-	PR        int       `json:"pr,omitempty"`
-	Runner    string    `json:"runner,omitempty"`
-	Profile   string    `json:"profile,omitempty"`
+	Repo     string `json:"slug"`
+	Worktree string `json:"worktree"`
+	Stage    string `json:"role"`
+	Issue    int    `json:"issue"`
+	PR       int    `json:"pr,omitempty"`
+	Runner   string `json:"runner,omitempty"`
+	Profile  string `json:"profile,omitempty"`
+	// Provider and Model are what the launch of this lane's runner used, as the
+	// runner recorded them; empty when it did not say. Never a configured guess.
+	// Not part of the lane record, whose key set older clients check strictly:
+	// they travel in the launch sidecar beside it.
+	Provider  string    `json:"-"`
+	Model     string    `json:"-"`
 	StartedAt time.Time `json:"-"`
 }
 
@@ -57,6 +64,30 @@ type laneRecord struct {
 	StageStart string `json:"stage_start"`
 	Timestamp  string `json:"ts"`
 }
+
+// base is the part of a record that lives in the lane file itself.
+func (r laneRecord) base() laneRecord {
+	r.Provider, r.Model = "", ""
+	return r
+}
+
+// launchRecord is the sidecar `<lane file minus .json>.launch`. It has no .json
+// suffix on purpose: older clients, and other readers of the same folder, take
+// every *.json there for a lane. It names the exact dispatch it describes, so a
+// reused PID or checkout never inherits another run's provider or model.
+type launchRecord struct {
+	Repo       string `json:"slug"`
+	Worktree   string `json:"worktree"`
+	Issue      int    `json:"issue"`
+	PID        int    `json:"pid"`
+	StageStart string `json:"stage_start"`
+	Provider   string `json:"provider,omitempty"`
+	Model      string `json:"model,omitempty"`
+}
+
+func launchName(base string) string { return strings.TrimSuffix(base, ".json") + ".launch" }
+
+func baseName(launch string) string { return strings.TrimSuffix(launch, ".launch") + ".json" }
 
 // Deliberately not the disk type: no paths, process IDs or run controls.
 type fleetRow struct {
@@ -126,6 +157,12 @@ func printable(s string) bool {
 	return true
 }
 
+var fleetWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$`)
+
+// FleetWord reports whether a provider or model name may be written to a lane
+// record: a plain token that holds no credential.
+func FleetWord(s string) bool { return fleetWord.MatchString(s) && !credential.MatchString(s) }
+
 func (r *laneRecord) valid() bool {
 	if r.PID <= 0 || r.PID >= 1<<31 || r.Issue <= 0 || r.PR < 0 ||
 		len(r.Repo) > 512 || !laneSlug.MatchString(r.Repo) || !filepath.IsLocal(r.Repo) || filepath.Clean(r.Repo) != r.Repo ||
@@ -133,6 +170,9 @@ func (r *laneRecord) valid() bool {
 		!printable(r.Worktree) || filepath.Clean(r.Worktree) != r.Worktree || !laneName.MatchString(r.Stage) ||
 		(r.Profile != "" && !laneName.MatchString(r.Profile)) || credential.MatchString(r.Repo) ||
 		credential.MatchString(r.Stage) || credential.MatchString(r.Profile) {
+		return false
+	}
+	if r.Provider != "" && !FleetWord(r.Provider) || r.Model != "" && !FleetWord(r.Model) {
 		return false
 	}
 	switch r.Runner {
@@ -289,6 +329,32 @@ func readLane(root *os.Root, name, project string) (laneRecord, error) {
 	return r, nil
 }
 
+// withLaunch adds the provider and model of the sidecar beside a lane file, but
+// only when it names exactly this record's dispatch. A missing, stale, foreign
+// or malformed sidecar leaves them unknown; it never drops the lane.
+func withLaunch(root *os.Root, name string, r laneRecord) laneRecord {
+	var l launchRecord
+	missing := map[string]any{
+		"slug": &l.Repo, "worktree": &l.Worktree, "issue": &l.Issue, "pid": &l.PID,
+		"stage_start": &l.StageStart, "provider": &l.Provider, "model": &l.Model,
+	}
+	data, err := ownedBytes(root, launchName(name), projectFile.MatchString(name))
+	if err != nil || !decodeFields(data, missing) {
+		return r
+	}
+	for _, key := range []string{"slug", "worktree", "issue", "pid", "stage_start"} {
+		if _, absent := missing[key]; absent {
+			return r
+		}
+	}
+	if l.Repo != r.Repo || l.Worktree != r.Worktree || l.Issue != r.Issue || l.PID != r.PID || l.StageStart != r.StageStart ||
+		l.Provider != "" && !FleetWord(l.Provider) || l.Model != "" && !FleetWord(l.Model) {
+		return r
+	}
+	r.Provider, r.Model = l.Provider, l.Model
+	return r
+}
+
 // A FleetWriter owns one dispatch. The checkout slot and the opt-in PID
 // slot are independent: a missing or unsafe share never disables local lanes.
 type FleetWriter struct {
@@ -333,7 +399,7 @@ func (w *FleetWriter) PublishFleet(lane FleetLane) error {
 	}
 	if w.last.PID != 0 {
 		updated := w.last
-		updated.Runner, updated.Profile = r.Runner, r.Profile
+		updated.Runner, updated.Profile, updated.Provider, updated.Model = r.Runner, r.Profile, r.Provider, r.Model
 		if updated != r {
 			return os.ErrExist
 		}
@@ -341,16 +407,27 @@ func (w *FleetWriter) PublishFleet(lane FleetLane) error {
 			return nil
 		}
 	}
-	data, err := json.Marshal(r)
-	if err != nil || len(data) > fleetFileLimit {
-		return os.ErrInvalid
+	first := w.last.PID == 0
+	var errs []error
+	// Only a change is written: a repeat of what is on disk touches nothing.
+	if first || r.base() != w.last.base() {
+		data, err := json.Marshal(r)
+		if err != nil || len(data) > fleetFileLimit {
+			return os.ErrInvalid
+		}
+		errs = append(errs,
+			w.project.write(projectFilename(r.Worktree), r, data, first),
+			w.shared.write(laneFilename(r.PID), r, data, first),
+		)
 	}
-	err = errors.Join(
-		w.project.write(projectFilename(r.Worktree), r, data, w.last.PID == 0),
-		w.shared.write(laneFilename(r.PID), r, data, w.last.PID == 0),
-	)
+	if r.Provider != w.last.Provider || r.Model != w.last.Model {
+		errs = append(errs,
+			w.project.writeLaunch(projectFilename(r.Worktree), r),
+			w.shared.writeLaunch(laneFilename(r.PID), r),
+		)
+	}
 	w.last = r
-	return err
+	return errors.Join(errs...)
 }
 
 func laneDirectory(path string, project, create bool) (*os.Root, error) {
@@ -442,10 +519,27 @@ func (t *laneTarget) write(name string, r laneRecord, data []byte, first bool) e
 	} else if !first || !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	info, err := t.replace(root, name, data, project, before)
+	if err != nil {
+		return err
+	}
+	t.owned, t.record = info, r.base()
+	if first {
+		// The slot is now ours: a sidecar left in it belongs to its dead holder.
+		if err := root.Remove(launchName(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// replace atomically puts data at name: a private tmp file, the pinned folder
+// checked just before the rename. before is what name was, nil when absent.
+func (t *laneTarget) replace(root *os.Root, name string, data []byte, project bool, before os.FileInfo) (os.FileInfo, error) {
 	tmp := "." + name + "." + token()
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		if tmp != "" {
@@ -455,26 +549,63 @@ func (t *laneTarget) write(name string, r laneRecord, data []byte, first bool) e
 	_, err = f.Write(data)
 	info, statErr := f.Stat()
 	if err := errors.Join(err, statErr, f.Close()); err != nil {
-		return err
+		return nil, err
 	}
 	// Go 1.24 has no Root.Rename. Check that the private directory still
 	// names the pinned directory immediately before the atomic replacement.
 	pinned, err := root.Stat(".")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current, err := os.Lstat(t.path); err != nil || !os.SameFile(pinned, current) || !laneDirMode(current, project) || !sameUser(current) {
-		return os.ErrPermission
+		return nil, os.ErrPermission
 	}
 	if current, err := root.Lstat(name); before == nil && !errors.Is(err, os.ErrNotExist) || before != nil && (err != nil || !os.SameFile(before, current)) {
-		return os.ErrExist
+		return nil, os.ErrExist
 	}
 	if err := os.Rename(filepath.Join(t.path, tmp), filepath.Join(t.path, name)); err != nil {
+		return nil, err
+	}
+	tmp = ""
+	return info, nil
+}
+
+// writeLaunch records the provider and model beside the lane file base, under
+// the same lock. Only the writer that published base, and still holds it, may.
+func (t *laneTarget) writeLaunch(base string, r laneRecord) error {
+	if t.path == "" || t.owned == nil {
+		return nil
+	}
+	project := projectFile.MatchString(base)
+	root, lock, err := t.lock(false, project)
+	if err != nil {
 		return err
 	}
-	t.owned, t.record = info, r
-	tmp = ""
-	return nil
+	defer root.Close()
+	defer lock.Close()
+	if current, err := root.Lstat(base); err != nil || !os.SameFile(current, t.owned) {
+		return os.ErrExist
+	}
+	name := launchName(base)
+	before, err := root.Lstat(name)
+	if err != nil {
+		before = nil
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if r.Provider == "" && r.Model == "" {
+		if before == nil {
+			return nil
+		}
+		return root.Remove(name)
+	}
+	data, err := json.Marshal(launchRecord{Repo: r.Repo, Worktree: r.Worktree, Issue: r.Issue, PID: r.PID, StageStart: r.StageStart, Provider: r.Provider, Model: r.Model})
+	if err != nil || len(data) > fleetFileLimit {
+		return os.ErrInvalid
+	}
+	_, err = t.replace(root, name, data, project, before)
+	return err
 }
 
 // prune removes, under the folder lock, the records of drivers that no longer
@@ -507,6 +638,16 @@ func prune(root *os.Root, keep string, project bool) {
 			continue
 		}
 		if current, err := root.Lstat(name); err == nil && os.SameFile(before, current) {
+			_ = root.Remove(name)
+		}
+	}
+	// A sidecar whose lane file is gone is an orphan: its writer died, or an
+	// older client pruned the lane file. keep's own slot is claimed by the caller.
+	for _, name := range names {
+		if !launchFile.MatchString(name) || baseName(name) == keep || !pattern.MatchString(baseName(name)) {
+			continue
+		}
+		if _, err := root.Lstat(baseName(name)); errors.Is(err, os.ErrNotExist) {
 			_ = root.Remove(name)
 		}
 	}
@@ -545,6 +686,10 @@ func (t *laneTarget) clear(name string) error {
 	}
 	current, err := root.Lstat(name)
 	if err != nil || !os.SameFile(current, t.owned) {
+		return err
+	}
+	// The lane file is verified ours, so the sidecar slot beside it is too.
+	if err := root.Remove(launchName(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := root.Remove(name); err != nil {
@@ -718,7 +863,7 @@ func (s fleetSource) scan(ctx context.Context, now time.Time, newest map[checkou
 		if old, found := newest[key]; found && (r.Timestamp < old.Timestamp || r.Timestamp == old.Timestamp && r.PID <= old.PID) {
 			continue
 		}
-		newest[key] = r
+		newest[key] = withLaunch(root, name, r)
 	}
 }
 

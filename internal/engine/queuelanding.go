@@ -84,6 +84,11 @@ func (q queueLanding) Land(ctx context.Context, req queue.LandRequest) queue.Lan
 	if req.BaseSHA == "" || req.Tree == "" || req.Candidate == "" || !landing.ValidHead(req.CandidateSHA) {
 		return queue.LandResult{Outcome: queue.LandRefused, Reason: "candidate-unverified"}
 	}
+	// A developer question on this member's PR holds it (#1766). Nothing is
+	// sent; the queue cut skips it in its next pass and lands the others.
+	if held, err := q.e.questionHold(ctx, req.PR, req.Issue); err != nil || held != "" {
+		return queue.LandResult{Outcome: queue.LandHeld, Reason: bookkeeping.HoldQuestion}
+	}
 	auth, err := landing.Authorize(landing.Grant{
 		Verdict: landing.VerdictMerge, PR: req.PR, Issue: req.Issue, Head: req.Head,
 		Base: req.Base, BaseSHA: req.BaseSHA, Tree: req.Tree,

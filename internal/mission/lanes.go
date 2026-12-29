@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/benmarte/talos/internal/control"
 )
@@ -290,6 +292,50 @@ func (d *Deck) track(p *project, role string, done [publicSteps]bool) string {
 	return out.String()
 }
 
+var factWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$`)
+
+// laneFacts is the compact row of what the lane itself recorded: its number, its
+// checkout, the pull request, and the profile, runner, provider and model of
+// its launch. A value that is not recorded leaves no pill: nothing is filled in
+// from the configuration, which may differ from what runs. Only an operator's
+// page, on this machine, shows it: a page that only shows, a remote page and a
+// saved file do not say where a checkout is or which account a lane uses.
+func (d *Deck) laneFacts(l laneRef, index int) string {
+	if !d.opt.Live || !d.opt.Writable || d.opt.Remote {
+		return ""
+	}
+	number := index
+	if d.opt.Only != "" && l.N > 0 {
+		number = l.N
+	}
+	var out strings.Builder
+	pill := func(kind, text string) {
+		if text != "" {
+			fmt.Fprintf(&out, `<span data-fact="%s">%s</span>`, kind, esc(text))
+		}
+	}
+	word := func(s string) string {
+		if factWord.MatchString(s) {
+			return s
+		}
+		return ""
+	}
+	pill("lane", "lane "+strconv.Itoa(number))
+	if path := d.homePath(l.Worktree); path != "" && !strings.ContainsFunc(path, unicode.IsControl) {
+		pill("checkout", path)
+	}
+	if l.PR > 0 {
+		pill("pr", "PR #"+strconv.Itoa(l.PR))
+	}
+	if profile := word(l.Profile); profile != "" {
+		pill("profile", "profile "+profile)
+	}
+	pill("runner", word(l.Runner))
+	pill("provider", word(l.Provider))
+	pill("model", word(l.Model))
+	return `<p class="mc-pills" data-lane-facts>` + out.String() + `</p>`
+}
+
 func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 	p, role, n := l.p, l.Stage, l.Issue
 	listed, progress, pct := slices.Contains(p.Stages, role), 0, "—"
@@ -323,7 +369,7 @@ func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 	state := show(words != "" || menu != "", `<p class="mc-lane-state"`+show(menu != "", ` role="status"`)+`>`+esc(words)+`</p>`)
 	return fmt.Sprintf(`<article class="mc-lane c-%s held" data-lane="%d" data-issue="%d" data-progress="%d"%s%s>`, color, index, n, progress, show(key != "", ` data-state="`+key+`"`), attrs) +
 		ring(64, 26, 5, float64(progress), show(listed, strconv.Itoa(progress)+" percent through the stages")+show(!listed, "Stage not in this project's list"), pct) +
-		`<div class="mc-lane-main">` + d.lead(p, n) + `<p class="mc-lane-line"><span>` + esc(p.slug+" · "+cmp.Or(stageName(role), "stage not recorded")) + `</span>` + extra + `</p>` + state + `</div>` +
+		`<div class="mc-lane-main">` + d.lead(p, n) + `<p class="mc-lane-line"><span>` + esc(p.slug+" · "+cmp.Or(stageName(role), "stage not recorded")) + `</span>` + extra + `</p>` + d.laneFacts(l, index) + state + `</div>` +
 		`<div class="mc-lane-side">` + menu + show(len(figures) > 0, `<p>`+strings.Join(figures, " · ")+`</p>`) + `</div>` +
 		`<ol class="mc-stages">` + track + `</ol></article>`
 }

@@ -153,10 +153,11 @@ Workflow (do ALL of it — the publish step is not optional):
    line (`Closes #<N>`, or `Part of #<N>` for all but the last PR on
    multi-PR issues; a batch lead also closes each member:
    `pipeline-vcs.sh batch-members <N>`). A regression fix gets `**Regresses:** #<pr>` on its own
-   line in the body, not `**Regression:**`. In a fix round, if the change makes any stale, refresh
-   the body at the end with
+   line in the body, not `**Regression:**`. A fix round refreshes a stale body last with
    `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr-<N>.body`
-   (written as in step 7); never `gh pr edit`.
+   (written as in step 7); never `gh pr edit`. All findings reviewer `PR-body:<line>`: only
+   that, read back with `view-pr`; no code change or commit (never empty), usual answer; a
+   fresh review follows.
 7. **Open the PR**. The headless shell allows no `read`
    or shell write, so write the body with the **Write tool** (it makes the
    directory) to `.talos/developer-pr-<N>.body` (not `.md`: a project hook may

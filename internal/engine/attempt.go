@@ -150,7 +150,7 @@ func (l *stageLog) startLane(common string, primary runner.Connection) {
 	}
 	l.lane = dashboard.FleetLane{Repo: slug, Worktree: worktree, Stage: l.req.Role, Issue: l.req.Issue, PR: l.req.PR, StartedAt: time.Now()}
 	l.fleet = dashboard.NewFleetWriter(state, dashboard.FleetDirFrom(l.env))
-	l.connection(primary.Runner, primary.Profile)
+	l.connection(primary.Runner, primary.Profile, "", "")
 }
 
 // In addition to the dashboard's shape checks, keep even a syntactically
@@ -165,10 +165,18 @@ func (l *stageLog) laneSecret(value string) bool {
 	return false
 }
 
-func (l *stageLog) connection(id runner.ID, profile string) {
-	l.lane.Runner, l.lane.Profile = string(id), profile
+// connection records what the lane's runner launched with. Provider and model
+// are only what the launch reported; "" says it did not, never a default.
+func (l *stageLog) connection(id runner.ID, profile, provider, model string) {
+	l.lane.Runner, l.lane.Profile, l.lane.Provider, l.lane.Model = string(id), profile, provider, model
 	if l.laneSecret(profile) {
 		l.lane.Profile = ""
+	}
+	if !dashboard.FleetWord(provider) || l.laneSecret(provider) {
+		l.lane.Provider = ""
+	}
+	if !dashboard.FleetWord(model) || l.laneSecret(model) {
+		l.lane.Model = ""
 	}
 	_ = l.fleet.PublishFleet(l.lane)
 }
@@ -189,8 +197,8 @@ func (l *stageLog) observe(event runner.Event) {
 			if account, ok := strings.CutPrefix(a.Account, "profile:"); ok {
 				profile, _, _ = strings.Cut(account, ":")
 			}
-			if l.lane.Runner != string(a.Runner) || l.lane.Profile != profile {
-				l.connection(a.Runner, profile)
+			if l.lane.Runner != string(a.Runner) || l.lane.Profile != profile || l.lane.Provider != a.Provider || l.lane.Model != a.Model {
+				l.connection(a.Runner, profile, a.Provider, a.Model)
 			}
 		}
 	case runner.EventAttempt:

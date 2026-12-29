@@ -209,7 +209,7 @@ func (f *foreground) clearHolder(ctx context.Context, a router.Action, gate land
 	r, err := f.e.Landing.ClearHolder(context.WithValue(notes.keep(ctx), landingDriverKey{}, f), a.PR, a.Issue, gate.Base)
 	if err != nil {
 		notes.tell(f.e.Warn)
-		return loopError("merge-failed recovery=unverified")
+		return loopError("merge-failed recovery=unverified detail=" + detailHolderUnread)
 	}
 	return f.holder(ctx, a.Issue, r, &notes)
 }
@@ -246,7 +246,7 @@ func (f *foreground) holder(ctx context.Context, issue int, r landing.Result, no
 	if r.Pending {
 		word = "unverified"
 	}
-	return loopError(fmt.Sprintf("merge-failed recovery=%s pending_pr=%d pending_issue=%d detail=%s", word, h.PR, h.Lead, r.Detail))
+	return loopError(fmt.Sprintf("merge-failed recovery=%s pending_pr=%d pending_issue=%d detail=%s", word, h.PR, h.Lead, safeDetail(r.Detail, detailOutcomeUnknown)))
 }
 
 func (f *foreground) tell(ctx context.Context, text string) {
@@ -313,7 +313,7 @@ func (f *foreground) settleArmed(ctx context.Context) bookkeeping.Step {
 			notes.tell(f.e.Warn)
 			f.tell(ctx, fmt.Sprintf("PR #%d was armed at %s and could not be checked (%s); look at its merge box", rec.PR, rec.Head, one.Detail))
 			if f.opt.Issue == 0 || rec.Names(f.opt.Issue) || one.Detail == "disarm-failed" || one.Detail == "disarm-unproven" {
-				return loopError(fmt.Sprintf("merge-failed recovery=unverified pending_pr=%d detail=%s", rec.PR, one.Detail))
+				return loopError(fmt.Sprintf("merge-failed recovery=unverified pending_pr=%d detail=%s", rec.PR, safeDetail(one.Detail, detailOutcomeUnknown)))
 			}
 		}
 	}
@@ -335,10 +335,10 @@ func armedWhy(detail string) string {
 // refusalDetail is the bounded cause on a stop line of a refused merge.
 func refusalDetail(r landing.Result) string {
 	switch {
-	case r.Refusal.Reason != "":
+	case knownRefusals[r.Refusal.Reason]:
 		return " detail=" + r.Refusal.Reason
-	case r.Reason != "" && r.Reason != "merge-refused":
+	case r.Reason != "merge-refused" && safeDetail(r.Reason, "") != "":
 		return " detail=" + r.Reason
 	}
-	return ""
+	return " detail=" + detailMergeRefused
 }

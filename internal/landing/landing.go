@@ -763,6 +763,12 @@ func unrelated(record string, target int) bool {
 	return err == nil && !r.Names(target)
 }
 
+// CommonDir is the git common directory this service lands from, where the
+// driver keeps the state that holds a pull request from landing (#1766).
+func (s *Service) CommonDir(ctx context.Context) (string, error) {
+	return s.opt.Git.CommonDir(ctx)
+}
+
 // Pending returns the base's landing record, nil when there is none. A sweep
 // must not close issues or remove worktrees while it answers anything else. A
 // record that cannot be read is an error.

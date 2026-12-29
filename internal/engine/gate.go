@@ -39,6 +39,16 @@ func (e *Engine) MergeGate(ctx context.Context, pr, issue int, head string) (lan
 	if e.Landing == nil || e.Gate == nil || e.Config == nil {
 		return landing.GateResult{}, &landing.StopError{Reason: "state-unavailable"}
 	}
+	// A developer question on this PR (#1766) holds it before any stamp,
+	// enqueue or merge, whatever its labels and approvals say.
+	if held, err := e.questionHold(ctx, pr, issue); err != nil {
+		if ctx.Err() != nil {
+			return landing.GateResult{}, ctx.Err()
+		}
+		return landing.GateResult{}, &landing.StopError{Reason: "state-unavailable"}
+	} else if held != "" {
+		return landing.GateResult{Verdict: landing.VerdictWait, Reason: held, PR: pr, Issue: issue}, nil
+	}
 	d, note, err := e.mergeDecisions(ctx, issue)
 	if err != nil {
 		if ctx.Err() != nil {

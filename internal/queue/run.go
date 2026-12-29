@@ -837,11 +837,27 @@ func (r *runner) free(ctx context.Context, m member) (bool, error) {
 		return false, nil
 	}
 	if r.labels.hold == "" {
+		if reason := r.memberHeld(ctx, m); reason != "" {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			r.emit("skipped", fmt.Sprintf("%d reason=%s", m.PR, reason))
+			r.seen[m.PR], r.missing = true, true
+			return false, nil
+		}
 		return true, nil
 	}
 	err = r.leave(ctx, m, leaveHeld, r.labels.hold)
 	r.emit("left", fmt.Sprintf("%d reason=%s", m.PR, strings.TrimPrefix(r.labels.hold, "pipeline:")))
 	return false, err
+}
+
+// memberHeld is Options.Held's word for the member, "" without the hook.
+func (r *runner) memberHeld(ctx context.Context, m member) string {
+	if r.q.opt.Held == nil {
+		return ""
+	}
+	return r.q.opt.Held(ctx, m.PR, m.issue)
 }
 
 // ── leaving the queue ───────────────────────────────────────────────────────
@@ -1236,7 +1252,7 @@ func (r *runner) nextSpeculative(ctx context.Context, used map[int]bool, limit i
 		if ok, err = r.readLabels(ctx, m); err != nil {
 			return nil, err
 		}
-		if !ok || r.labels.hold != "" {
+		if !ok || r.labels.hold != "" || r.memberHeld(ctx, m) != "" {
 			break
 		}
 		used[m.PR] = true
@@ -2234,7 +2250,10 @@ func (r *runner) landOne(ctx context.Context, m member, base string, wasDraft bo
 		r.emit("retry_after_s", strconv.FormatInt(wait, 10))
 		return endWith("wait", "rate-limited")
 	default:
+		// Nothing proves whether the merge went in: say so in a fixed word,
+		// as an unproven landing does, never in the provider's text (#1751).
 		r.res.Unconfirmed = append(r.res.Unconfirmed, m.PR)
+		r.warn("landing-unverified", "pr="+pr)
 		r.emit("pr", pr)
 		return endWith("block", "merge-failed")
 	}

@@ -174,6 +174,9 @@ type Request struct {
 	EmbedChange bool
 	// DriverCheckout tells the developer it works in the driver's checkout.
 	DriverCheckout bool
+	// BodyOnly says that every finding of a developer fix round is a reviewer
+	// PR-body finding, which the driver checks by reading the body back (#1714).
+	BodyOnly bool
 	// QARunStatus is the exit status of the driver's own qa-run, when it made one.
 	QARunStatus *int
 	// QA is required for a first QA prompt of a PR.
@@ -458,6 +461,9 @@ func (r *Request) Validate() error {
 	}
 	if r.DriverCheckout && r.Role != "developer" {
 		return usage("usage", errors.New("DriverCheckout is the developer's"))
+	}
+	if r.BodyOnly && (r.Role != "developer" || r.Shape != FixRound) {
+		return usage("usage", errors.New("BodyOnly is for a developer fix round"))
 	}
 	if r.QARunStatus != nil && (r.Role != "qa" || r.PR == 0 || r.Worktree == "") {
 		return usage("usage", errors.New("QARunStatus needs role qa, PR and Worktree"))

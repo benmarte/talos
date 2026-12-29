@@ -944,7 +944,7 @@ func TestLandOutcomesStayApart(t *testing.T) {
 		res   LandResult
 		lines []string
 	}{
-		{LandResult{}, []string{"verdict=block", "reason=merge-failed", "pr=11"}},
+		{LandResult{}, []string{"verdict=block", "reason=merge-failed", "pr=11", "warn reason=landing-unverified pr=11"}},
 		{LandResult{Outcome: LandRefused}, []string{"verdict=wait", "reason=queue-state-unverified", "pr=11"}},
 		{LandResult{Outcome: LandRefused, Reason: "base-moved"},
 			[]string{"verdict=wait", "reason=queue-state-unverified", "pr=11", "warn reason=base-moved pr=11"}},

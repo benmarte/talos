@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	checklist "github.com/benmarte/talos/internal/review"
 )
 
 // ── done ────────────────────────────────────────────────────────────────────
@@ -1340,6 +1342,13 @@ func (g *gate) index() {
 		} else if strings.HasPrefix(last, "<!-- talos:reviewed ") {
 			delete(g.latest, findingRole(m.body, g.header))
 			continue
+		} else if strings.HasPrefix(last, "<!-- talos:rereview ") {
+			for _, role := range checklist.RereviewRoles {
+				if checklist.Voids(last, role) {
+					delete(g.latest, role)
+				}
+			}
+			continue
 		} else {
 			continue
 		}
@@ -1417,6 +1426,9 @@ func (g *gate) rotate(head string, keys map[string]string) error {
 			last := strip(rows[len(rows)-1])
 			if strings.HasPrefix(last, "<!-- talos:reviewed ") && findingRole(m.body, g.header) == role {
 				break // an older approval cannot overrule a later finding
+			}
+			if checklist.Voids(last, role) {
+				break // nor a re-review the PR's body asked for (#1714)
 			}
 			found := anyApproval.FindStringSubmatch(last)
 			if found == nil || found[1] != role {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,6 +107,7 @@ var (
 	stampTimeRE    = regexp.MustCompile(`\A([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:?[0-9]{2})?\z`)
 	areaAskedRE    = regexp.MustCompile(`\A<!--` + spaceClass + `*talos:needs-owner` + spaceClass + `*-->\z`)
 	areaReviewedRE = regexp.MustCompile(`<!-- talos:reviewed sha=([0-9a-f]{40}) -->`)
+	rereviewRE     = regexp.MustCompile(`\A<!-- talos:rereview sha=(` + shaOrLongerSHA + `) roles=([a-z]+(?:,[a-z]+)*) -->\z`)
 	areaEnds       = []string{"**Non-blocking notes", "**Outside this PR", "**Human-attention", "**Human attention"}
 )
 
@@ -593,6 +595,10 @@ func NewGeneration(comments []Comment, trust Trust, header, head string, keys ma
 				// An older approval cannot overrule a later finding.
 				break
 			}
+			if Voids(last, role) {
+				// Nor a re-review the PR's body asked for (#1714).
+				break
+			}
 			if m := looseStampRE.FindStringSubmatch(last); m == nil || m[2] != role {
 				continue
 			}
@@ -610,6 +616,26 @@ func NewGeneration(comments []Comment, trust Trust, header, head string, keys ma
 
 func approvalMarker(sha, role string) string {
 	return "<!-- talos:approval sha=" + sha + " role=" + role + " -->"
+}
+
+// RereviewRoles are the review roles whose verdicts judge the pull request's
+// title and body (the reviewer's PR body rules, the adversarial reviewer's
+// check of every claim the body makes). Security, QA and docs judge the diff,
+// the spec and the docs, never that text.
+var RereviewRoles = []string{"reviewer", "adversarial"}
+
+// RereviewMarker is the last line of the comment Talos posts when a fix round
+// changed only the pull request's body, at an unchanged head (#1714).
+// Every older approval marker of the roles it names stops counting, at any
+// head: those roles review again before a merge. It never grants anything.
+func RereviewMarker(sha string, roles []string) string {
+	return "<!-- talos:rereview sha=" + sha + " roles=" + strings.Join(roles, ",") + " -->"
+}
+
+// Voids says that a comment's last line is a re-review marker naming the role.
+func Voids(last, role string) bool {
+	m := rereviewRE.FindStringSubmatch(last)
+	return m != nil && slices.Contains(strings.Split(m[2], ","), role)
 }
 
 // Verdict is a role's newest verdict: Kind is approval, reviewed (the role's
@@ -637,12 +663,14 @@ type markerReader struct {
 	gate     *judgments
 	warned   bool
 	rejected []string
-	stdout   []string
-	stderr   []string
+	// voided are the roles whose newest marker a re-review marker follows.
+	voided map[string]bool
+	stdout []string
+	stderr []string
 }
 
 func newMarkerReader(comments []Comment, trust Trust, header string) (*markerReader, error) {
-	r := &markerReader{comments: comments, trust: trust, header: header}
+	r := &markerReader{comments: comments, trust: trust, header: header, voided: map[string]bool{}}
 	if trust.Verify && trust.empty() && trust.refused() {
 		r.stderr = append(r.stderr, "pipeline-vcs: check-approval-sha: [warn] the authenticated-user lookup (GET /user) was refused and "+
 			"markers.trusted_authors is not set -- every marker is rejected (fail closed). A GitHub Actions "+
@@ -657,13 +685,19 @@ func newMarkerReader(comments []Comment, trust Trust, header string) (*markerRea
 	return r, nil
 }
 
-// find is the role's newest valid marker: its sha and that whole last line.
+// find is the role's newest valid marker: its sha and that whole last line. A
+// trusted re-review marker that names the role and is newer than any of them
+// leaves none (#1714).
 func (r *markerReader) find(role string, verdicts bool) (sha, line string) {
 	for i := len(r.comments) - 1; i >= 0; i-- {
 		body := r.comments[i].Body
 		// The last-line check comes before the author check, always: a quoted
 		// marker must never count.
 		last := lastLine(body)
+		if Voids(last, role) && (!r.trust.Enforced() || r.trust.trusted(r.comments[i].Author)) {
+			r.voided[role] = true
+			return "", ""
+		}
 		m := markerRE.FindStringSubmatch(last)
 		found, named := "", ""
 		switch {
@@ -719,6 +753,10 @@ func (r *markerReader) evidence(head string, labels []string) []Evidence {
 			row.State = "present"
 			if r.gate != nil && a.Role != "docs" && (r.gate.epoch != "" || r.gate.failed(a.Role)) {
 				if sha, _ := r.find(a.Role, false); sha == "" {
+					row.State = "missing"
+				}
+			} else if slices.Contains(RereviewRoles, a.Role) {
+				if r.find(a.Role, false); r.voided[a.Role] {
 					row.State = "missing"
 				}
 			}
@@ -813,6 +851,10 @@ func duplicateMarker(comments []Comment, marker, role string, recovering bool, e
 	}
 	for i := len(comments) - 1; i >= 0; i-- {
 		last := lastLine(comments[i].Body)
+		if Voids(last, role) && (!trust.Enforced() || trust.trusted(comments[i].Author)) {
+			// The marker before it no longer counts: post a new one (#1714).
+			return false, nil
+		}
 		if last != marker && !(isApproval(marker) && isApproval(last)) {
 			continue
 		}

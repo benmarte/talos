@@ -357,7 +357,7 @@ func (f *foreground) pass(ctx context.Context) bookkeeping.Step {
 		}
 		f.retry.target = target
 		var state *router.State
-		r, err := engine.takeNext(ctx, f.leases, target, &state, nil)
+		r, err := engine.takeNext(ctx, f.leases, target, &state, nil, false)
 		if state != nil {
 			f.refreshMap(ctx, state)
 		}

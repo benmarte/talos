@@ -623,6 +623,8 @@ func TestRequestRefusals(t *testing.T) {
 		{"issue", Request{Role: "pm"}, "usage", 2},
 		{"spec source", Request{Role: "developer", Issue: 1, SpecSource: "x"}, "usage", 2},
 		{"driver checkout", Request{Role: "qa", Issue: 1, PR: 2, DriverCheckout: true}, "usage", 2},
+		{"body only, first pass", Request{Role: "developer", Issue: 1, BodyOnly: true}, "usage", 2},
+		{"body only, not the developer", Request{Role: "qa", Issue: 1, PR: 2, Shape: Restamp, BodyOnly: true}, "usage", 2},
 		{"embed", Request{Role: "qa", Issue: 1, PR: 2, EmbedChange: true}, "usage", 2},
 		{"embed without PR", Request{Role: "docs", Issue: 1, EmbedChange: true}, "usage", 2},
 		{"qa-run without worktree", Request{Role: "qa", Issue: 1, PR: 2, QARunStatus: &status}, "usage", 2},

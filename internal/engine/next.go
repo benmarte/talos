@@ -61,7 +61,7 @@ func (e *Engine) TakeNext(ctx context.Context, store *leases.Store, issue int) (
 		if note := CollectNote("next", err); note != "" {
 			decisionWarning(e.Warn, note)
 		}
-	})
+	}, true)
 	e.Snapshot(ctx, state)
 	return r, err
 }
@@ -86,8 +86,12 @@ func CollectNote(verb string, err error) string {
 
 // Let the retry policy observe the same blockers the router saw. A second
 // read here could silently include a new, human-applied block. unread, when set,
-// is told of a failed collect.
-func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, snapshot **router.State, unread func(error)) (router.Result, error) {
+// is told of a failed collect. holds is set for `talos next`, the router of
+// execution.orchestrator: llm: an issue whose developer question holds its PR
+// (#1766) is answered as an owner wait it cannot route past, with nothing
+// written. The foreground leaves it to OwnerHold, which also resumes the
+// developer round from a trusted reply.
+func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, snapshot **router.State, unread func(error), holds bool) (router.Result, error) {
 	if err := e.checkRoute(ctx); err != nil {
 		return e.nextFailure(ctx, err)
 	}
@@ -137,6 +141,7 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 	common := filepath.Dir(store.Path())
 	checker := e.RouteCriteria()
 	var waiting *runner.ProviderWait
+	var owner *router.Result // the first issue a developer question holds
 	for {
 		r, err := e.Next(ctx, s, issue, func(opts *router.RouteOptions) {
 			opts.Leased, opts.DesignSynced, opts.Deferred = o.Leased, o.DesignSynced, o.Deferred
@@ -191,6 +196,17 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 				r = leaseWait(status.RetryAfter)
 			}
 		}
+		if held, ok := nextHold(holds, common, a); ok {
+			if issue == 0 && !slices.Contains(o.Deferred, a.Issue) {
+				// It holds only its own issue: the others are routed on.
+				o.Deferred = append(o.Deferred, a.Issue)
+				if owner == nil {
+					owner = &held
+				}
+				continue
+			}
+			return held, nil
+		}
 		asked, err := e.rewriteSpec(ctx, s, policy, &r)
 		if err != nil {
 			return e.nextFailure(ctx, err)
@@ -225,6 +241,10 @@ func (e *Engine) takeNext(ctx context.Context, store *leases.Store, issue int, s
 		case router.Wait:
 			if waiting != nil {
 				r = providerWait(waiting)
+			} else if owner != nil {
+				if r = *owner; r.Stop != nil {
+					return r, nil
+				}
 			}
 		case router.AskOwner:
 		default:

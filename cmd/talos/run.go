@@ -221,6 +221,10 @@ func clearLaneRecord(dir, name string, pid int, worktree string) error {
 	if current, err := root.Lstat(name); err != nil || !os.SameFile(info, current) {
 		return os.ErrInvalid
 	}
+	// The launch sidecar beside a lane file the caller just proved is the stopped run's.
+	if err := root.Remove(strings.TrimSuffix(name, ".json") + ".launch"); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	return root.Remove(name)
 }
 

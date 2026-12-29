@@ -43,13 +43,17 @@ func(p *project) get(n int)*issue{if p.issues[n]==nil{p.issues[n]=&issue{}};retu
 func alive(pid int)bool{return pid>0&&pid<1<<31&&syscall.Kill(pid,0)!=syscall.ESRCH}
 func (p *project) readLanes(now time.Time,shared []SharedLane) bool {
  dir:=filepath.Join(p.state,"lanes");seen:=false;local:=map[string]int{}
- for _,name:=range names(dir){if !strings.HasSuffix(name,".json"){continue};var r struct {Issue,PID int;Worktree,Role,TS string;Started string `json:"stage_start"`}
+ for _,name:=range names(dir){if !strings.HasSuffix(name,".json"){continue};var r struct {Issue,PID,PR int;Worktree,Role,TS,Runner,Profile string;Started string `json:"stage_start"`}
  if !readJSON(filepath.Join(dir,name),&r)||r.Issue<=0||r.Worktree==""{continue};seen=true;p.get(r.Issue).recorded=true
  if t:=parse(r.TS);t.IsZero()||now.Sub(t)>stale||!alive(r.PID){continue}
- local[r.Worktree]=len(p.lanes);p.lanes=append(p.lanes,lane{SharedLane:SharedLane{Repo:p.slug,Issue:r.Issue,Stage:r.Role,Worktree:r.Worktree,PID:r.PID,StartedAt:r.Started,UpdatedAt:r.TS}})
+ l:=lane{SharedLane:SharedLane{Repo:p.slug,Issue:r.Issue,Stage:r.Role,Worktree:r.Worktree,PID:r.PID,StartedAt:r.Started,UpdatedAt:r.TS,PR:r.PR,Runner:r.Runner,Profile:r.Profile}}
+ // #1713: provider and model sit beside the lane file, for this dispatch only: every binding field must match.
+ var s struct {Slug,Worktree,Provider,Model string;Issue,PID int;Started string `json:"stage_start"`}
+ if r.Started!=""&&readJSON(filepath.Join(dir,strings.TrimSuffix(name,".json")+".launch"),&s)&&s.Slug==p.slug&&s.Worktree==r.Worktree&&s.Issue==r.Issue&&s.PID==r.PID&&s.Started==r.Started{l.Provider,l.Model=s.Provider,s.Model}
+ local[r.Worktree]=len(p.lanes);p.lanes=append(p.lanes,l)
  }
  extra:=map[string]int{}
- for _,r:=range shared {if idx,ok:=local[r.Worktree];ok {l:=&p.lanes[idx];if l.PID==r.PID&&l.Issue==r.Issue&&l.UpdatedAt==r.UpdatedAt&&l.Stage==r.Stage{l.Profile,l.Runner,l.PR,l.participating=r.Profile,r.Runner,r.PR,true};continue}
+ for _,r:=range shared {if idx,ok:=local[r.Worktree];ok {l:=&p.lanes[idx];if l.PID==r.PID&&l.Issue==r.Issue&&l.UpdatedAt==r.UpdatedAt&&l.Stage==r.Stage{l.Profile,l.Runner,l.PR,l.Provider,l.Model,l.participating=r.Profile,r.Runner,r.PR,r.Provider,r.Model,true};continue}
  seen=true;i:=p.get(r.Issue);l:=lane{r,true,!(i.recorded&&now.Sub(parse(r.UpdatedAt))>stale)};if idx,ok:=extra[r.Worktree];ok{p.lanes[idx]=l}else{extra[r.Worktree]=len(p.lanes);p.lanes=append(p.lanes,l)} }
  slices.SortStableFunc(p.lanes,func(a,b lane)int{return strings.Compare(a.Worktree,b.Worktree)})
  for idx:=range p.lanes{l:=&p.lanes[idx];l.N=idx+1;if s:=trailingDigits.FindString(filepath.Base(l.Worktree));s!=""&&len(s)<=9{l.N,_=strconv.Atoi(s)};i:=p.get(l.Issue);i.live,i.recorded=true,true;i.participating=i.participating||l.participating;i.building=i.building||l.Stage=="developer";p.Places[l.Issue]=l.Stage}

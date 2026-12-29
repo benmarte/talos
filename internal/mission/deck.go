@@ -38,8 +38,8 @@ type Options struct {
 }
 
 type SharedLane struct {
-	Repo, Worktree, Stage, Runner, Profile, StartedAt, UpdatedAt string
-	Issue, PR, PID, N                                            int
+	Repo, Worktree, Stage, Runner, Profile, Provider, Model, StartedAt, UpdatedAt string
+	Issue, PR, PID, N                                                             int
 }
 
 type lane struct {

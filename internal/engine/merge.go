@@ -93,15 +93,15 @@ func (f *foreground) recoverLanding(ctx context.Context) bookkeeping.Step {
 	if r.Record == nil {
 		if r.Reason != "" {
 			f.tell(ctx, "the receipt of an unfinished landing cannot be read ("+r.Reason+"); it is kept, and nothing was sent")
-			return loopError("merge-failed recovery=unverified detail=" + r.Reason)
+			return loopError("merge-failed recovery=unverified detail=" + safeDetail(r.Reason, detailStateUnresolved))
 		}
-		return loopError("merge-failed recovery=unverified")
+		return loopError("merge-failed recovery=unverified detail=" + detailStateUnresolved)
 	}
 	f.tell(ctx, landing.Result{Holder: r.Record, Detail: r.Reason}.Explain())
 	if f.holdLanding(r.Record) {
 		return loopNext()
 	}
-	return loopError(fmt.Sprintf("merge-failed recovery=unverified pending_pr=%d pending_issue=%d detail=%s", r.Record.PR, r.Record.Lead, r.Reason))
+	return loopError(fmt.Sprintf("merge-failed recovery=unverified pending_pr=%d pending_issue=%d detail=%s", r.Record.PR, r.Record.Lead, safeDetail(r.Reason, detailOutcomeUnknown)))
 }
 
 func (f *foreground) head(ctx context.Context, pr int) (string, bookkeeping.Step) {
@@ -279,20 +279,35 @@ func gateLine(r landing.GateResult) string {
 // A queue handoff needs the same complete review as a direct merge. Check
 // before Grant copies the labels: an absent set is not an empty one.
 func gateSnapshot(gate landing.GateResult, pr, issue int, head, base string) bool {
+	return snapshotFault(gate, pr, issue, head, base) == ""
+}
+
+// snapshotFault is the first reason gateSnapshot refuses gate, as a bounded
+// detail word, or "" when the snapshot holds (#1751).
+func snapshotFault(gate landing.GateResult, pr, issue int, head, base string) string {
 	for _, labels := range [][]string{gate.PRLabels, gate.IssueLabels} {
 		if labels == nil {
-			return false
+			return detailLabelsMissing
 		}
 		for _, label := range labels {
 			if label == "" || label == bookkeeping.LabelBlocked || label == bookkeeping.LabelNeedsOwner || strings.ContainsAny(label, "\x00\r\n") {
-				return false
+				return detailLabelsBlocked
 			}
 		}
 	}
-	return gate.PR == pr && gate.Issue == issue && gate.Base == base && landing.ValidHead(gate.Head) &&
-		(head == "" || gate.Head == head) &&
-		gate.Reason == "" && len(gate.Writes) == 0 && len(gate.Conflicts) == 0 &&
-		len(gate.Missing) == 0 && len(gate.Stale) == 0 && len(gate.NeverApproved) == 0
+	switch {
+	case gate.PR != pr || gate.Issue != issue:
+		return detailSnapshotBad
+	case gate.Base != base:
+		return detailBaseChanged
+	case !landing.ValidHead(gate.Head) || (head != "" && gate.Head != head):
+		return detailHeadMoved
+	case len(gate.Missing) > 0 || len(gate.Stale) > 0 || len(gate.NeverApproved) > 0:
+		return detailApprovalsLack
+	case gate.Reason != "" || len(gate.Writes) > 0 || len(gate.Conflicts) > 0:
+		return detailSnapshotBad
+	}
+	return ""
 }
 
 func authorizeRoute(a router.Action, head, base string, gate landing.GateResult) (landing.Authorization, error) {
@@ -309,10 +324,17 @@ func authorizeRoute(a router.Action, head, base string, gate landing.GateResult)
 func (f *foreground) land(ctx context.Context, a router.Action, head string, gate landing.GateResult) bookkeeping.Step {
 	auth, err := authorizeRoute(a, head, f.e.Base, gate)
 	if err != nil {
-		return loopError("merge-failed recovery=unverified")
+		return loopError("merge-failed recovery=unverified detail=" + authorizeDetail(a, head, f.e.Base, gate))
 	}
 	if s := f.beforeWrite(ctx, a.Issue); s.Kind != "" {
 		return s
+	}
+	// The last read before the merge request: a developer question that came
+	// up since the gate still holds the PR (#1766).
+	if held, err := f.e.questionHold(ctx, a.PR, a.Issue); err != nil {
+		return loopError("state-unavailable")
+	} else if held != "" {
+		return loopStop(gateLine(landing.GateResult{Verdict: landing.VerdictWait, Reason: held}))
 	}
 	// Land owns locking, the second gate, the durable intent and the only
 	// merge request. Only a proven non-write may restart routing.
@@ -401,7 +423,7 @@ func landingStep(pr int, targeted bool, r landing.Result, err error) bookkeeping
 				// run settles those steps from the receipt without merging (#1755).
 				return loopStop(merged + " reason=bookkeeping-pending" + pendingSteps(r.Warnings))
 			}
-			return loopStop(merged + " reason=merge-failed recovery=unverified")
+			return loopStop(merged + " reason=merge-failed recovery=unverified detail=" + detailOutcomeUnknown)
 		}
 		if targeted {
 			return loopStop(merged)
@@ -410,10 +432,10 @@ func landingStep(pr int, targeted bool, r landing.Result, err error) bookkeeping
 	}
 	if r.Pending || err != nil || r.Outcome == landing.OutcomeUnverified {
 		detail := r.Reason
-		if detail == "merge-failed" || detail == "" {
-			detail = "outcome-unknown"
+		if detail == "merge-failed" {
+			detail = ""
 		}
-		return loopError("merge-failed recovery=unverified detail=" + detail)
+		return loopError("merge-failed recovery=unverified detail=" + safeDetail(detail, detailOutcomeUnknown))
 	}
 	switch r.Outcome {
 	case landing.OutcomeWait, landing.OutcomeRegate:

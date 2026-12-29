@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -574,6 +575,11 @@ func (k *Keeper) owed(issue int) (st ownerState, ok bool, err error) {
 	if !has {
 		return st, false, nil
 	}
+	return readOwed(path)
+}
+
+// readOwed reads one state file, as owed does.
+func readOwed(path string) (st ownerState, ok bool, err error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return st, false, nil
@@ -595,6 +601,48 @@ func (k *Keeper) owed(issue int) (st ownerState, ok bool, err error) {
 		return ownerState{}, true, errors.New("owner question state malformed")
 	}
 	return st, true, nil
+}
+
+// QuestionHold says, reading only, whether a developer question holds pull
+// request pr of issue (#1766): HoldQuestion or "". It is what every path that
+// can merge, enqueue or route past the PR asks besides the foreground's
+// OwnerHold: it posts nothing, labels nothing and never changes the state file,
+// so only Done accepting the developer round from a trusted reply clears it.
+// pr 0 is a PR not known yet: any hold of the issue holds it. A hold of another
+// issue that names pr holds it too. The issue's own state file that cannot be
+// read holds it with an error; so does a state directory that cannot be listed.
+// One of another issue that cannot be read holds that issue, not this one.
+func QuestionHold(stateDir string, pr, issue int) (string, error) {
+	if stateDir == "" || issue <= 0 || pr < 0 {
+		return HoldQuestion, errors.New("owner question state unavailable")
+	}
+	st, ok, err := readOwed(filepath.Join(stateDir, ownerOwed+"."+num(issue)))
+	if err != nil {
+		return HoldQuestion, err
+	}
+	if ok && (st.pr == 0 || pr == 0 || st.pr == pr) {
+		return HoldQuestion, nil
+	}
+	if pr == 0 {
+		return "", nil
+	}
+	entries, err := os.ReadDir(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return HoldQuestion, errors.New("owner question state unreadable")
+	}
+	for _, entry := range entries {
+		n, found := strings.CutPrefix(entry.Name(), ownerOwed+".")
+		if !found || n == num(issue) || !allDigits(n) {
+			continue // a temporary file of writeState has a second dot
+		}
+		if st, ok, err := readOwed(filepath.Join(stateDir, entry.Name())); err == nil && ok && st.pr == pr {
+			return HoldQuestion, nil
+		}
+	}
+	return "", nil
 }
 
 func (k *Keeper) ownerDone(issue int) {
@@ -1109,6 +1157,7 @@ func (c *call) open(ctx context.Context, r *Round) (Step, error) {
 			return Step{}, stop("state-unavailable pr=" + num(r.PR) + " detail=fix-resume-unwritten")
 		}
 		c.k.dropAttemptKey(r.PR) // the kept round is the replay record now
+		c.metaBefore(ctx, r)     // #1714: what a metadata-only round must change
 		return Step{Kind: StepDevelop, Role: "developer", Lease: !r.Leased, Round: r}, nil
 	case "block":
 		line, reason := "verdict=block", g.Value("reason")
@@ -1180,7 +1229,10 @@ func (c *call) reviewed(ctx context.Context, r *Round, role, next string, answer
 
 // CloseRound is the backstop after the developer of a round: one that left the
 // head as it was ends the run, because the same review would only say the same
-// again. A round red CI started is judged by the checks first.
+// again. A round red CI started is judged by the checks first. A round that
+// answered only PR metadata and changed the named parts, by the provider's
+// readback at that head, goes on to a fresh review by every role that judges
+// that text (#1714).
 func (k *Keeper) CloseRound(ctx context.Context, r *Round) Step {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -1191,7 +1243,10 @@ func (k *Keeper) CloseRound(ctx context.Context, r *Round) Step {
 	case r.QA:
 		err = c.stillRed(ctx, r.PR, r.Issue, r.Head, r.Red)
 	default:
-		err = c.unchanged(ctx, r.PR, r.Issue, r.Head, r.Red, r.CI)
+		var fixed bool
+		if fixed, err = c.metaClose(ctx, r); !fixed && err == nil {
+			err = c.unchanged(ctx, r.PR, r.Issue, r.Head, r.Red, r.CI)
+		}
 	}
 	return c.step(Step{}, err)
 }
@@ -1321,6 +1376,12 @@ func (k *Keeper) ResumeRound(ctx context.Context, pr, issue int, leased bool) (s
 	c := k.runCall(issue)
 	r, err := c.resumeRound(ctx, pr, issue, leased)
 	if err == nil && r == nil {
+		// No round to carry on: a metadata round's record that outlived it
+		// is checked before the pull request is routed on (#1714). A new
+		// re-review marker routes it again from what the provider shows.
+		if rerouted, err := c.metaOrphan(ctx, pr, issue); err != nil || rerouted {
+			return c.step(Step{Kind: StepNext}, err), true
+		}
 		return c.step(Step{}, nil), false
 	}
 	return c.step(Step{Kind: StepRound, Round: r}, err), true
@@ -2144,6 +2205,9 @@ func (c *call) settle(ctx context.Context, run *StageRun, o *Outcome, r Result) 
 			return Step{}, failed(role, "decision-write")
 		}
 		c.k.dropRound(pr)
+		if r.Next != "continue" {
+			c.k.metaStopped(pr) // no close follows this round (#1714)
+		}
 		if st, ok, err := c.k.owed(issue); ok && err == nil && st.state == "taken" && st.pr == pr && r.Next == "continue" {
 			c.k.ownerDone(issue) // the round from the owner's reply is done
 		}

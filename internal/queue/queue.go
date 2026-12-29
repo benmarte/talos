@@ -271,6 +271,11 @@ type Options struct {
 	// Approvals is optional. Without it the missing labels are read with
 	// `check-approval-sha <pr> --require-roles --stale-list --head <sha>`.
 	Approvals ApprovalsFunc
+	// Held is optional. It names, as one reason word, what holds a member's
+	// pull request from landing whatever its labels say, such as a developer
+	// question (#1766), else "". It must only read, and must answer held when
+	// it cannot tell. A held member is skipped with its marker kept.
+	Held func(ctx context.Context, pr, issue int) string
 	// Generate is optional. Without it merge.generated_paths is not used.
 	Generate GenerateFunc
 	// Precheck is required when merge.queue_precheck is set: without it Run
