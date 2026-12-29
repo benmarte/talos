@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // codesign stands in for /usr/bin/codesign. A file's signature is its last
@@ -669,5 +670,130 @@ func TestUIServiceSameBytesStreams(t *testing.T) {
 	}
 	if !sameBytes(write("e1", nil), write("e2", nil)) {
 		t.Fatal("empty files differ")
+	}
+}
+
+// launchctl bootout can return while launchd is still removing the job; a
+// bootstrap of the same label then fails ("Bootstrap failed: 5"). The install
+// swaps the program and bootstraps once, only after launchd stops listing the
+// job, and otherwise changes nothing.
+func TestUIServiceWaitsForLaunchdRemoval(t *testing.T) {
+	for _, what := range []string{"async", "never", "unreadable", "foreign", "cancelled", "rollback", "rollback never", "stopped rollback"} {
+		t.Run(what, func(t *testing.T) {
+			m := newUITestManager(t, "darwin")
+			if err := m.s.change(t.Context(), m.build("talos-go-a", "build A"), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			old := uiInode(t, m.s.copyPath())
+			oldData, _ := os.ReadFile(m.s.copyPath())
+			unit, _ := os.ReadFile(m.s.unit)
+			if what == "stopped rollback" {
+				m.job = uiJob{} // stopped and unloaded before the install
+				if err := os.WriteFile(filepath.Join(m.s.home, "ui.stopped"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := m.job
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			m.async = 3
+			listed := 0
+			m.onPrint = func() {
+				if m.removing == 0 {
+					return
+				}
+				listed++
+				// While launchd lists a job, the stable path holds the old
+				// program: not swapped yet, or already rolled back.
+				if data, _ := os.ReadFile(m.s.copyPath()); !bytes.Equal(data, oldData) {
+					t.Error("program swapped while launchd still listed the job")
+				}
+				switch what {
+				case "unreadable":
+					m.printErr = errors.New("launchctl print failed")
+				case "foreign":
+					m.fragment = "/other/dev.talos.ui.plist"
+				case "cancelled":
+					if listed == 2 {
+						cancel()
+					}
+				}
+			}
+			switch what {
+			case "never", "unreadable", "foreign", "cancelled":
+				m.async = -1
+				m.s.removal = 20 * time.Millisecond
+			case "rollback", "stopped rollback":
+				m.async, m.fail = 2, "bootstrap"
+			case "rollback never":
+				m.async, m.fail = 2, "bootstrap"
+				m.s.removal = 20 * time.Millisecond
+				m.onFailure = func() { m.async = -1 }
+			}
+			m.actions, m.calls = nil, nil
+			err := m.s.change(ctx, m.build("talos-go-b", "build B"), io.Discard)
+			var verbs, calls []string
+			for _, a := range m.actions {
+				verbs = append(verbs, strings.Fields(a)[0])
+			}
+			for _, c := range m.calls {
+				if !strings.HasPrefix(c, "codesign") {
+					calls = append(calls, c)
+				}
+			}
+			data, _ := os.ReadFile(m.s.copyPath())
+			if after, _ := os.ReadFile(m.s.unit); !bytes.Equal(after, unit) {
+				t.Fatal("the plist changed")
+			}
+			if what == "async" {
+				// Listed for three polls, then gone: one bootstrap, after that.
+				if err != nil || string(data) != "build B\n#sig adhoc dev.talos.ui" || !m.job.loaded ||
+					!slices.Equal(calls, []string{"print", "bootout", "print", "print", "print", "print", "bootstrap"}) {
+					t.Fatal(err, calls, string(data))
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected failure", calls)
+			}
+			if !os.SameFile(old, uiInode(t, m.s.copyPath())) || !bytes.Equal(data, oldData) {
+				t.Fatalf("previous program not kept: %q", data)
+			}
+			if m.job != job {
+				t.Fatalf("job not restored: %v vs %v %q", m.job, job, calls)
+			}
+			switch what {
+			case "never", "unreadable", "foreign", "cancelled":
+				// No swap and no bootstrap: the old job is left to launchd.
+				if !slices.Equal(verbs, []string{"bootout"}) {
+					t.Fatal(verbs)
+				}
+				want := map[string]string{
+					"never":      "launchd did not finish removing the dashboard service; nothing was changed, run again",
+					"unreadable": "launchctl print failed",
+					"foreign":    "refusing to control a different or unrecognized dashboard job",
+					"cancelled":  context.Canceled.Error(),
+				}[what]
+				if !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
+					t.Fatal(err)
+				}
+			case "rollback":
+				// The new job is booted out and gone before the old unit is
+				// bootstrapped again: each bootstrap follows a print that
+				// found no job.
+				if !slices.Equal(calls, []string{"print", "bootout", "print", "print", "print", "bootstrap", "print", "bootout", "print", "print", "print", "bootstrap"}) {
+					t.Fatal(calls)
+				}
+			case "rollback never":
+				if !slices.Equal(verbs, []string{"bootout", "bootstrap", "bootout"}) || !strings.Contains(err.Error(), "during rollback") {
+					t.Fatal(verbs, err)
+				}
+			case "stopped rollback":
+				// Not loaded before, not started now.
+				if !slices.Equal(calls, []string{"print", "bootstrap", "print", "bootout", "print", "print", "print"}) || m.job.loaded {
+					t.Fatal(calls, m.job)
+				}
+			}
+		})
 	}
 }

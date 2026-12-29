@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A private filesystem and a per-test manager: no command, login session,
@@ -24,6 +25,12 @@ type uiTestManager struct {
 	calls, actions   []string
 	fail             string
 	onFailure        func()
+	// launchd removes a booted-out job asynchronously: after each bootout the
+	// job stays listed for async prints (-1: it never goes), and a bootstrap
+	// of a listed label fails as launchd's does.
+	async, removing int
+	printErr        error  // print fails like an unreadable launchctl
+	onPrint         func() // called at each print
 }
 
 func newUITestManager(t *testing.T, platform string) *uiTestManager {
@@ -45,6 +52,7 @@ func newUITestManager(t *testing.T, platform string) *uiTestManager {
 	}
 	m := &uiTestManager{t: t, s: s, exe: filepath.Join(root, `talos & %i "bin"`), fragment: s.unit}
 	m.s.exec = m.invoke
+	m.s.removal, m.s.removalPoll = 5*time.Second, time.Millisecond
 	if m.s.codesign != nil {
 		m.s.codesign = m.codesign
 	}
@@ -76,6 +84,18 @@ func (m *uiTestManager) invoke(ctx context.Context, program string, args ...stri
 	case "print":
 		if args[1] != fmt.Sprintf("gui/%d/dev.talos.ui", os.Getuid()) {
 			m.t.Fatalf("wrong launchd job: %q", args)
+		}
+		if m.onPrint != nil {
+			m.onPrint()
+		}
+		if m.printErr != nil {
+			return "", m.printErr
+		}
+		if m.removing > 0 {
+			// Listed this time; gone from the next print on.
+			if m.removing--; m.removing == 0 {
+				defer func() { m.job = uiJob{} }()
+			}
 		}
 		if !m.job.loaded {
 			return "", os.ErrNotExist
@@ -114,12 +134,18 @@ func (m *uiTestManager) invoke(ctx context.Context, program string, args ...stri
 		if !slices.Equal(args[1:], []string{fmt.Sprintf("gui/%d", os.Getuid()), m.s.unit}) {
 			m.t.Fatalf("wrong domain: %q", args)
 		}
+		if m.job.loaded {
+			m.actions = append(m.actions, strings.Join(args, " "))
+			return "", errors.New("Bootstrap failed: 5: Input/output error")
+		}
 		m.job = uiJob{loaded: true, active: true}
 	case "bootout":
 		if args[1] != fmt.Sprintf("gui/%d/dev.talos.ui", os.Getuid()) {
 			m.t.Fatalf("wrong bootout: %q", args)
 		}
-		m.job = uiJob{}
+		if m.removing = m.async; m.async == 0 {
+			m.job = uiJob{}
+		}
 	default:
 		m.t.Fatalf("unexpected service operation: %q", args)
 	}

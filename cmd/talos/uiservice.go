@@ -39,7 +39,20 @@ type uiService struct {
 	fleet string
 	// codesign runs /usr/bin/codesign (macOS only; nil on Linux).
 	codesign func(context.Context, ...string) (string, error)
+	// removal bounds the wait for launchd to finish removing a booted-out
+	// job, polled every removalPoll (zero: the defaults below; tests inject).
+	removal, removalPoll time.Duration
 }
+
+const (
+	// launchd gives a job's process ExitTimeOut (20 s by default) to exit
+	// before it kills it; the bound covers that.
+	uiRemoval     = 30 * time.Second
+	uiRemovalPoll = 100 * time.Millisecond
+)
+
+// errUIRemoving: launchd still listed the job when the wait ran out.
+var errUIRemoving = errors.New("launchd did not finish removing the dashboard service")
 
 // withFleet takes an explicit TALOS_FLEET_DIR from the installing shell: an
 // absolute folder, or "off" (also for an empty value) to keep the service's
@@ -404,6 +417,42 @@ func (s uiService) job(ctx context.Context) (uiJob, error) {
 	return uiJob{}, errors.New("refusing to control a different or unrecognized dashboard job")
 }
 
+// removed waits until launchd no longer lists our job. `launchctl bootout`
+// can return while launchd is still removing it (the process may take up to
+// ExitTimeOut to exit), and a bootstrap of the same label then fails. Gone:
+// nil. Still ours: wait, within the bound. Unreadable or another job: refuse.
+// Nothing is retried: the caller bootstraps once, after this returns nil.
+func (s uiService) removed(ctx context.Context) error {
+	limit, every := s.removal, s.removalPoll
+	if limit <= 0 {
+		limit = uiRemoval
+	}
+	if every <= 0 {
+		every = uiRemovalPoll
+	}
+	deadline := time.Now().Add(limit)
+	for {
+		job, err := s.job(ctx)
+		if err != nil {
+			return err
+		}
+		if !job.loaded {
+			return nil
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return errUIRemoving
+		}
+		timer := time.NewTimer(min(every, left))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func refreshUIService(ctx context.Context, exe string) error {
 	s, err := newUIService(runtime.GOOS, os.Getenv("HOME"), os.Getenv("TALOS_HOME"), os.Getenv("XDG_CONFIG_HOME"))
 	if err == nil {
@@ -583,6 +632,13 @@ func (s uiService) apply(ctx context.Context, before, after []byte, old uiJob, c
 		if err = s.run(ctx, "bootout", s.domain+"/"+uiLabel); err != nil {
 			return err
 		}
+		// Swap nothing and bootstrap nothing until launchd has let go of it.
+		if err = s.removed(ctx); errors.Is(err, errUIRemoving) {
+			err = fmt.Errorf("%w; nothing was changed, run again", err)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	// Swap the program only while no job of ours runs from it.
 	if copied != nil && !copied.same {
@@ -656,6 +712,12 @@ func (s uiService) restore(ctx context.Context, current, before []byte, old uiJo
 			}
 			if job.loaded {
 				undo = s.run(ctx, "bootout", s.domain+"/"+uiLabel)
+				if undo == nil {
+					// The previous unit is bootstrapped only once this job is gone.
+					if undo = s.removed(ctx); errors.Is(undo, errUIRemoving) {
+						undo = fmt.Errorf("%w during rollback; the previous plist is back but its job was not started, run again", undo)
+					}
+				}
 			}
 		} else if job.loaded {
 			if !old.enabled && job.enabled {
