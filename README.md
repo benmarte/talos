@@ -26,15 +26,14 @@ It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, t
 - **Merges in order.** An optional [merge queue](docs/reference.md#merge-queue) (`merge.queue`) tests each PR on top of the ones ahead of it, with Talos's own queue or your provider's, and shows its position on the PR.
 - **Tells the room.** Slack, Discord, Teams, Buzz or a command of your own hear when work moves ([notifications](docs/reference.md#notifications-1)).
 
-## What's new in v0.29.0
+## What's new in v0.30.0
 
-Read the [upgrade and rollback instructions](docs/reference.md#upgrading-from-v0280) before updating. Stop active runs, finish pending merges and back up the Talos home first.
+Read the [upgrade and rollback instructions](docs/reference.md#upgrading-from-v0290) before updating. Stop active runs, finish pending merges and back up the Talos home first.
 
-- **Less repeated review.** With a complete [independent risk policy](docs/reference.md#automatic-selection-pipelineconsolidate_roles), routine issues can combine triage and specification. Developers see related findings together. After two blocked revisions, all enabled specialists join on subsequent revisions. Mandatory reviews start on the first revision. Use `pipeline.consolidate_roles: false` to opt out.
-- **Safer handoffs.** Talos checks test mappings before implementation, binds judgments to the revision under review and supports [owner approval of designs](docs/reference.md#design-before-the-build). Interrupted work is saved locally. `talos.sh run --handoff` shows where to resume.
-- **More useful lanes.** [Multi-lane runs](docs/reference.md#multi-lane-repos) can release clean checkouts while CI runs, refill from an explicit issue list and wait out temporary limits. Each run keeps its starting settings. You can cap concurrent verification, set stage timeouts and try [parallel reviews](docs/reference.md#parallel-review-inference) separately.
-- **Dashboard controls.** [Fleet](docs/reference.md#the-fleet-view) can show lanes across participating local installations. Choose a project folder, start a detached issue run, or stop an individual lane after its stage or immediately.
-- **Measure the results.** [Replay a run](docs/reference.md#replay-a-recorded-run), compare [completed work per hour](docs/reference.md#throughput-trial) and inspect [quality reports](docs/reference.md#quality-reviews). Before switching hosts, check [provider capabilities](docs/reference.md#providers-and-prerequisites) with `bash scripts/pipeline-vcs.sh capabilities`.
+- **A native program.** `install.sh` builds `talos` from the checkout (Go required) and keeps the previous program for `install.sh --rollback` ([Install](docs/reference.md#install)). A build from source names itself a development build with its commit (`talos version`: `Talos Go development build <commit12>`); that is by design, and only release builds print a version number.
+- **No `gh`, `glab`, `az` or `curl` needed.** GitHub, GitLab and Azure DevOps use their REST APIs with a token ([providers](docs/reference.md#providers-and-prerequisites)).
+- **Merges and QA.** GitHub's **Allow auto-merge** setting is no longer read as your merge policy: with `merge.auto: true`, a PR that passed every gate and that GitHub's rules allow merges directly or from the Talos queue even when that setting is off. `merge.auto: false` stays manual ([Human merge](docs/reference.md#human-merge)). `qa-run` always runs its tests, and a developer that stops on its PR asks the owner before the PR moves on.
+- **Dashboard.** The fleet directory is on by default and, on macOS, `talos ui --install-service` runs a stable copy of the program.
 
 ## How it works
 

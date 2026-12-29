@@ -580,6 +580,17 @@ bash <dir>/install.sh --global <original flags>
 
 Stop the candidate, resolve pending landings, and preserve the event history, unfinished work and any `refs/talos/wip/` and `refs/talos/kept/` recovery refs before retiring the trial repository. Run the previous installer with the original flags, restore the previous marketplace source if changed, verify the loaded plugin and restart sessions and the dashboard. Reinstalling software does not undo a provider write. Do not reset the base branch.
 
+### Upgrading from v0.29.0
+
+v0.30.0 replaces the shell scripts with a native Go program, `talos`. Read the [rollback rehearsal](#rehearsing-an-upgrade-and-rollback) before starting, then:
+
+1. Stop every run and the dashboard, [resolve pending landings](#recovering-an-interrupted-merge) with v0.29.0, and back up the Talos home as in [step 1 of the v0.28.0 notes](#upgrading-from-v0280).
+2. Install Go at the `go.mod` version or newer, then run `bash install.sh --global <your flags>` from the new checkout. It builds `bin/talos` and keeps the program it replaces as `bin/talos.previous`. The scripts of your v0.29.0 install keep working until you move timers and aliases to `bin/talos` ([Install](#install)).
+3. Set a provider token variable or `vcs.token_command`: `gh`, `glab`, `az` and `curl` are no longer required ([Providers and prerequisites](#providers-and-prerequisites)). Azure DevOps needs `vcs.azure.org_url` and `vcs.azure.project`.
+4. Check the build with `talos version`, then restart sessions and the dashboard. A build from a checkout prints `Talos Go development build <commit12>` (`+dirty` with uncommitted changes) by design; only a release build prints a version number.
+
+To go back, `install.sh --rollback` reinstalls `bin/talos.previous`. After the first native install over v0.29.0 there is none, so run the v0.29.0 installer from a v0.29.0 checkout and clean up what the native program leaves, as the rehearsal describes.
+
 ### Upgrading from v0.28.0
 
 v0.29.0 changes how runs keep their settings, how interrupted work is saved and when reviews are required. Read the [rollback precautions](#rehearsing-an-upgrade-and-rollback) before starting.
