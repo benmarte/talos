@@ -514,6 +514,15 @@ func (h *oracleHost) serve(r *http.Request, data []byte) (int, any) {
 		return 404, object{"message": "Branch not protected"}
 	case strings.HasPrefix(path, "rules/branches/") && r.Method == "GET":
 		return 200, []object{}
+	case strings.HasPrefix(path, "git/ref/heads/") && r.Method == "GET":
+		// Like GitHub, the branch's commit now, read from the bare origin: a
+		// guarded queue merge checks the live base tip here.
+		branch := strings.TrimPrefix(path, "git/ref/heads/")
+		tip := h.tip(branch)
+		if tip == "" {
+			return 404, object{"message": "Not Found"}
+		}
+		return 200, object{"ref": "refs/heads/" + branch, "object": object{"sha": tip, "type": "commit"}}
 	case strings.HasPrefix(path, "git/refs/heads/") && r.Method == "DELETE":
 		ref := strings.TrimPrefix(path, "git/")
 		if h.git("rev-parse", "--verify", "--quiet", ref) == "" {

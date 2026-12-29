@@ -2,6 +2,7 @@ package ghvcs
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -111,7 +112,8 @@ func TestGuardedMergeSendsOnlyWhatGitHubAllows(t *testing.T) {
 		code     int
 		puts     int
 		arms     int
-		pullGets int // 0: not checked
+		pullGets int      // 0: not checked
+		tips     []string // live tips of main, one a read, the last stays; default shaB
 	}{
 		"direct clean":                      {pulls: []string{pull(state("true", "clean"))}, code: 0, puts: 1},
 		"direct has_hooks":                  {pulls: []string{pull(state("true", "has_hooks"))}, code: 0, puts: 1},
@@ -141,7 +143,7 @@ func TestGuardedMergeSendsOnlyWhatGitHubAllows(t *testing.T) {
 		"direct unknown, blocked":           {pulls: []string{pull(state("null", "unknown")), pull(state("true", "blocked"))}, graphql: ok(armedAnswer), code: 8, arms: 1},
 		"direct unknown, dirty":             {pulls: []string{pull(state("null", "unknown")), pull(state("false", "dirty"))}, code: 5, reason: "not-mergeable", pullGets: 2},
 		"direct unknown, moved head":        {pulls: []string{pull(state("null", "unknown")), pullWith(shaB, labels, state("true", "clean"))}, code: 5, pullGets: 2},
-		"tree unknown, moved base":          {tree: true, pulls: []string{pull(state("null", "unknown")), strings.Replace(pull(state("true", "clean")), shaB, shaA, 1)}, code: 5, pullGets: 2},
+		"tree unknown, moved base":          {tree: true, pulls: []string{pull(state("null", "unknown")), pull(state("true", "clean"))}, tips: []string{shaB, shaA}, code: 5, reason: "base-moved", pullGets: 2},
 		"direct unknown, relabelled":        {pulls: []string{pull(state("null", "unknown")), pullWith(shaA, "[]", state("true", "clean"))}, code: 5, pullGets: 2},
 		"tree blocked":                      {tree: true, pulls: []string{pull(state("true", "blocked"))}, code: 5, reason: "branch-protection", said: "mergeable_state=blocked"},
 		"tree blocked armed":                {tree: true, pulls: []string{pull(state("true", "blocked") + "," + armedAt)}, code: 5, reason: "auto-merge-armed"},
@@ -167,6 +169,15 @@ func TestGuardedMergeSendsOnlyWhatGitHubAllows(t *testing.T) {
 			env := []string{"TALOS_MERGE_ISSUE=7", "TALOS_MERGE_PR_LABELS=review:approved", "TALOS_MERGE_ISSUE_LABELS=bug"}
 			if c.tree {
 				env = append(env, "TALOS_MERGE_BASE_SHA="+shaB, "TALOS_MERGE_TREE="+strings.Repeat("c", 40))
+				tips := c.tips
+				if len(tips) == 0 {
+					tips = []string{shaB}
+				}
+				refs := make([]answer, len(tips))
+				for i, tip := range tips {
+					refs[i] = ok(refJSON("main", tip))
+				}
+				f.on("GET "+repoPath+"/git/ref/heads/main", refs...)
 			}
 			answers := make([]answer, len(c.pulls))
 			for i, body := range c.pulls {
@@ -229,6 +240,7 @@ func TestGuardedTreeMerge(t *testing.T) {
 				f := withChecks(newFixture(t), runJSON("test", "completed", "success"), "")
 				f.on("GET "+repoPath+"/pulls/9", ok(pullWith(shaA, `[{"name":"review:approved"}]`, fields)), ok(mergedPull(commit)))
 				f.on("GET "+repoPath+"/issues/7", ok(issue))
+				f.on("GET "+repoPath+"/git/ref/heads/main", ok(refJSON("main", shaB)))
 				f.on("PUT "+repoPath+"/pulls/9/merge", ok(`{"merged":true}`))
 				f.on("DELETE "+repoPath+"/git/refs/heads/feature/x", answer{status: 204})
 				a := f.adapter(dir, "TALOS_MERGE_ISSUE=7", "TALOS_MERGE_PR_LABELS=review:approved", "TALOS_MERGE_ISSUE_LABELS=bug", "TALOS_CFG_MERGE_REQUIRED_CHECKS=test", "TALOS_MERGE_BASE_SHA="+shaB, "TALOS_MERGE_TREE="+tree)
@@ -243,6 +255,125 @@ func TestGuardedTreeMerge(t *testing.T) {
 			})
 		}
 	}
+}
+
+// refJSON is GitHub's answer to GET git/ref/heads/<branch>.
+func refJSON(branch, sha string) string {
+	return `{"ref":"refs/heads/` + branch + `","node_id":"REF_1","object":{"sha":"` + sha + `","type":"commit"}}`
+}
+
+// TestGuardedMergeReadsTheLiveBaseTip: the expected base is compared with the
+// commit the base branch points at now, never with the pull request's base.sha,
+// which GitHub leaves at the commit it recorded when the branch advances.
+func TestGuardedMergeReadsTheLiveBaseTip(t *testing.T) {
+	const labels = `[{"name":"review:approved"}]`
+	old, current := shaB, strings.Repeat("e", 40) // pullWith's base.sha is shaB
+	issue := `{"number":7,"state":"open","labels":[{"name":"bug"}]}`
+	env := func(base, tree string) []string {
+		return []string{"TALOS_MERGE_ISSUE=7", "TALOS_MERGE_PR_LABELS=review:approved", "TALOS_MERGE_ISSUE_LABELS=bug",
+			"TALOS_MERGE_BASE_SHA=" + base, "TALOS_MERGE_TREE=" + tree}
+	}
+
+	t.Run("stale base.sha, live tip is the expected base", func(t *testing.T) {
+		dir, commit, tree := treeRepository(t)
+		f := newFixture(t)
+		f.on("GET "+repoPath+"/pulls/9", ok(pullJSON(shaA, labels)), ok(mergedPull(commit)))
+		f.on("GET "+repoPath+"/issues/7", ok(issue))
+		f.on("GET "+repoPath+"/git/ref/heads/main", ok(refJSON("main", current)))
+		f.on("PUT "+repoPath+"/pulls/9/merge", ok(`{"merged":true}`))
+		f.on("DELETE "+repoPath+"/git/refs/heads/feature/x", answer{status: 204})
+		got := do(t, f.adapter(dir, env(current, tree)...), "", "merge-pr", "9", "--sha", shaA)
+		if got.code != 0 || len(f.sent("PUT ")) != 1 || len(f.sent("GET "+repoPath+"/git/ref/heads/main")) != 1 {
+			t.Errorf("status %d, %d merge calls, %d tip reads: %s", got.code, len(f.sent("PUT ")),
+				len(f.sent("GET "+repoPath+"/git/ref/heads/main")), got.message)
+		}
+	})
+
+	tree := strings.Repeat("c", 40)
+	for name, c := range map[string]struct {
+		expected string
+		tip      answer
+		reason   string
+	}{
+		"base moved":                  {current, ok(refJSON("main", strings.Repeat("d", 40))), "base-moved"},
+		"stale base.sha, tip old":     {current, ok(refJSON("main", old)), "base-moved"},
+		"base.sha matches, tip moved": {old, ok(refJSON("main", current)), "base-moved"},
+		"tip not found":               {current, refused(404, `{"message":"Not Found","token":"`+fakeToken+`"}`), "base-unverified"},
+		"tip read fails":              {current, refused(500, `{"message":"boom"}`), "base-unverified"},
+		"tip not json":                {current, ok(`<html>`), "base-unverified"},
+		"tip of another branch":       {current, ok(refJSON("main2", current)), "base-unverified"},
+		"tip is a list":               {current, ok(`[` + refJSON("main", current) + `]`), "base-unverified"},
+		"tip is a tag object":         {current, ok(strings.Replace(refJSON("main", current), `"commit"`, `"tag"`, 1)), "base-unverified"},
+		"tip sha missing":             {current, ok(`{"ref":"refs/heads/main","object":{"type":"commit"}}`), "base-unverified"},
+		"tip sha malformed":           {current, ok(refJSON("main", "E"+current[1:])), "base-unverified"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.on("GET "+repoPath+"/pulls/9", ok(pullJSON(shaA, labels)))
+			f.on("GET "+repoPath+"/issues/7", ok(issue))
+			f.on("GET "+repoPath+"/git/ref/heads/main", c.tip)
+			f.on("PUT "+repoPath+"/pulls/9/merge", ok(`{"merged":true}`))
+			got := do(t, f.adapter(gitRepository(t), env(c.expected, tree)...), "", "merge-pr", "9", "--sha", shaA)
+			if got.code != 5 || len(f.sent("PUT ")) != 0 || len(f.sent("POST ")) != 0 {
+				t.Errorf("status %d, %d merge calls, %d posts: %s", got.code, len(f.sent("PUT ")), len(f.sent("POST ")), got.message)
+			}
+			if m := refusalLine.FindStringSubmatch(got.message); m == nil || m[1] != c.reason || m[2] != "" {
+				t.Errorf("refusal %q, want reason %s and nothing GitHub said", got.message, c.reason)
+			}
+			if strings.Contains(got.message, "boom") || strings.Contains(got.message, "Not Found") {
+				t.Errorf("provider text passed on: %q", got.message)
+			}
+		})
+	}
+
+	t.Run("a base branch with a slash", func(t *testing.T) {
+		const base = "release/v1.2+x"
+		f := newFixture(t)
+		pull := strings.Replace(pullJSON(shaA, labels), `"ref":"main"`, `"ref":"`+base+`"`, 1)
+		f.on("GET "+repoPath+"/pulls/9", ok(pull))
+		f.on("GET "+repoPath+"/issues/7", ok(issue))
+		f.on("GET "+repoPath+"/git/ref/heads/release/v1.2%2Bx", ok(refJSON(base, current)))
+		// The merge is answered as not done, so that no landed tree is checked.
+		f.on("PUT "+repoPath+"/pulls/9/merge", ok(`{"merged":false}`))
+		a, err := New(Options{
+			Dir: gitRepository(t), Repo: "acme/widget", Base: base, Token: fakeToken,
+			Env:    append([]string{"TALOS_RETRY_SLEEP_SCALE=0"}, env(current, tree)...),
+			Client: &http.Client{Transport: f},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := do(t, a, "", "merge-pr", "9", "--sha", shaA)
+		if got.code != 5 || len(f.sent("PUT ")) != 1 || len(f.sent("GET "+repoPath+"/git/ref/heads/release/v1.2%2Bx")) != 1 {
+			t.Errorf("status %d, %d merge calls: %s", got.code, len(f.sent("PUT ")), got.message)
+		}
+		// The ref of a branch whose name only starts the same is no answer.
+		f = newFixture(t)
+		f.on("GET "+repoPath+"/pulls/9", ok(pull))
+		f.on("GET "+repoPath+"/issues/7", ok(issue))
+		f.on("GET "+repoPath+"/git/ref/heads/release/v1.2%2Bx", ok(refJSON("release", current)))
+		a, _ = New(Options{
+			Dir: gitRepository(t), Repo: "acme/widget", Base: base, Token: fakeToken,
+			Env:    append([]string{"TALOS_RETRY_SLEEP_SCALE=0"}, env(current, tree)...),
+			Client: &http.Client{Transport: f},
+		})
+		got = do(t, a, "", "merge-pr", "9", "--sha", shaA)
+		if m := refusalLine.FindStringSubmatch(got.message); got.code != 5 || len(f.sent("PUT ")) != 0 || m == nil || m[1] != "base-unverified" {
+			t.Errorf("status %d, %d merge calls: %s", got.code, len(f.sent("PUT ")), got.message)
+		}
+	})
+
+	t.Run("a direct merge reads no tip", func(t *testing.T) {
+		f := newFixture(t)
+		f.on("GET "+repoPath+"/pulls/9", ok(pullJSON(shaA, labels)))
+		f.on("GET "+repoPath+"/issues/7", ok(issue))
+		f.on("PUT "+repoPath+"/pulls/9/merge", ok(`{"merged":true}`))
+		f.on("DELETE "+repoPath+"/git/refs/heads/feature/x", answer{status: 204})
+		a := f.adapter(gitRepository(t), "TALOS_MERGE_ISSUE=7", "TALOS_MERGE_PR_LABELS=review:approved", "TALOS_MERGE_ISSUE_LABELS=bug")
+		if got := do(t, a, "", "merge-pr", "9", "--sha", shaA); got.code != 0 || len(f.sent("PUT ")) != 1 {
+			t.Errorf("status %d: %s", got.code, got.message)
+		}
+	})
 }
 
 // withChecks answers the reads of the checks at the pinned head.
@@ -302,6 +433,7 @@ func TestGuardedMergeOfUnstable(t *testing.T) {
 					"TALOS_CFG_MERGE_REQUIRED_CHECKS=" + c.required}
 				if tree {
 					env = append(env, "TALOS_MERGE_BASE_SHA="+shaB, "TALOS_MERGE_TREE="+strings.Repeat("c", 40))
+					f.on("GET "+repoPath+"/git/ref/heads/main", ok(refJSON("main", shaB)))
 				}
 				got := do(t, f.adapter(gitRepository(t), env...), "", "merge-pr", "9", "--sha", shaA)
 				puts := len(f.sent("PUT "))

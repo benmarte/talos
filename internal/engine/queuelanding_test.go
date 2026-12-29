@@ -32,14 +32,27 @@ type queueJournal struct {
 	unreadable  bool
 	dirty       bool
 	status      queueLandStatus
+	refusal     string  // merge-pr's refusal line, sent with status
+	tip         *string // origin's base tip, nil: the member's base
 	mergeCommit string
 }
+
+// queueLandRefusal is a merge-pr refusal with its sanitized reason line.
+type queueLandRefusal struct {
+	queueLandStatus
+	line string
+}
+
+func (s queueLandRefusal) Error() string { return s.line }
 
 func (j *queueJournal) CommonDir(context.Context) (string, error) { return j.dir, nil }
 func (j *queueJournal) OriginURL(context.Context) (string, error) {
 	return "https://example.test/r.git", nil
 }
 func (j *queueJournal) RemoteTip(context.Context, string) (string, error) {
+	if j.tip != nil {
+		return *j.tip, nil
+	}
 	return j.member.BaseSHA, nil
 }
 func (j *queueJournal) FetchBase(context.Context, string) error { return nil }
@@ -90,6 +103,9 @@ func (j *queueJournal) Do(ctx context.Context, verb string, args []string, _ []b
 		if !ok || snap.Issue != 9 || !slices.Equal(args, []string{"12", "--sha", j.member.Head}) ||
 			snap.BaseSHA != j.member.BaseSHA || snap.Tree != j.member.Tree || !slices.Equal(snap.PRLabels, j.member.PRLabels) || snap.IssueLabels == nil || len(snap.IssueLabels) != 0 {
 			j.t.Fatal("merge missing its tested snapshot")
+		}
+		if j.refusal != "" {
+			return nil, queueLandRefusal{j.status, j.refusal}
 		}
 		if j.status != 0 {
 			return nil, j.status
@@ -220,6 +236,42 @@ func TestQueueLandingConfirmedButCheckoutFailed(t *testing.T) {
 	}
 	if next := q.Land(ctx, m); next.Outcome != queue.LandHeld || j.sends != 1 {
 		t.Fatalf("landed on unfinished bookkeeping: %+v", next)
+	}
+}
+
+// TestQueueLandingBaseRefusals: a base that failed the final guard is refused
+// with a reason that tells a moved base from one whose tip could not be read,
+// and nothing is merged. Other refusals keep their reason.
+func TestQueueLandingBaseRefusals(t *testing.T) {
+	moved, empty := strings.Repeat("f", 40), ""
+	for _, tc := range []struct {
+		name    string
+		tip     *string
+		refusal string
+		want    queue.LandOutcome
+		reason  string
+		sends   int
+	}{
+		{"origin moved", &moved, "", queue.LandRefused, "base-moved", 0},
+		{"origin unreadable", &empty, "", queue.LandRefused, "base-unverified", 0},
+		{"github moved", nil, "pipeline-vcs: merge-pr: refused reason=base-moved http=200", queue.LandRefused, "base-moved", 1},
+		{"github unreadable", nil, "pipeline-vcs: merge-pr: refused reason=base-unverified http=404", queue.LandRefused, "base-unverified", 1},
+		{"github base-modified", nil, "pipeline-vcs: merge-pr: refused reason=base-modified http=405", queue.LandRefused, "merge-refused", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j, q, _ := newQueueJournal(t)
+			j.tip, j.refusal = tc.tip, tc.refusal
+			if tc.refusal != "" {
+				j.status = landing.ExitRefused
+			}
+			if _, err := q.Recover(t.Context(), j.member.Base, j.member.Lock); err != nil {
+				t.Fatal(err)
+			}
+			got := q.Land(t.Context(), j.member)
+			if got.Outcome != tc.want || got.Reason != tc.reason || j.sends != tc.sends || got.Commit != "" || got.Unfinished {
+				t.Fatalf("result %+v, sends=%d; want %v %s", got, j.sends, tc.want, tc.reason)
+			}
+		})
 	}
 }
 

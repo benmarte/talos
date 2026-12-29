@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +154,115 @@ func TestSync(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(got) != want {
 			t.Fatalf("%s: %q, %v", file, got, err)
 		}
+	}
+}
+
+// TestSyncUsesTheFetchedBaseNotTheRecordedOne: GitHub's view-pr baseRefOid is
+// the base commit the pull request recorded, still the old one after the base
+// advanced. Sync goes by the base it fetched, refuses one that moved from the
+// queue's (TALOS_SYNC_BASE), and GitLab and Azure compare baseRefOid as before.
+func TestSyncUsesTheFetchedBaseNotTheRecordedOne(t *testing.T) {
+	configs := map[string]string{
+		"github":     `{"vcs":{"provider":"github"}}`,
+		"github-api": `{"vcs":{"provider":"github-api"}}`,
+		"gitlab":     `{"vcs":{"provider":"gitlab"}}`,
+		"azure":      `{"vcs":{"provider":"azure","azure":{"org_url":"https://dev.example.test/acme/","project":"widget"}}}`,
+	}
+	for provider, text := range configs {
+		t.Run(provider, func(t *testing.T) {
+			ctx := t.Context()
+			dir, remote, conf := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "talos.pipeline.json")
+			if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+				"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@local", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@local",
+				"PIPELINE_BASE_BRANCH=main", "PIPELINE_CONFIG=" + conf}
+			run := func(args ...string) string {
+				t.Helper()
+				cmd := exec.CommandContext(ctx, "git", args...)
+				cmd.Dir, cmd.Env = dir, env
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			write := func(name, text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run("init", "--bare", "--template=", remote)
+			run("init", "--template=", "-b", "main")
+			run("remote", "add", "origin", remote)
+			write("code", "original\n")
+			run("add", ".")
+			run("commit", "-m", "initial")
+			old := run("rev-parse", "HEAD")
+			run("checkout", "-b", "feature")
+			write("feature.txt", "feature\n")
+			run("add", ".")
+			run("commit", "-m", "feature")
+			head := run("rev-parse", "HEAD")
+			run("checkout", "main")
+			write("base.txt", "an earlier member merged\n")
+			run("add", ".")
+			run("commit", "-m", "base")
+			tip := run("rev-parse", "HEAD")
+			run("push", "origin", "feature", "main")
+			cfg, err := config.Load(ctx, dir, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := cfg.Text("vcs.provider"); got != provider {
+				t.Fatalf("provider %q", got)
+			}
+			repo, err := lanes.Open(ctx, dir, lanes.Options{Env: lanes.GitEnv(env)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorded := old
+			same := sameRepository(request{Number: 7, Branch: "feature", Base: "main", Head: head})
+			client := host(func(verb string, args []string) ([]byte, error) {
+				if verb == "view-pr" {
+					return []byte(fmt.Sprintf(`{"number":7,"headRefName":"feature","baseRefName":"main","headRefOid":%q,"baseRefOid":%q,"isCrossRepository":false}`,
+						head, recorded)), nil
+				}
+				return same(verb, args)
+			})
+			sync := func(pin ...string) error {
+				w := New(repo, cfg, nil, nil, append(slices.Clone(env), pin...))
+				w.client = client
+				policy, err := Resolve(cfg, "", false, nil)
+				if err != nil {
+					return err
+				}
+				_, err = w.Sync(ctx, 7, policy, nil)
+				return err
+			}
+			remoteHead := func() string { return run("--git-dir", remote, "rev-parse", "refs/heads/feature") }
+			if provider == "gitlab" || provider == "azure" {
+				if err := sync(); err == nil || remoteHead() != head {
+					t.Fatalf("synced despite a different baseRefOid: %v", err)
+				}
+				recorded = tip // the same sync goes through once it is the fetched base
+				if err := sync(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err := sync("TALOS_SYNC_BASE=" + old); err == nil || remoteHead() != head {
+				t.Fatalf("synced onto a base the queue did not expect: %v", err)
+			}
+			if err := sync(); err != nil {
+				t.Fatalf("stale recorded base refused the sync: %v", err)
+			}
+			if got := run("--git-dir", remote, "show", "-s", "--format=%P", "feature"); got != head+" "+tip {
+				t.Fatalf("parents: %q", got)
+			}
+		})
 	}
 }
 

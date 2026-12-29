@@ -734,6 +734,12 @@ func (r *runner) syncBranch(ctx context.Context, pr int, want *tested) (string, 
 	if view.Base == "" {
 		view.Base = strings.TrimPrefix(view.Target, "refs/heads/")
 	}
+	if r.q.github() {
+		// GitHub's baseRefOid is the base commit the pull request recorded, which
+		// stays behind when the branch advances: the base is the commit fetched
+		// below, held to the queue's expected base and to origin before the push.
+		view.Tip = ""
+	}
 	branch := view.Branch
 	if pr <= 0 || view.Number != pr || !validBranch(branch) || !validBranch(r.base) || strings.EqualFold(r.base, "HEAD") ||
 		view.Base != r.base || strings.EqualFold(branch, r.base) || strings.EqualFold(branch, "HEAD") ||

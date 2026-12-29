@@ -980,7 +980,9 @@ func sameLabels(v any, saved string) bool {
 }
 
 // landable compares the pull request and its issue, read just now, with the
-// snapshot that the gates approved.
+// snapshot that the gates approved, and the base branch's live tip with the
+// expected base. The pull request's base.sha is not that tip: GitHub records it
+// when the pull request changes and does not move it when the branch advances.
 func (r *run) landable(n string, pull any) bool {
 	res := r.get(r.api + "/issues/" + r.env("TALOS_MERGE_ISSUE"))
 	if !res.ok {
@@ -990,18 +992,51 @@ func (r *run) landable(n string, pull any) bool {
 	tracked, isObject := issue.(*object)
 	number, okNumber := intOf(field(pull, "number"))
 	issueNumber, okIssue := intOf(field(issue, "number"))
+	if !isObject || !okNumber || !okIssue ||
+		strconv.FormatInt(number, 10) != n || strconv.FormatInt(issueNumber, 10) != r.env("TALOS_MERGE_ISSUE") ||
+		text(field(pull, "state")) != "open" || text(tracked.get("state")) != "open" || tracked.has("pull_request") ||
+		truthy(field(pull, "draft")) ||
+		text(field(pull, "head.sha")) != r.sha || text(field(pull, "base.ref")) != r.baseBranch() ||
+		!sameLabels(pull, r.env("TALOS_MERGE_PR_LABELS")) || !sameLabels(issue, r.env("TALOS_MERGE_ISSUE_LABELS")) {
+		r.complain("stale or unreadable landing snapshot; nothing merged")
+		return false
+	}
 	base := r.env("TALOS_MERGE_BASE_SHA")
-	if isObject && okNumber && okIssue &&
-		strconv.FormatInt(number, 10) == n && strconv.FormatInt(issueNumber, 10) == r.env("TALOS_MERGE_ISSUE") &&
-		text(field(pull, "state")) == "open" && text(tracked.get("state")) == "open" && !tracked.has("pull_request") &&
-		!truthy(field(pull, "draft")) &&
-		text(field(pull, "head.sha")) == r.sha && text(field(pull, "base.ref")) == r.baseBranch() &&
-		(base == "" || text(field(pull, "base.sha")) == base) &&
-		sameLabels(pull, r.env("TALOS_MERGE_PR_LABELS")) && sameLabels(issue, r.env("TALOS_MERGE_ISSUE_LABELS")) {
+	if base == "" {
 		return true
 	}
-	r.complain("stale or unreadable landing snapshot; nothing merged")
+	// An unreadable tip is no evidence either way, and is refused as such.
+	tip, status := r.branchTip(r.baseBranch())
+	switch {
+	case tip == "":
+		r.refuse(5, "base-unverified", status, "")
+	case tip != base:
+		r.refuse(5, "base-moved", status, "")
+	default:
+		return true
+	}
 	return false
+}
+
+// branchTip reads the commit a branch of this repository points at now, "" when
+// the answer is not exactly that branch's commit. What GitHub said is not passed on.
+func (r *run) branchTip(branch string) (string, int) {
+	if branch == "" {
+		return "", 0
+	}
+	var res reply
+	r.capture(func() { res = r.get(r.api + "/git/ref/heads/" + escape(branch, "/")) })
+	if !res.ok {
+		return "", res.status
+	}
+	v, err := decodeJSON(res.body)
+	ref, isObject := v.(*object)
+	sha := text(field(v, "object.sha"))
+	if err != nil || !isObject || text(ref.get("ref")) != "refs/heads/"+branch ||
+		text(field(v, "object.type")) != "commit" || !shaPattern.MatchString(sha) {
+		return "", res.status
+	}
+	return sha, res.status
 }
 
 // refusedMerge lists the statuses that prove a merge did not happen.

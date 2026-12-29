@@ -117,12 +117,30 @@ func (q queueLanding) Land(ctx context.Context, req queue.LandRequest) queue.Lan
 		if r.Pending || r.Reason == "batch-members-unreadable" || r.Reason == "landing-interrupted" || r.Reason == "landing-lock-unavailable" {
 			out.Outcome = queue.LandHeld
 		}
+		// The base failed the final guard, here or in merge-pr before it sent
+		// anything: the queue names a moved base apart from an unread tip.
+		if reason := baseRefusal(r); reason != "" && out.Outcome == queue.LandRefused {
+			out.Reason = reason
+		}
 	case landing.OutcomeRateLimited:
 		out.Outcome, out.RetryAfter = queue.LandRateLimited, r.RetryAfter
 	default:
 		out.Outcome = queue.LandUnknown
 	}
 	return out
+}
+
+// baseRefusal is base-moved or base-unverified when the final guard refused the
+// base, else "".
+func baseRefusal(r landing.Result) string {
+	reason := r.Reason
+	if reason == "merge-refused" {
+		reason = r.Refusal.Reason
+	}
+	if reason == "base-moved" || reason == "base-unverified" {
+		return reason
+	}
+	return ""
 }
 
 func (q queueLanding) warnings(warnings []landing.Warning, post *landing.PostMerge) []string {

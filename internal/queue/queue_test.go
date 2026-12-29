@@ -946,6 +946,10 @@ func TestLandOutcomesStayApart(t *testing.T) {
 	}{
 		{LandResult{}, []string{"verdict=block", "reason=merge-failed", "pr=11"}},
 		{LandResult{Outcome: LandRefused}, []string{"verdict=wait", "reason=queue-state-unverified", "pr=11"}},
+		{LandResult{Outcome: LandRefused, Reason: "base-moved"},
+			[]string{"verdict=wait", "reason=queue-state-unverified", "pr=11", "warn reason=base-moved pr=11"}},
+		{LandResult{Outcome: LandRefused, Reason: "base-unverified"},
+			[]string{"verdict=wait", "reason=queue-state-unverified", "pr=11", "warn reason=base-unverified pr=11"}},
 		{LandResult{Outcome: LandRateLimited, RetryAfter: 90 * time.Second}, []string{"verdict=wait", "reason=rate-limited", "retry_after_s=90"}},
 		{LandResult{Outcome: LandHeld, Reason: "batch-members-unreadable"},
 			[]string{"verdict=wait", "reason=queue-state-unverified", "warn reason=batch-members-unreadable issue=41"}},

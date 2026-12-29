@@ -48,8 +48,9 @@ func TestQueueLockRefusesDriftAndStaleReads(t *testing.T) {
 		"mode":             func(w *world) { w.config["merge.queue"] = "off" },
 		"head":             func(w *world) { w.set("pr-head", movedSHA) },
 		"tip":              func(w *world) { w.tip = movedSHA },
+		"tip unreadable":   func(w *world) { w.tip = "" },
 		"view head":        func(w *world) { w.set("view-pr", `{"baseRefName":"main","headRefOid":"`+movedSHA+`"}`) },
-		"view tip":         func(w *world) { w.set("view-pr", `{"baseRefName":"main","baseRefOid":null}`) },
+		"view base branch": func(w *world) { w.set("view-pr", `{"baseRefName":"release/main"}`) },
 		"view labels":      func(w *world) { w.set("view-pr", `{"baseRefName":"main","labels":[]}`) },
 		"PR labels":        func(w *world) { w.set("pr-state", "open\nqa:pass\npipeline:blocked") },
 		"issue labels":     func(w *world) { w.set("view-issue", `{"state":"open","labels":[]}`) },
@@ -74,6 +75,102 @@ func TestQueueLockRefusesDriftAndStaleReads(t *testing.T) {
 				t.Fatalf("unsafe landing: %+v", result)
 			}
 		})
+	}
+}
+
+// TestQueueGuardReadsTheBaseTipNotTheRecordedBase: GitHub's view-pr baseRefOid
+// is the base commit the pull request recorded, and stays there when the branch
+// advances. Only the tip origin has now is evidence of where the base is.
+func TestQueueGuardReadsTheBaseTipNotTheRecordedBase(t *testing.T) {
+	const old = "0000000000000000000000000000000000000001"
+	view := func(recorded string) string {
+		return `{"number":12,"baseRefName":"main","baseRefOid":"` + recorded + `","headRefOid":"` + headSHA + `","labels":[{"name":"qa:pass"}]}`
+	}
+	for name, c := range map[string]struct {
+		recorded, tip string
+		reason        string // "" when the merge is sent
+	}{
+		"recorded base stale, tip is the expected base": {old, baseSHA, ""},
+		"recorded base unreadable, tip expected":        {"", baseSHA, ""},
+		"recorded base stale, tip still old":            {old, old, "base-moved"},
+		"recorded base expected, tip moved":             {baseSHA, movedSHA, "base-moved"},
+		"tip unreadable":                                {baseSHA, "", "base-unverified"},
+		"tip malformed":                                 {baseSHA, "E" + baseSHA[1:], "base-unverified"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.config["merge.queue"] = "talos"
+			w.set("view-pr", view(c.recorded))
+			w.tip = c.tip
+			s := w.service()
+			lock := queueClaim(t, w, s)
+			g := grant()
+			g.BaseSHA, g.Tree = baseSHA, treeSHA
+			result, _ := s.Merge(t.Context(), lock, authorize(t, g))
+			if c.reason == "" {
+				if !result.Sent || w.count("merge-pr") != 1 {
+					t.Fatalf("merge not sent: %+v", result)
+				}
+				return
+			}
+			if result.Sent || result.Merged || result.Pending || w.count("merge-pr") != 0 ||
+				result.Outcome != OutcomeRefused || result.Reason != c.reason {
+				t.Fatalf("result %+v, %d merges; want refused %s", result, w.count("merge-pr"), c.reason)
+			}
+			if len(result.Warnings) != 1 || result.Warnings[0].Reason != c.reason {
+				t.Fatalf("warnings %+v", result.Warnings)
+			}
+		})
+	}
+}
+
+// TestQueueGuardKeepsOtherProvidersBase: off GitHub the guard is as before. A
+// baseRefOid in view-pr is compared (GitLab and Azure do not print one today),
+// origin's tip must be the expected base, and every refusal is stale-snapshot.
+func TestQueueGuardKeepsOtherProvidersBase(t *testing.T) {
+	const old = "0000000000000000000000000000000000000001"
+	for _, provider := range []string{"gitlab", "azure"} {
+		for name, c := range map[string]struct {
+			recorded, tip string // recorded "": view-pr prints no baseRefOid
+			sent          bool
+		}{
+			"no recorded base, tip expected": {"", baseSHA, true},
+			"recorded base expected":         {baseSHA, baseSHA, true},
+			"recorded base stale":            {old, baseSHA, false},
+			"tip moved":                      {"", movedSHA, false},
+			"tip unreadable":                 {"", "", false},
+		} {
+			t.Run(provider+"/"+name, func(t *testing.T) {
+				w := newWorld(t)
+				w.config["merge.queue"], w.config["vcs.provider"] = "talos", provider
+				switch provider {
+				case "gitlab":
+					w.set("view-issue", `{"state":"opened","labels":[{"name":"pipeline:review"}]}`)
+				case "azure":
+					w.config["vcs.azure.org_url"], w.config["vcs.azure.project"] = "https://dev.example.test/acme", "widget"
+				}
+				recorded := ""
+				if c.recorded != "" {
+					recorded = `"baseRefOid":"` + c.recorded + `",`
+				}
+				w.set("view-pr", `{"number":12,"baseRefName":"main",`+recorded+`"headRefOid":"`+headSHA+`","labels":[{"name":"qa:pass"}]}`)
+				w.tip = c.tip
+				s := w.service()
+				lock := queueClaim(t, w, s)
+				g := grant()
+				g.BaseSHA, g.Tree = baseSHA, treeSHA
+				result, _ := s.Merge(t.Context(), lock, authorize(t, g))
+				if c.sent {
+					if !result.Sent || w.count("merge-pr") != 1 {
+						t.Fatalf("merge not sent: %+v", result)
+					}
+					return
+				}
+				if result.Sent || w.count("merge-pr") != 0 || result.Outcome != OutcomeRefused || result.Reason != "stale-snapshot" {
+					t.Fatalf("result %+v, %d merges; want refused stale-snapshot", result, w.count("merge-pr"))
+				}
+			})
+		}
 	}
 }
 

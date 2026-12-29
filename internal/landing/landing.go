@@ -1046,8 +1046,15 @@ func (s *Service) send(ctx context.Context, lock *BaseLock, rec *Record, g Grant
 		defer vcs.release()
 	}
 	if err := s.guard(ctx, g); err != nil {
-		res := refused("stale-snapshot")
-		res.Warnings = []Warning{{Reason: "stale-snapshot", Issue: rec.Lead, PR: rec.PR, Detail: err.Error()}}
+		reason := "stale-snapshot"
+		switch {
+		case errors.Is(err, errBaseMoved):
+			reason = "base-moved"
+		case errors.Is(err, errBaseUnverified):
+			reason = "base-unverified"
+		}
+		res := refused(reason)
+		res.Warnings = []Warning{{Reason: reason, Issue: rec.Lead, PR: rec.PR, Detail: err.Error()}}
 		return drop(res)
 	}
 	if lock.queueScope != "" {
@@ -1138,6 +1145,13 @@ func branchLeft(out string) string {
 	return ""
 }
 
+// The base branch's tip read by guard on GitHub: definitely another commit, or
+// not read. Other providers keep the single stale-snapshot refusal.
+var (
+	errBaseMoved      = errors.New("the base branch is at another commit")
+	errBaseUnverified = errors.New("the base branch's commit cannot be read")
+)
+
 // guard is the last look before the write: the pull request is open, ready, at
 // the authorized head and base, the issue is open, and both label sets are
 // exactly the authorized ones. An answer that cannot be read is a refusal.
@@ -1176,7 +1190,11 @@ func (s *Service) guard(ctx context.Context, g Grant) error {
 		return errors.New("a merge is already scheduled")
 	}
 	if g.BaseSHA != "" {
-		if raw, given := view["baseRefOid"]; given {
+		// GitHub's baseRefOid is the base commit the pull request recorded, which
+		// stays behind when the branch advances, so it is no evidence of the tip
+		// there: origin's tip is read below, and the provider's by merge-pr.
+		github := s.cfg.github()
+		if raw, given := view["baseRefOid"]; given && !github {
 			if tip, ok := jsonString(raw); !ok || tip != g.BaseSHA {
 				return errors.New("the base commit changed")
 			}
@@ -1191,8 +1209,14 @@ func (s *Service) guard(ctx context.Context, g Grant) error {
 				return errors.New("the pull request labels changed")
 			}
 		}
-		if tip, err := s.opt.Git.RemoteTip(ctx, g.Base); err != nil || tip != g.BaseSHA {
+		tip, err := s.opt.Git.RemoteTip(ctx, g.Base)
+		switch {
+		case !github && (err != nil || tip != g.BaseSHA):
 			return errors.New("the base commit changed or cannot be read")
+		case err != nil || !shaRE.MatchString(tip):
+			return errBaseUnverified
+		case tip != g.BaseSHA:
+			return errBaseMoved
 		}
 	}
 	if r = s.do(ctx, nil, "pr-is-draft", pr); r.code != 1 || r.out != "ready" {

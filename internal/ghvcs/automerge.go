@@ -235,6 +235,8 @@ var refusalHints = map[string]string{
 	"mergeability-unknown":   "GitHub has not yet worked out whether this head can merge; run again",
 	"auto-merge-unread":      "GitHub did not say whether the pull request is armed for auto-merge, so the queue sends nothing; run again",
 	"base-modified":          "the base branch moved during the merge; run again",
+	"base-moved":             "the base branch is no longer the commit the candidate was tested on; the queue tests again at the new tip",
+	"base-unverified":        "GitHub's answer did not show the base branch's current commit, so nothing was merged; check access to the repository and run again",
 	"head-moved":             "the head moved after the review; run again so that the new head is reviewed",
 	"method-not-allowed":     "merge.method is not allowed in this repository; change merge.method or the repository setting",
 	"credentials":            "GitHub did not accept the credentials; sign in again",

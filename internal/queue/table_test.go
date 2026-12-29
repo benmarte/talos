@@ -85,6 +85,55 @@ func TestSyncRefreshesStaleTableOnCleanMerge(t *testing.T) {
 	f.clean()
 }
 
+// TestSyncUsesTheFetchedBaseNotTheRecordedOne: after an earlier member merged,
+// GitHub's view-pr still shows the base commit the pull request recorded. The
+// sync goes by the base it fetched; a base that moved from the queue's expected
+// one is still refused, and GitLab and Azure compare baseRefOid as before.
+func TestSyncUsesTheFetchedBaseNotTheRecordedOne(t *testing.T) {
+	for _, provider := range []string{"github", "github-api", "gitlab", "azure"} {
+		t.Run(provider, func(t *testing.T) {
+			f := tableFixture(t)
+			f.config["vcs.provider"] = provider
+			p := f.pr(21, tableDefaults, strings.Replace(tableSource, "alpha.key", "alpha.pr", 1))
+			old := gitIn(t, f.origin, "rev-parse", "main")
+			f.mainCommit("base.txt", "new base\n")
+			current, head := gitIn(t, f.origin, "rev-parse", "main"), f.head(p)
+			recorded := old
+			f.answer = func(verb string, _ []string) (string, error, bool) {
+				return fmt.Sprintf(`{"number":21,"headRefName":%q,"baseRefName":"main","headRefOid":%q,"baseRefOid":%q,"isCrossRepository":false}`,
+					p.branch, head, recorded), nil, verb == "view-pr"
+			}
+			github := provider == "github" || provider == "github-api"
+			if github {
+				// The queue expected the old base: the fetched base moved.
+				if pushed, err := syncRunner(t, f).syncBranch(t.Context(), p.number, &tested{head: head, base: old, tree: shaA}); err == nil || pushed != "" || f.head(p) != head {
+					t.Fatalf("synced onto a base the queue did not expect: %s, %v", pushed, err)
+				}
+			}
+			pushed, err := syncRunner(t, f).syncBranch(t.Context(), p.number, nil)
+			if !github {
+				if err == nil || pushed != "" || f.head(p) != head {
+					t.Fatalf("%s synced despite a different baseRefOid: %s, %v", provider, pushed, err)
+				}
+				// The same sync goes through once baseRefOid is the fetched base.
+				recorded = current
+				if pushed, err := syncRunner(t, f).syncBranch(t.Context(), p.number, nil); err != nil || f.head(p) != pushed {
+					t.Fatalf("%s: %s, %v", provider, pushed, err)
+				}
+				f.clean()
+				return
+			}
+			if err != nil || f.head(p) != pushed {
+				t.Fatalf("stale recorded base refused the sync: %s, %v", pushed, err)
+			}
+			if gitIn(t, f.origin, "rev-parse", pushed+"^1") != head || gitIn(t, f.origin, "rev-parse", pushed+"^2") != current {
+				t.Fatal("the sync did not merge the fetched base")
+			}
+			f.clean()
+		})
+	}
+}
+
 func TestSyncRefusesUntrustedTableInputs(t *testing.T) {
 	for _, change := range []string{tableGenerator, tableDefaults} {
 		t.Run(change, func(t *testing.T) {

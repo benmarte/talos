@@ -2215,6 +2215,10 @@ func (r *runner) landOne(ctx context.Context, m member, base string, wasDraft bo
 	switch res.Outcome {
 	case LandLanded:
 	case LandRefused:
+		if res.Reason == "base-moved" || res.Reason == "base-unverified" {
+			// The final guard read the base branch's tip just now: moved, or not read.
+			r.warn(res.Reason, "pr="+pr)
+		}
 		r.emit("pr", pr)
 		return endWith("wait", "queue-state-unverified")
 	case LandHeld:

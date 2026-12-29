@@ -448,6 +448,11 @@ func (q *Queue) provider() string {
 	return "github"
 }
 
+func (q *Queue) github() bool {
+	p := q.provider()
+	return p == "github" || p == "github-api"
+}
+
 // ── configuration ───────────────────────────────────────────────────────────
 
 var configDefaults = map[string]string{

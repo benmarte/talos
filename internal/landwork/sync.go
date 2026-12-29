@@ -135,6 +135,12 @@ func (w *Workspace) Sync(ctx context.Context, pr int, p Policy, check func(conte
 	if r.Base == "" {
 		r.Base = strings.TrimPrefix(r.Target, "refs/heads/")
 	}
+	if provider, _ := w.cfg.Text("vcs.provider"); provider == "github" || provider == "github-api" {
+		// GitHub's baseRefOid is the base commit the pull request recorded, which
+		// stays behind when the branch advances: the base is the commit fetched
+		// in sync, held to TALOS_SYNC_BASE and to origin before the push.
+		r.Tip = ""
+	}
 	if r.Head == "" {
 		out, err := w.client.Do(ctx, "pr-head", args, nil)
 		if err != nil {
