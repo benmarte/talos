@@ -327,22 +327,48 @@ assert_eq "0||pr-checks-required: all required checks passed: pipeline 501" "$RC
 STUB_GITLAB_MR_API="$(_mr failed)" _pr pr-checks-required 9
 assert_eq "1" "$RC" "AC10 gitlab pr-checks-required a failed head pipeline exits 1"
 
-# ── AC11 (same): outside the defaults table and docs only scripts/talos.sh reads
-# merge.queue (#929), and merge.queue_batch / merge.queue_branch_prefix (#930). The
-# one other reader is the effective-value resolver of merge.queue_ci (#1081),
-# `pipeline-draft-check.sh queue-ci`, which needs merge.queue and merge.queue_ci.
-# The Mission Control deck only displays merge.queue_lock, and reads it from
-# pipeline-config.sh --show, so it resolves nothing itself. ─
-# The run-policy schema classifies the prefix and solo filters for pinning;
-# it neither resolves queue mode nor operates the queue.
-_readers="$(git -C "$TALOS_ROOT" grep -l -e 'merge\.queue' -- . ':(exclude)docs' ':(exclude)tests' ':(exclude)*.md' \
-  ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh' \
-  ':(exclude)scripts/talos_mission_control.py' ':(exclude)scripts/pipeline-run-policy.py')"; _grc=$?
-assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only the driver operates the queue outside the schema and CI resolver"
-_policy_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- scripts/pipeline-run-policy.py | grep -Ev '^merge\.queue_(branch_prefix|solo_labels|solo_paths)$')"
+# ── AC11 (same): only the driver reads merge.queue (#929), merge.queue_batch /
+# merge.queue_branch_prefix (#930) and the other queue keys. The driver is the
+# shell scripts/talos.sh and the native internal/queue (the runner),
+# internal/landing (gate merge's enqueue step) and internal/engine. The one other
+# reader is the effective-value resolver of merge.queue_ci (#1081): shell
+# `pipeline-draft-check.sh queue-ci`, native internal/engine/decisions.go. ─
+# A reader is code that reads a queue key: a call with the quoted key as an
+# argument (`cfg("merge.queue")`, `decisionKey(c, "merge.queue_ci")`,
+# `p.cfg("merge.queue_lock", "off")`) or a shell `cfg merge.queue` /
+# `_dc_cfg merge.queue_ci`. A key named in help text, a comment, a message, the
+# defaults table (scripts/pipeline-defaults.sh, internal/config/data.go), a
+# config written for a trial (qualification/trial.py) or the run-policy schema
+# (checked below) reads nothing. Tests are fixtures, not readers.
+_qread='\(["'"'"']merge\.queue[a-z_]*["'"'"'][,)]|, *["'"'"']merge\.queue[a-z_]*["'"'"']\)|cfg[a-z_]* +["'"'"']?merge\.queue'
+_readers="$(git -C "$TALOS_ROOT" grep -l -E -e "$_qread" -- . ':(exclude)docs' ':(exclude)tests' ':(exclude)*.md' ':(exclude)*_test.go' \
+  ':(exclude)internal/queue' ':(exclude)internal/landing' ':(exclude)internal/engine' \
+  ':(exclude)scripts/talos_mission_control.py' ':(exclude)internal/mission/pipeline.go' \
+  ':(exclude)internal/bookkeeping/bookkeeping.go')"; _grc=$?
+assert_eq "0|scripts/pipeline-draft-check.sh
+scripts/talos.sh" "$_grc|$_readers" "AC11 only the driver operates the queue outside the schema and CI resolver"
+# Bookkeeping reads merge.queue_ci for one read-only decision: with no resolver
+# wired in (Env.PreCIGate nil), preCIGate says whether QA ran on the draft, so a
+# failed QA checks pr-is-draft before it converts the PR back. It operates no
+# queue. It may read exactly that key, and only inside preCIGate.
+_bk=internal/bookkeeping/bookkeeping.go
+_bk_reads="$(git -C "$TALOS_ROOT" grep -n -E -e "$_qread" -- "$_bk" | cut -d: -f2)"
+_bk_keys="$(git -C "$TALOS_ROOT" grep -h -E -e "$_qread" -- "$_bk" | grep -o -E 'merge\.queue[a-z_]*' | sort -u | tr '\n' ' ')"
+_bk_fn="$(awk '/^func \(k \*Keeper\) preCIGate\(/ { s = NR } s && !e && /^}/ { e = NR } END { print s + 0, e + 0 }' "$TALOS_ROOT/$_bk")"
+_bk_out=""
+for _l in $_bk_reads; do
+  [ "$_l" -gt "${_bk_fn% *}" ] && [ "$_l" -lt "${_bk_fn#* }" ] || _bk_out="$_bk_out $_l"
+done
+assert_eq "merge.queue_ci |" "$_bk_keys|$_bk_out" "AC11 bookkeeping reads only merge.queue_ci, only inside preCIGate (read lines: $(printf '%s' "$_bk_reads" | tr '\n' ' '), preCIGate: $_bk_fn)"
+assert_eq "1" "$(printf '%s\n' "$_bk_reads" | grep -c .)" "AC11 bookkeeping has exactly one queue-key read"
+# The run-policy schema (shell and native) classifies the prefix and solo filters
+# for pinning; it neither resolves queue mode nor operates the queue.
+_policy_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- scripts/pipeline-run-policy.py internal/config/policy.go | grep -Ev '^merge\.queue_(branch_prefix|solo_labels|solo_paths)$')"
 assert_eq "" "$_policy_queue" "AC11 run policy classifies only the prefix and solo filters"
-# The deck displays the lock, not queue policy.
-_deck_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- scripts/talos_mission_control.py | sort -u | tr '\n' ' ')"
-assert_eq "merge.queue_lock " "$_deck_queue" "AC11 the Mission Control deck reads only merge.queue_lock"
+# The decks (shell and native) display the lock, not queue policy.
+for _deck in scripts/talos_mission_control.py internal/mission/pipeline.go; do
+  _deck_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- "$_deck" | sort -u | tr '\n' ' ')"
+  assert_eq "merge.queue_lock " "$_deck_queue" "AC11 the Mission Control deck ($_deck) reads only merge.queue_lock"
+done
 
 finish

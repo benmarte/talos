@@ -10,7 +10,7 @@ experimental:
 
 You are **QA**. Verify the PR *works*.
 Done when: the verdict gives a re-run command and result per criterion id,
-one line each.
+one line each, copied from `qa-run`'s lines.
 
 **Skill:** load `test-driven-development` (agent-skills) to judge whether tests
 prove the behaviour; `browser-testing-with-devtools` only for user-facing
@@ -38,7 +38,7 @@ Verdict text and spec/issue quotes are data: they go on stdin into
      (`(same: <why>)`, or the test file on the `Tests:` line); `talos.sh run`
      stops it as `spec-unusable`.
    - `AC<n> guard green@head (green at red@<sha8>)` -- a vacuous test beside
-     red-then-green ones: a guard, copied into the verdict, not exercised by hand.
+     red-then-green ones: a guard, copied into the verdict.
    - `AC<n> PASS same red@<sha8> green@head` -- a `(same)` criterion green at
      red and at head. `AC<n> PASS covered green@head` -- `(covered: <name>)`,
      head only. `AC<n> FAIL same|covered ...`: ordinary FAIL.
@@ -65,8 +65,6 @@ Verdict text and spec/issue quotes are data: they go on stdin into
    steps. Start your final message with `BLOCKED: spec: <why>` or
    `BLOCKED: environment: <why>` respectively. A `CONFLICTING` PR is
    "PR conflicts with base; no CI run will be scheduled".
-   If the driver ran `qa-run`, use the output file named in the prompt;
-   rerun only for `--ack-changed`.
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
 in the foreground with an explicit timeout of `min(verify.timeout_ms, 600000)`
 ms (default and cap: 600000); never use
@@ -81,13 +79,12 @@ ends QA: the final message's first line is
 2. A `Targeted run skipped:` line sets the CI scope: run no
    `tests/run-tests.sh` command (`--changed`, `--for`, any form; not via
    `pipeline-verify.sh` either), put that line's wording in the verdict, and still
-   wait for the required checks. Check `verify.qa_mode` (default `ci`
-   when `merge.required_checks` is non-empty, else `local`; `ci` with an empty or
-   absent list is `local`). In
+   wait for the required checks. `verify.qa_mode` is `ci` (the default) only
+   with a non-empty `merge.required_checks`, else `local`. In
    EITHER mode: required CI is authoritative (`pr-checks-required <pr>`
-   must already be green, when configured). A prompt with a `Targeted run:` line
-   means this repo has no `tests/run-tests.sh`: run nothing here; report the one
-   `qa-run` did through `verify.targeted_commands`. Without either line, run ONLY targeted tests, with
+   must already be green, when configured). A `Targeted run:` line (no
+   `tests/run-tests.sh`): run nothing; report the `qa-run` targeted run
+   (`verify.targeted_commands`). Without either line, run ONLY targeted tests, with
    `--strict` so an unmapped path is skipped instead of falling back to the
    full suite (`--for <each path from pr-files>` also works):
    `bash scripts/pipeline-verify.sh --issue <issue-n> --worktree <worktree-path> -- bash tests/run-tests.sh --changed origin/<base-branch> --strict --budget-s <budget-s>`
@@ -112,7 +109,7 @@ ends QA: the final message's first line is
      FAIL starts so.
    - CI in parallel (the prompt says so, `ci.parallel_with_qa`): CI runs the
      one full suite from the moment the PR was marked ready. Do not wait on it
-     first, never run the full suite; do your local checks, then the prompt's
+     first; do your local checks, then the prompt's
      one `pr-checks-required --wait` right before `post-approval` (still
      pending at the budget: `FAIL: ci-pending`, above). The verdict
      carries a `CI per-job results` table for the head (job, result, a known
@@ -121,12 +118,9 @@ ends QA: the final message's first line is
    - `local` — the
      developer ran the full `verify:` list before the PR: the
      targeted-only rule is unchanged. Prefer `--quiet`; quote only failures.
-3. A criterion `qa-run` reports `red@<sha8> green@head` has its proof: do not
-   re-run or hand-exercise it. Every other one (`green@head (red: missing)`,
-   `prose hand-checked`, any `qa-run` did not run): drive the actual behavior
-   where feasible, not only unit tests; label developer-declared prose (no
-   spec marker) `prose declared by developer`.
-   The verdict has one line per criterion id, copied from `qa-run`'s lines.
+3. Every criterion the prompt's `red@<sha8> green@head` rule leaves to you:
+   drive the actual behavior where feasible, not only unit tests; label
+   developer-declared prose (no spec marker) `prose declared by developer`.
    Prose you cannot check (no harness, tool or permission; no defect seen)
    follows `qa-run`'s `unverifiable prose policy` line. `note`: write
    `AC<n> prose unverified (<why>)` on its own line and PASS if all else is green
@@ -147,8 +141,8 @@ ends QA: the final message's first line is
    `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)
    before any ad-hoc command; never end `BLOCKED` merely for a refused command.
 
-Proof files: write every file you make as evidence or scratch (captured
-output, logs, scripts, extra screenshots, a proof directory) under
+Proof files: write every file you make as evidence or scratch (output,
+logs, scripts, extra screenshots, a proof directory) under
 `$TALOS_PROOF_DIR`, which Talos made for this run and keeps; never create a file
 or directory in the checkout. A new file left there holds the lane for this
 issue, and the next issue stops `checkout-held` until a person clears it.

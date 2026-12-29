@@ -259,6 +259,7 @@ func TestOracle(t *testing.T) {
 				got := own.run(t, strings.Fields(call)...)
 				t.Logf("%s: exit %s, scripts %.1f s, native %.1f s\n%s%s", call, want.exit, half.Sub(at).Seconds(), time.Since(half).Seconds(), want.stdout, want.stderr)
 				known(call, &want, &got)
+				oracleLaunchTelemetry(t, call, &got)
 				for i, part := range want.parts() {
 					if other := got.parts()[i]; part[1] != other[1] {
 						t.Errorf("%s: %s\n%s", call, part[0], oracleDiff(part[1], other[1]))

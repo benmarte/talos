@@ -26,6 +26,7 @@ func both(t *testing.T, ref, own *oracleSide, exit int, call string, keep func(w
 	if keep != nil {
 		keep(&want, &got)
 	}
+	oracleLaunchTelemetry(t, call, &got)
 	for i, part := range want.parts() {
 		if other := got.parts()[i]; part[1] != other[1] {
 			t.Errorf("%s: %s\n%s", call, part[0], oracleDiff(part[1], other[1]))

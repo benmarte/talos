@@ -289,7 +289,7 @@ mv "$REAL/skill.bak" "$ROOT/home/skills/pipeline/SKILL.md"
 mkdir -p "$ROOT/target-lane-1" && touch "$ROOT/target-lane-1/.talos-lane-home"
 drive -- --state "$A" --max-wait 0.01
 assert_contains "$OUT" "paused stop reason=lane-homes-left names=target-lane-1" "AC8 a lane home left by an earlier attempt refused"
-rm -rf "$ROOT/target-lane-1"
+rm -rf "${ROOT:?}/target-lane-1"
 assert_eq "no-issues ['main']" "$(writes)" "AC7 still nothing written to GitHub"
 assert_eq "$HOME_SHA" "$(shasum -a 256 < "$ROOT/home/talos.pipeline.json")" "AC7 every refusal restored the trial config"
 

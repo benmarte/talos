@@ -47,7 +47,7 @@ Workflow (do ALL of it — the publish step is not optional):
    names off the integration branch:
    `git checkout -b fix/issue-<N>-<slug> origin/<base>` (`feat/` for a feature;
    also adopted: `refactor chore docs test perf ci build style`; a second PR for
-   the issue stops routing). If the brief has a `Checkpoint found:` line, follow it first: read the handoff, continue from it and the branch diff, do not restart.
+   the issue stops routing). A brief's `Checkpoint found:` line comes first: follow it.
 2. **Red first.** Turn each `(test)` criterion into a
    failing **case inside the feature's existing test** (`t.Run`, a table row,
    `it`/`test`) whose label starts with its id (`AC2 rejects an expired token`).
@@ -62,8 +62,8 @@ Workflow (do ALL of it — the publish step is not optional):
    file or a syntax error. Then commit them alone with a plain `git commit`
    (message `test(#<N>): ...`; not `checkpoint`, whose message has no body) and
    put the red run in the body: the command, the exit code, the failing ids. Keep
-   it too for the handoff `last_verify` (`rc` and the failing ids) and the PR
-   body. Put each criterion's test in a file on the spec's `Tests:` line: QA runs
+   it for the handoff `last_verify` and the PR body. Put each criterion's test
+   in a file on the spec's `Tests:` line: QA runs
    only those files. Before opening the PR run
    `bash scripts/pipeline-criteria.sh placement <N>`. On
    `placement: GAP` move the test into a `Tests:` file in the red-first commit;
@@ -109,8 +109,7 @@ Workflow (do ALL of it — the publish step is not optional):
    Foreground rule: run verify commands in the foreground with an explicit
    timeout of `verify.timeout_ms` ms (default 600000); never use background
    execution, `&`, `nohup`, `disown`, or sleep-polling; never end your turn
-   while a verify command is running. Run them through
-   `bash scripts/pipeline-verify.sh` as the brief shows.
+   while a verify command is running.
    Verify mode, chosen by `verify.targeted`:
    - If `true` (default): while iterating, run only the tests that cover
      the files you changed — `tests/run-tests.sh --for <path> [--for
@@ -130,8 +129,8 @@ Workflow (do ALL of it — the publish step is not optional):
    A `Final verification: Tests: files only` line in the
    prompt overrides both: run only the spec's `Tests:` files and the listed
    guard tests, never the `verify` list or `verify.dev_tests`.
-   In both modes: no verify runs after that final run. Never zero local runs. The
-   only exception is step 9: one targeted re-run on a CI-fix commit.
+   No verify runs after that final run, except step 9's one targeted re-run on
+   a CI-fix commit. Never zero local runs.
    Prefer summary output for verify commands (`--quiet` or the project's
    equivalent): quote only failures, never paste full green output.
 4. After each green step run `bash scripts/pipeline-worktree.sh checkpoint <N>`
@@ -214,9 +213,9 @@ Workflow (do ALL of it — the publish step is not optional):
     once, wait once more; at most 2 rounds. Still pending at the budget, or any
     other result: change nothing. Add `CI: green|red|pending on <head sha>` to
     the final message.
-10. On failure: a step above failed or `create-pr` exited non-zero. A verb that
-    exited 7 is the rate limit, not a failure: the prompt's rate rule ends the
-    stage with no label, and `run` records a PR `create-pr` already opened.
+10. On failure: a step above failed or `create-pr` exited non-zero. Exit 7 is
+    the rate limit, not a failure: follow the prompt's rate rule (no label);
+    `run` records a PR `create-pr` already opened.
     Otherwise stop, do NOT claim success, post the blocked template with the
     exact error as in step 8c, then `label-issue <N> --add pipeline:blocked`.
     `<file>:<quoted line> (explicit|interpreted)` goes in that body as

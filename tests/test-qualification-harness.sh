@@ -130,7 +130,7 @@ trial python3 -I "$TRIAL" guard --config "$ROOT/linked.json" --phase bootstrap
 assert_contains "$OUT" "stop reason=target-linked-worktree" "AC1 a linked worktree refused"
 mkdir -p "$TARGET/cmd/talos"; touch "$TARGET/cmd/talos/main.go"
 guard; assert_contains "$OUT" "stop reason=target-is-talos" "AC1 a Talos source checkout refused"
-rm -rf "$TARGET/cmd"
+rm -rf "${TARGET:?}/cmd"
 guard; assert_exit_code 0 "$RC" "AC1 passes again after every refusal"
 assert_eq "$BASE" "$(git -C "$TARGET" rev-parse HEAD)" "AC1 the guard changed nothing in the target"
 
@@ -298,7 +298,8 @@ ac_state() {  # OUTPUT N -- pass, fail or missing, as qa-run reads the entry's p
   else echo missing; fi
 }
 qa_tree() {  # NAME MODULE -- the seed plus the count task's test; MODULE is notes/count.py ("" for none)
-  rm -rf "${SANDBOX:?}/qa9/$1"; mkdir -p "$SANDBOX/qa9"; cp -R "$SANDBOX/seed1" "$SANDBOX/qa9/$1"
+  case "$1" in ''|*[!a-z0-9-]*) fail "qa_tree: tree name '$1' is not [a-z0-9-]+"; return 1 ;; esac
+  rm -rf "${SANDBOX:?}/qa9/${1:?}"; mkdir -p "$SANDBOX/qa9"; cp -R "$SANDBOX/seed1" "$SANDBOX/qa9/$1"
   find "$SANDBOX/qa9/$1" -name __pycache__ -type d -prune -exec rm -rf {} +  # AC4's run left bytecode in seed1
   cat > "$SANDBOX/qa9/$1/tests/test_count.py" <<'PY'
 import unittest

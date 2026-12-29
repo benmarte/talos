@@ -161,6 +161,7 @@ TALOS_MARKERS=(
   talos:approval
   talos:attempt
   talos:refused          # the comment of a round a ceiling refused (#1688); no reader
+  talos:unfinished       # a hand-dispatched stage's saved or skipped work (#1687); no reader
   talos:needs-owner
   talos:reviewed
   talos:test-budget

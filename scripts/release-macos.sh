@@ -84,10 +84,10 @@ done
 # --- arguments ---------------------------------------------------------------
 [ -n "$IDENTITY" ] || stop identity-unset "pass --identity or TALOS_SIGN_IDENTITY"
 [ -n "$PROFILE" ] || stop profile-unset "pass --profile or TALOS_NOTARY_PROFILE"
-printf '%s\n' "$PROFILE" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' \
+grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' <<<"$PROFILE" \
   || stop profile-invalid "a keychain profile name is 1-64 of [A-Za-z0-9._-]"
 if [ "$CHECK" -eq 0 ]; then
-  printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+  grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' <<<"$VERSION" \
     || stop version-invalid "want vMAJOR.MINOR.PATCH[-pre]"
   [ -n "$OUT" ] || stop out-unset "pass --out <new-dir>"
   case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
@@ -153,7 +153,7 @@ fi
 TREE="$(git -C "$SRC" status --porcelain --untracked-files=normal 2>/dev/null)" || stop src-not-git
 [ -z "$TREE" ] || stop dirty-tree "commit, stash or remove changed and untracked files in --src first"
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" || stop src-not-git
-printf '%s\n' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || stop src-not-git
+grep -Eq '^[0-9a-f]{40}$' <<<"$COMMIT" || stop src-not-git
 
 WORK="$(mktemp -d "$(dirname "$OUT")/.release-macos.XXXXXX")" || stop workdir-failed
 [ -n "$WORK" ] && [ -d "$WORK" ] || stop workdir-failed
@@ -221,19 +221,19 @@ for arch in $ARCHES; do
   codesign --verify --strict --verbose=2 "$bin" >/dev/null 2>&1 || stop signature-unverified "arch=$arch check=verify"
   info="$(codesign --display --verbose=4 "$bin" 2>&1)" || stop signature-unverified "arch=$arch check=display"
   printf '%s\n' "$info" > "$WORK/codesign-$arch.txt"
-  printf '%s\n' "$info" | grep -Eq '^Authority=Developer ID Application: .+ \('"$TEAM"'\)$' \
+  grep -Eq '^Authority=Developer ID Application: .+ \('"$TEAM"'\)$' <<<"$info" \
     || stop signature-unverified "arch=$arch check=authority"
-  printf '%s\n' "$info" | grep -qx 'Authority=Developer ID Certification Authority' \
+  grep -qx 'Authority=Developer ID Certification Authority' <<<"$info" \
     || stop signature-unverified "arch=$arch check=chain"
-  printf '%s\n' "$info" | grep -qx 'Authority=Apple Root CA' \
+  grep -qx 'Authority=Apple Root CA' <<<"$info" \
     || stop signature-unverified "arch=$arch check=root"
-  printf '%s\n' "$info" | grep -qx "TeamIdentifier=$TEAM" || stop signature-unverified "arch=$arch check=team"
-  printf '%s\n' "$info" | grep -qx "Identifier=$IDENTIFIER" || stop signature-unverified "arch=$arch check=identifier"
-  printf '%s\n' "$info" | grep -Eq '^Timestamp=.+' || stop signature-unverified "arch=$arch check=timestamp"
-  printf '%s\n' "$info" | grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]*\(([a-z-]+,)*runtime(,[a-z-]+)*\)' \
+  grep -qx "TeamIdentifier=$TEAM" <<<"$info" || stop signature-unverified "arch=$arch check=team"
+  grep -qx "Identifier=$IDENTIFIER" <<<"$info" || stop signature-unverified "arch=$arch check=identifier"
+  grep -Eq '^Timestamp=.+' <<<"$info" || stop signature-unverified "arch=$arch check=timestamp"
+  grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]*\(([a-z-]+,)*runtime(,[a-z-]+)*\)' <<<"$info" \
     || stop signature-unverified "arch=$arch check=runtime"
   ch="$(cdhash "$bin")"
-  printf '%s\n' "$ch" | grep -Eq '^[0-9a-f]{40}$' || stop signature-unverified "arch=$arch check=cdhash"
+  grep -Eq '^[0-9a-f]{40}$' <<<"$ch" || stop signature-unverified "arch=$arch check=cdhash"
   printf '%s\n' "$ch" > "$WORK/cdhash-$arch.txt"
 
   # --- 6. package ------------------------------------------------------------

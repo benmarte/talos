@@ -7,7 +7,7 @@
 #   AC1  a `for f in "$ROOT"/tests/test-*.sh` loop is listed
 #   AC2  a `find <dir> -name ...` walk is listed
 #   AC3  a loop over literal words is not listed
-#   AC4  on this repo, tests/test-shard-weights.sh is listed
+#   AC4  on this repo, tests/test-agent-skill-refs.sh (a "$ROOT"/dir/*.md loop) is listed
 #   AC5  docs/reference.md names the shell forms and the CHANGELOG has the line
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -36,8 +36,13 @@ assert_contains "$OUT" "tests/test-find-sub.sh" "AC2 find <dir> in a process sub
 assert_not_contains "$OUT" "tests/test-literal.sh" "AC3 a loop over literal words is not listed"
 assert_not_contains "$OUT" "tests/test-no-path-glob.sh" "AC3 a loop with no glob over a path is not listed"
 
+# The list is the first 50 matches in byte order (as is the native
+# criteria.GuardTests), and this repo now has more than 50, so the real case
+# pinned here must sort early: tests/test-agent-skill-refs.sh is listed only
+# through its `for f in "$TALOS_ROOT"/agents/*.md` loop. (tests/test-shard-weights.sh
+# still matches but sorts past the cap.)
 REAL="$(bash "$GUARDS_SH" --guards --worktree "$TALOS_ROOT" 2>/dev/null < /dev/null)"
-assert_contains "$REAL" "tests/test-shard-weights.sh" "AC4 --guards on this repo lists tests/test-shard-weights.sh"
+assert_contains "$REAL" "tests/test-agent-skill-refs.sh" "AC4 --guards on this repo lists tests/test-agent-skill-refs.sh"
 assert_eq "true" "$([ "$(printf '%s\n' "$REAL" | wc -l | tr -d ' ')" -le 50 ] && echo true || echo false)" "AC4 the list stays within the 50 cap"
 
 REF="$(cat "$TALOS_ROOT/docs/reference.md")"
