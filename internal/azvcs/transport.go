@@ -88,7 +88,7 @@ func (c *call) do(r request) (any, *apiError) {
 
 func (c *call) exchange(r request) (any, *apiError) {
 	if c.a.api == "" {
-		return nil, &apiError{message: "needs the organization (vcs.azure.org_url)"}
+		return nil, &apiError{message: "needs the organization and project — set vcs.azure.org_url and vcs.azure.project"}
 	}
 	if c.a.authErr != "" {
 		return nil, &apiError{message: c.a.authErr}
@@ -350,7 +350,7 @@ func (c *call) patchWorkItem(id string, patch ...any) *apiError {
 func (c *call) query(wiql string, fields ...string) ([]any, *apiError) {
 	project := c.projectPath()
 	if c.a.api != "" && project == "" {
-		err := &apiError{message: "needs the project (vcs.azure.project)"}
+		err := &apiError{message: "needs the organization and project — set vcs.azure.org_url and vcs.azure.project"}
 		c.shared.lastErr = err
 		return nil, err
 	}

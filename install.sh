@@ -210,8 +210,25 @@ case "${TALOS_INSTALLER:-go}" in
     fi
     _native_tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-install.XXXXXX")" || { echo "error: no temporary directory for the build; nothing was installed" >&2; exit 1; }
     trap 'rm -rf "$_native_tmp"' EXIT
+    # `talos version` names the checkout's commit and whether it had changes.
+    # Read only (no index refresh), and only when $SRC is itself the top of a
+    # Git work tree: an unpacked archive inside another repository must not
+    # take that repository's commit. The values are stamped with -X, so the
+    # build never depends on a VCS tool (-buildvcs=false) and stays
+    # reproducible; anything unreadable or malformed stamps nothing.
+    _native_ldflags=""
+    _native_top="$(git -C "$SRC" rev-parse --show-toplevel 2>/dev/null)" || _native_top=""
+    if [ -n "$_native_top" ] && [ "$(cd "$_native_top" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd -P)" ]; then
+      _native_rev="$(git -C "$SRC" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || _native_rev=""
+      if [[ "$_native_rev" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
+        && _native_status="$(git --no-optional-locks -C "$SRC" status --porcelain --untracked-files=normal 2>/dev/null)"; then
+        _native_mod=false
+        [ -z "$_native_status" ] || _native_mod=true
+        _native_ldflags="-X github.com/benmarte/talos/internal/buildinfo.revision=$_native_rev -X github.com/benmarte/talos/internal/buildinfo.modified=$_native_mod"
+      fi
+    fi
     echo "Building Talos from $(printf '%q' "$SRC") ($(go version 2>/dev/null || echo go))"
-    if ! (cd "$SRC" && GOTOOLCHAIN="${GOTOOLCHAIN:-local}" CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$_native_tmp/talos" ./cmd/talos); then
+    if ! (cd "$SRC" && GOTOOLCHAIN="${GOTOOLCHAIN:-local}" CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$_native_ldflags" -o "$_native_tmp/talos" ./cmd/talos); then
       echo "error: the build failed (it needs Go ${_native_go:-} or newer); nothing was installed. TALOS_INSTALLER=bash bash install.sh runs the v0.29.0 shell installer instead." >&2
       exit 1
     fi

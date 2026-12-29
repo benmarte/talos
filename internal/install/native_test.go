@@ -97,6 +97,11 @@ func newScriptHome(t *testing.T, withGo bool) scriptHome {
 			t.Fatal(err)
 		}
 	}
+	// git answers as outside any work tree, as for an unpacked source archive:
+	// install.sh asks only whether $SRC is one, and stamps no revision. Any
+	// other git call is still a start the test refuses.
+	statusPut(t, filepath.Join(stand, "git"), "#!/bin/sh\ncase \"$*\" in *' rev-parse --show-toplevel') echo 'fatal: not a git repository' >&2; exit 128 ;; esac\n"+
+		"echo \"$0 $*\" >> '"+filepath.Join(root, "started")+"'\nexit 97\n")
 	if err := os.MkdirAll(s.tools, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +188,8 @@ func TestInstallScriptUpdatesToNative(t *testing.T) {
 		t.Fatalf("install.sh --global = %d\n%s", rc, out)
 	}
 	version, err := exec.Command(program, "version").Output()
-	if err != nil || !strings.Contains(string(version), "Talos Go") {
-		t.Fatalf("installed program: %q %v", version, err)
+	if err != nil || string(version) != "Talos Go development build (revision unknown)\n" {
+		t.Fatalf("installed program from an unversioned source: %q %v", version, err)
 	}
 	if got := statusRead(t, program+".previous"); got != old {
 		t.Fatalf("talos.previous = %q, want the replaced program", got)
@@ -224,6 +229,61 @@ func TestInstallScriptUpdatesToNative(t *testing.T) {
 		t.Fatalf("talos.previous ran with %q", got)
 	}
 	s.noneStarted(t)
+}
+
+// Installed from a Git checkout, the program names that checkout's commit and
+// whether it had changes, as git reads them; the build stays CGO-free.
+func TestInstallScriptStampsTheCheckoutRevision(t *testing.T) {
+	s := newScriptHome(t, true)
+	gitbin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	if err := os.Remove(filepath.Join(s.root, "stand-ins", "git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gitbin, filepath.Join(s.tools, "git")); err != nil {
+		t.Fatal(err)
+	}
+	src, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(args ...string) string {
+		out, err := exec.Command(gitbin, append([]string{"--no-optional-locks", "-C", src}, args...)...).Output()
+		if err != nil {
+			t.Skipf("the source is not a readable Git checkout: %v", err)
+		}
+		return string(out)
+	}
+	rev := strings.TrimSpace(read("rev-parse", "HEAD"))
+	want := "Talos Go development build " + rev[:12]
+	if read("status", "--porcelain", "--untracked-files=normal") != "" {
+		want += "+dirty"
+	}
+	if out, rc := s.run(t, nil, append([]string{"--global"}, nativeFlags...)...); rc != 0 {
+		t.Fatalf("install.sh --global = %d\n%s", rc, out)
+	}
+	program := filepath.Join(s.home, "bin", "talos")
+	version, err := exec.Command(program, "version").Output()
+	if err != nil || string(version) != want+"\n" {
+		t.Fatalf("installed program: %q %v, want %q", version, err, want)
+	}
+	info, err := exec.Command(filepath.Join(filepath.Dir(mustGo(t)), "go"), "version", "-m", program).Output()
+	// -buildvcs=false: the revision comes from the stamp, never from Go's own VCS read.
+	if err != nil || !strings.Contains(string(info), "CGO_ENABLED=0") || !strings.Contains(string(info), "-trimpath=true") || strings.Contains(string(info), "vcs.revision") {
+		t.Fatalf("not the reproducible no-cgo build: %v\n%s", err, info)
+	}
+	s.noneStarted(t)
+}
+
+func mustGo(t *testing.T) string {
+	t.Helper()
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no Go toolchain")
+	}
+	return gobin
 }
 
 // A project install writes the project files and publishes no program.

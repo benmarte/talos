@@ -30,7 +30,11 @@
 #   1. preflight: Darwin, codesign, ditto, security, go, python3, notarytool
 #   2. identity: exactly one valid Developer ID Application identity matches
 #   3. build: GOOS=darwin GOARCH=<arm64|amd64> CGO_ENABLED=0 -trimpath
-#      -buildvcs=false; the output must be a thin Mach-O of that architecture
+#      -buildvcs=false, with --version and the commit stamped by -ldflags -X
+#      (both validated first; nothing else varies the build); the output must
+#      be a thin Mach-O of that architecture that holds both stamps, and the
+#      binary for this Mac's own architecture must print exactly
+#      `Talos <version> (<commit12>)` for `talos version`
 #   4. sign: codesign --force --options runtime --timestamp --sign <SHA-1>
 #   5. verify: codesign --verify --strict, and --display must show the
 #      Developer ID authority chain, the team, a secure timestamp and the
@@ -177,6 +181,23 @@ sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 GOVER="$(cd "$SRC" && GOTOOLCHAIN="${GOTOOLCHAIN:-local}" go env GOVERSION 2>/dev/null)" || GOVER=""
 [ -n "$GOVER" ] || stop toolchain-unreadable
 
+# What `talos version` names: the approved release and the commit it was built
+# from. VERSION matched vMAJOR.MINOR.PATCH[-pre] and COMMIT is 40 hex digits
+# from a clean tree, so neither can carry a space, quote or option.
+BI="github.com/benmarte/talos/internal/buildinfo"
+LDFLAGS="-X $BI.release=$VERSION -X $BI.revision=$COMMIT -X $BI.modified=false"
+WANT_VERSION="Talos $VERSION (${COMMIT:0:12})"
+case "$(uname -m 2>/dev/null)" in arm64) HOST_ARCH=arm64 ;; x86_64) HOST_ARCH=amd64 ;; *) HOST_ARCH="" ;; esac
+
+# stamped <bin> -- the binary holds the release and commit strings.
+stamped() {
+  python3 -I -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(0 if all(s.encode() in data for s in sys.argv[2:]) else 1)
+' "$1" "$VERSION" "$COMMIT"
+}
+
 for arch in $ARCHES; do
   case "$arch" in arm64) want=0x100000c ;; amd64) want=0x1000007 ;; esac
   dir="$WORK/talos-$VERSION-darwin-$arch"
@@ -185,8 +206,12 @@ for arch in $ARCHES; do
 
   # --- 3. build --------------------------------------------------------------
   (cd "$SRC" && GOOS=darwin GOARCH="$arch" CGO_ENABLED=0 GOTOOLCHAIN="${GOTOOLCHAIN:-local}" \
-    go build -trimpath -buildvcs=false -o "$bin" ./cmd/talos) >&2 || stop build-failed "arch=$arch"
+    go build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "$bin" ./cmd/talos) >&2 || stop build-failed "arch=$arch"
   [ "$(machinfo "$bin")" = "thin $want" ] || stop arch-mismatch "arch=$arch got=$(machinfo "$bin")"
+  stamped "$bin" || stop version-unstamped "arch=$arch"
+  if [ "$arch" = "$HOST_ARCH" ]; then
+    [ "$("$bin" version 2>/dev/null)" = "$WANT_VERSION" ] || stop version-mismatch "arch=$arch want=$WANT_VERSION"
+  fi
 
   # --- 4. sign ---------------------------------------------------------------
   codesign --force --sign "$SHA1" --options runtime --timestamp --identifier "$IDENTIFIER" "$bin" >&2 \

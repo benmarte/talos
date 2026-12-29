@@ -596,7 +596,7 @@ func (c *call) labelIssue() int {
 		return code
 	}
 	if c.a.api == "" {
-		return c.fail(1, "pipeline-vcs: azure label-issue needs an org URL — set vcs.azure.org_url or run 'az devops configure --defaults organization=<url>'")
+		return c.fail(1, "pipeline-vcs: azure label-issue needs the organization and project — set vcs.azure.org_url and vcs.azure.project")
 	}
 	item, err := c.workItem(n)
 	if err != nil {

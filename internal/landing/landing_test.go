@@ -1246,3 +1246,45 @@ func TestGitCLI(t *testing.T) {
 		t.Errorf("merge tree %q, want %q, %v", merged, tree, err)
 	}
 }
+
+// An Azure landing is scoped only by the configured organization and project:
+// `az devops configure` defaults are never read, so the error names both keys.
+func TestAzureScopeNeedsBothConfiguredKeys(t *testing.T) {
+	for name, azure := range map[string]map[string]any{
+		"neither":    {},
+		"no project": {"vcs.azure.org_url": "https://dev.azure.com/acme"},
+		"no org":     {"vcs.azure.project": "Web Shop"},
+		"slash only": {"vcs.azure.org_url": "/", "vcs.azure.project": "Web Shop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.config["vcs.provider"] = "azure"
+			for k, v := range azure {
+				w.config[k] = v
+			}
+			_, err := w.service().scope(context.Background(), "main")
+			if err == nil {
+				t.Fatal("scope without both Azure keys succeeded")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "vcs.azure.org_url") || !strings.Contains(msg, "vcs.azure.project") {
+				t.Errorf("error does not name both keys: %s", msg)
+			}
+			if strings.Contains(msg, "az devops") || strings.Contains(msg, "configure") {
+				t.Errorf("error suggests az devops configure: %s", msg)
+			}
+		})
+	}
+	w := newWorld(t)
+	w.config["vcs.provider"] = "azure"
+	w.config["vcs.azure.org_url"] = "https://dev.azure.com/acme/"
+	w.config["vcs.azure.project"] = "Web Shop"
+	first, err := w.service().scope(context.Background(), "main")
+	if err != nil {
+		t.Fatalf("scope with both keys: %v", err)
+	}
+	w.config["vcs.azure.org_url"] = "https://dev.azure.com/acme"
+	if second, err := w.service().scope(context.Background(), "main"); err != nil || second != first {
+		t.Errorf("a trailing slash changed the scope: %q vs %q (%v)", first, second, err)
+	}
+}

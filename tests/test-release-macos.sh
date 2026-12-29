@@ -13,6 +13,9 @@
 #   AC7 signature checks fail closed: no runtime flag, no timestamp, wrong authority, no Developer ID CA, verify failure -> signature-unverified, nothing submitted
 #   AC8 notarization fails closed: Invalid -> notarization-rejected, log issues -> rejected, ticket without the CDHash -> unverified
 #   AC9 a build for the wrong architecture -> arch-mismatch
+#   AC10 the build stamps --version and the commit (-ldflags -X, reproducible flags); a binary without the stamp ->
+#        version-unstamped; on a Mac whose own architecture is built, a binary that does not print
+#        `Talos <version> (<commit12>)` -> version-mismatch; nothing signed either way
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -29,6 +32,7 @@ mkdir -p "$STUBS" "$STATE"
 # --- stubs -------------------------------------------------------------------
 cat > "$STUBS/uname" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = -m ]; then cat "$RM_STATE/machine" 2>/dev/null || echo stub-machine; exit 0; fi
 cat "$RM_STATE/uname" 2>/dev/null || echo Darwin
 EOF
 cat > "$STUBS/security" <<'EOF'
@@ -40,13 +44,16 @@ cat > "$STUBS/go" <<'EOF'
 #!/usr/bin/env bash
 echo "go $* GOOS=${GOOS:-} GOARCH=${GOARCH:-} CGO_ENABLED=${CGO_ENABLED:-}" >> "$RM_STATE/calls"
 if [ "$1" = env ]; then echo go1.27.5; exit 0; fi
-out=""; while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+out="" ld=""; while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out="$2"; [ "$1" = -ldflags ] && ld="$2"; shift; done
 arch="$GOARCH"; [ -f "$RM_STATE/wrong-arch" ] && arch=amd64
+[ -f "$RM_STATE/no-stamp" ] && ld=""
 python3 -I -c '
 import struct, sys
 cpu = {"arm64": 0x0100000C, "amd64": 0x01000007}[sys.argv[2]]
-open(sys.argv[1], "wb").write(struct.pack("<II", 0xfeedfacf, cpu) + sys.argv[2].encode() * 64)
-' "$out" "$arch"
+# The linker writes each -X value into the binary as string data.
+stamps = b"".join(v.split("=", 1)[1].encode() + b"\0" for v in sys.argv[3].split() if "=" in v)
+open(sys.argv[1], "wb").write(struct.pack("<II", 0xfeedfacf, cpu) + sys.argv[2].encode() * 64 + stamps)
+' "$out" "$arch" "$ld"
 EOF
 cat > "$STUBS/codesign" <<'EOF'
 #!/usr/bin/env bash
@@ -214,7 +221,7 @@ for arch in arm64 amd64; do
   assert_contains "$(cat "$OUT/SHA256SUMS")" "talos-v1.2.3-darwin-$arch.zip" "AC6 $arch zip checksum"
   assert_contains "$(cat "$OUT/SHA256SUMS")" "talos-v1.2.3-darwin-$arch/talos" "AC6 $arch binary checksum"
 done
-assert_contains "$(calls)" "-trimpath -buildvcs=false" "AC6 reproducible build flags"
+assert_contains "$(calls)" "-trimpath -buildvcs=false -ldflags -X github.com/benmarte/talos/internal/buildinfo.release=v1.2.3 -X github.com/benmarte/talos/internal/buildinfo.revision=$(git -C "$SRC" rev-parse HEAD) -X github.com/benmarte/talos/internal/buildinfo.modified=false -o" "AC6 reproducible build flags with the release and commit stamped"
 assert_contains "$(calls)" "notarytool submit $SANDBOX/.release-macos." "AC6 submitted"
 assert_contains "$(calls)" "--keychain-profile talos-notary --wait --timeout 1h --output-format json" "AC6 keychain profile only"
 assert_not_contains "$(calls)" "--apple-id" "AC6 no Apple ID passed"
@@ -260,5 +267,19 @@ reset_state; touch "$STATE/wrong-arch"
 full --out "$SANDBOX/out9"
 assert_contains "$OUTPUT" "stop reason=arch-mismatch arch=arm64 got=thin 0x1000007" "AC9 wrong arch refused"
 assert_not_contains "$(calls)" "codesign --force" "AC9 nothing signed"
+
+# AC10 ------------------------------------------------------------------------
+reset_state; touch "$STATE/no-stamp"
+full --out "$SANDBOX/out10"
+assert_contains "$OUTPUT" "stop reason=version-unstamped arch=arm64" "AC10 unstamped binary refused"
+assert_not_contains "$(calls)" "codesign --force" "AC10 unstamped: nothing signed"
+assert_file_absent "$SANDBOX/out10" "AC10 unstamped: no --out"
+# On an arm64 Mac the arm64 binary must print its version; the stub binary cannot run.
+reset_state; echo arm64 > "$STATE/machine"
+full --out "$SANDBOX/out10"
+assert_contains "$OUTPUT" "stop reason=version-mismatch arch=arm64 want=Talos v1.2.3 ($(git -C "$SRC" rev-parse HEAD | cut -c1-12))" "AC10 host binary output checked"
+assert_not_contains "$(calls)" "codesign --force" "AC10 mismatch: nothing signed"
+assert_file_absent "$SANDBOX/out10" "AC10 mismatch: no --out"
+assert_eq "" "$(leftover)" "AC10 no work dir left"
 
 finish

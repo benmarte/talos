@@ -20,6 +20,7 @@ import (
 
 	"github.com/benmarte/talos"
 	"github.com/benmarte/talos/internal/analytics"
+	"github.com/benmarte/talos/internal/buildinfo"
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/dashboard"
@@ -28,9 +29,9 @@ import (
 	"github.com/benmarte/talos/internal/lanes"
 )
 
-const version = "Talos Go development build (reference: v0.29.0)"
+var version = buildinfo.Version()
 
-const usage = version + `
+var usage = version + `
 
 Usage:
   talos version

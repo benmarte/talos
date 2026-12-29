@@ -178,7 +178,7 @@ func (a *Adapter) setToken() {
 		token = strings.TrimSpace(a.env["AZURE_DEVOPS_EXT_PAT"])
 	}
 	if token == "" {
-		a.authErr = "could not get an Azure DevOps access token (az login?)"
+		a.authErr = "could not get an Azure DevOps access token — set AZURE_DEVOPS_EXT_PAT (or the variable vcs.token_env names) or vcs.token_command; 'az login' is used only for a hosted organization when vcs.token_env is unset"
 		return
 	}
 	for _, r := range token {

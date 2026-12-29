@@ -118,9 +118,6 @@ type Options struct {
 	Approvals Approvals
 	// Root is the checkout the driver runs in; comment templates are read there.
 	Root string
-	// AzureDefaults answers the organization and project of `az devops configure
-	// --list`. It is asked only on azure, when the configuration names neither.
-	AzureDefaults func(ctx context.Context) (org, project string, err error)
 	// RunPID is TALOS_RUN_PID and LeasePID is TALOS_LEASE_PID, zero when unset.
 	RunPID   int
 	LeasePID int
@@ -286,25 +283,12 @@ func (s *Service) scope(ctx context.Context, base string) (string, error) {
 	provider := s.cfg.str("vcs.provider")
 	parts := []string{origin, base, provider, s.cfg.str("vcs.repo"), s.cfg.str("vcs.tracker"), s.cfg.str("vcs.review")}
 	if provider == "azure" {
-		org, project := s.cfg.str("vcs.azure.org_url"), s.cfg.str("vcs.azure.project")
+		// Only the configuration names them: `az devops configure` defaults
+		// are never read.
+		org := strings.TrimSuffix(s.cfg.str("vcs.azure.org_url"), "/")
+		project := s.cfg.str("vcs.azure.project")
 		if org == "" || project == "" {
-			if s.opt.AzureDefaults == nil {
-				return "", errors.New("landing: the Azure organization and project are not known")
-			}
-			defOrg, defProject, err := s.opt.AzureDefaults(ctx)
-			if err != nil {
-				return "", err
-			}
-			if org == "" {
-				org = strings.Join(strings.Fields(defOrg), "")
-			}
-			if project == "" {
-				project = strings.TrimSpace(defProject)
-			}
-		}
-		org = strings.TrimSuffix(org, "/")
-		if org == "" || project == "" {
-			return "", errors.New("landing: the Azure organization and project are not known")
+			return "", errors.New("landing: the Azure organization and project are not known — set vcs.azure.org_url and vcs.azure.project")
 		}
 		parts = append(parts, org, project)
 	}

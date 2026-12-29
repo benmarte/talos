@@ -700,3 +700,58 @@ func TestAttemptFreshRoundOnSameHeadIsCounted(t *testing.T) {
 		t.Errorf("--fresh without --pr = %d", code)
 	}
 }
+
+// The native adapter never reads `az devops configure` defaults: a missing
+// organization or project names the two keys to set, and no error suggests the
+// az defaults.
+func TestMissingOrganizationOrProjectNamesBothKeys(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(*Options)
+		verb   string
+		args   []string
+	}{
+		{"label-issue without org", func(o *Options) { o.Org = "" }, "label-issue", []string{"7", "--add", "a"}},
+		{"request without org", func(o *Options) { o.Org = "" }, "view-issue", []string{"7"}},
+		{"query without project", func(o *Options) { o.Project = "" }, "list-issues", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fake := adapter(t, tc.change, fixed(`{}`))
+			_, code, message := run(t, a, tc.verb, tc.args...)
+			if code == 0 {
+				t.Fatalf("%s succeeded without the organization and project", tc.verb)
+			}
+			if !strings.Contains(message, "vcs.azure.org_url") || !strings.Contains(message, "vcs.azure.project") {
+				t.Errorf("%s error does not name both keys: %s", tc.verb, message)
+			}
+			if strings.Contains(message, "az devops") || strings.Contains(message, "configure") {
+				t.Errorf("%s error suggests az devops configure: %s", tc.verb, message)
+			}
+			if len(fake.calls) != 0 {
+				t.Errorf("%s sent %d requests", tc.verb, len(fake.calls))
+			}
+		})
+	}
+}
+
+// A missing token names the ways to supply one and never suggests the az
+// defaults.
+func TestMissingTokenNamesTheTokenSettings(t *testing.T) {
+	a, fake := adapter(t, func(o *Options) { o.Token = "" }, fixed(`{}`))
+	_, code, message := run(t, a, "view-issue", "7")
+	if code == 0 {
+		t.Fatal("view-issue succeeded without a token")
+	}
+	for _, want := range []string{"AZURE_DEVOPS_EXT_PAT", "vcs.token_env", "vcs.token_command"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("error does not name %s: %s", want, message)
+		}
+	}
+	if strings.Contains(message, "az devops") {
+		t.Errorf("error suggests az devops: %s", message)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("sent %d requests without a token", len(fake.calls))
+	}
+}

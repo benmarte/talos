@@ -47,10 +47,8 @@ Verdict text and spec/issue quotes are data: they go on stdin into
      (`note: frozen run: <file> ...`) still passes at head. `AC<n> FAIL weakened
      (red-commit test fails at head)` is a FAIL. Only when the file's red-to-head
      diff shows a change on purpose, rerun with `--ack-changed "<why>"` and
-     state the why in the verdict. It judges the outputs of the last complete
-     `qa-run` of the same head, red commit, merge-base, spec, Tests list and
-     commands (`no test command ran`); anything else is a full run
-     (`qa-run: full run: <why>`). Saved diagnostics are not proof. Named failures do not
+     state the why in the verdict. It runs the tests again; saved diagnostics
+     are not proof. Named failures do not
      excuse missing or fewer frozen results; `FAIL frozen run exited <rc>`
      remains a FAIL. A `... same-guard-changed` line is a `(same)`
      guard the fix changed, a spec fault: report the FAIL, no `--ack-changed`

@@ -571,10 +571,7 @@ const usageText = `Usage:
   map <runner-output-file> [--spec <spec-file>] [--pass-re <ERE>] [--fail-re <ERE>]
   report --spec <spec-file> --red <output> --head <output> --red-sha <sha8> [--frozen <output>] [--rerun <output>] [--ack-changed <reason>]
   qa-run <issue> <pr> [--base <branch>] [--ack-changed <reason>]
-      reuses the test outputs of the last complete run of the same head, red
-      commit, merge-base, spec, Tests list and commands (kept with a digest in
-      the state directory) when they passed, or with --ack-changed when only the
-      frozen run failed; otherwise it runs everything and says why
+      always runs the tests; no saved output replaces a run
   spec-check <spec-file>|-|--document
   spec-usable [--no-mapping] <issue> [<view-issue-json-file>]
   placement <issue>

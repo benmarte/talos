@@ -1155,9 +1155,16 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 	args := []string{strconv.Itoa(req.PR)}
 	if _, err := f.e.Gate.Do(ctx, "pr-mergeable", args, nil); provider.ExitCode(err) == 1 {
 		files, err := f.e.Gate.Do(ctx, "conflict-files", args, nil)
-		if err != nil || len(strings.TrimSpace(string(files))) != 0 {
+		proven := err == nil && len(strings.TrimSpace(string(files))) != 0
+		if err != nil || proven {
 			sync, err := f.e.Landing.Apply(ctx, []landing.PlannedWrite{{Kind: landing.WriteSync, PR: req.PR}})
 			if err != nil || len(sync) != 1 || sync[0].Err != nil {
+				if proven {
+					// A conflict the mechanical sync cannot resolve: QA fails the PR on
+					// it and the developer's merge-base round resolves it. Holding here
+					// would only meet the same conflict on every run.
+					return bookkeeping.Step{}
+				}
 				return f.holdIssue(req.Issue, false, "conflict-check-unverified", loopError("conflict-check-unverified"))
 			}
 		}
