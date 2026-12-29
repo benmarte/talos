@@ -277,28 +277,31 @@ var steps = []step{
 	{"Merge", []string{"merge"}},
 }
 
-// track renders the five steps for a lane at role. A step before the current one
-// shows as done only when the project has a stage for it, so a pipeline without
-// QA does not claim that QA ran.
-func (d *Deck) track(p *project, role string) string {
-	at := slices.IndexFunc(steps, func(s step) bool { return slices.Contains(s.roles, role) })
+// track renders the five steps for a lane at role, in the order the project runs
+// them (stepOrder). A step shows as done only from done, what the issue's journal
+// says finished in this round (issue.finished), never from its place.
+func (d *Deck) track(p *project, role string, done [publicSteps]bool) string {
+	at := stepOf(role)
 	var out strings.Builder
-	for j, s := range steps {
-		has := s.name == "Merge" || slices.ContainsFunc(p.Stages, func(r string) bool { return slices.Contains(s.roles, r) })
-		cls := show(j < at && has, ` class="on"`) + show(j == at, ` class="at" aria-current="step"`)
-		out.WriteString(`<li` + cls + `><i></i><span>` + s.name + `</span></li>`)
+	for _, j := range p.stepOrder() {
+		cls := show(j != at && done[j], ` class="on"`) + show(j == at, ` class="at" aria-current="step"`)
+		out.WriteString(`<li` + cls + `><i></i><span>` + steps[j].name + `</span></li>`)
 	}
 	return out.String()
 }
 
 func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 	p, role, n := l.p, l.Stage, l.Issue
-	at, progress, pct := slices.Index(p.Stages, role), 0, "—"
-	if at >= 0 {
-		progress = percent(2*at+1, 2*len(p.Stages))
+	listed, progress, pct := slices.Contains(p.Stages, role), 0, "—"
+	var done [publicSteps]bool
+	if !p.visitor && !l.visiting { // a lane of another machine brings no journal
+		done = p.issues[n].finished()
+	}
+	if listed {
+		progress = percentDone(done)
 		pct = strconv.Itoa(progress) + "%"
 	}
-	track := d.track(p, role)
+	track := d.track(p, role, done)
 	color, extra := "cyan", ""
 	var figures []string
 	if since := d.since(parse(l.StartedAt), "long"); since != "" {
@@ -319,7 +322,7 @@ func (d *Deck) laneHTML(l laneRef, index int, driver *control.Record) string {
 	attrs, menu := d.stop(driver)
 	state := show(words != "" || menu != "", `<p class="mc-lane-state"`+show(menu != "", ` role="status"`)+`>`+esc(words)+`</p>`)
 	return fmt.Sprintf(`<article class="mc-lane c-%s held" data-lane="%d" data-issue="%d" data-progress="%d"%s%s>`, color, index, n, progress, show(key != "", ` data-state="`+key+`"`), attrs) +
-		ring(64, 26, 5, float64(progress), show(at >= 0, strconv.Itoa(progress)+" percent through the stages")+show(at < 0, "Stage not in this project's list"), pct) +
+		ring(64, 26, 5, float64(progress), show(listed, strconv.Itoa(progress)+" percent through the stages")+show(!listed, "Stage not in this project's list"), pct) +
 		`<div class="mc-lane-main">` + d.lead(p, n) + `<p class="mc-lane-line"><span>` + esc(p.slug+" · "+cmp.Or(stageName(role), "stage not recorded")) + `</span>` + extra + `</p>` + state + `</div>` +
 		`<div class="mc-lane-side">` + menu + show(len(figures) > 0, `<p>`+strings.Join(figures, " · ")+`</p>`) + `</div>` +
 		`<ol class="mc-stages">` + track + `</ol></article>`

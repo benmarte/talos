@@ -515,7 +515,7 @@ func TestPublicPageShowsOnlyWhatIsShared(t *testing.T) {
 	stamp := f.send("GET", "/changed?page=%2F", "").body
 	f.share("acme/widget", Stages)
 	page = f.send("GET", "/", "").body
-	for _, want := range []string{"2 changes in progress", "The furthest is in QA", `class="px-track"`, ">40%<"} {
+	for _, want := range []string{"2 changes in progress", "The furthest is in QA", `class="px-track"`, ">0%<"} { // #1759: only stage_start rows, so no step is done
 		if !strings.Contains(page, want) {
 			t.Errorf("the page with stages has no %q", want)
 		}

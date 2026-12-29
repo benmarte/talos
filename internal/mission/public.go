@@ -21,10 +21,15 @@ type PublicProject struct {
 	Detail  *PublicDetail `json:"detail,omitempty"` // only if the owner shares the stages too
 }
 
-// PublicDetail is how far the changes in progress are.
+// PublicDetail is how far the changes in progress are. Steps and Done are
+// indexed like publicNames; Order is publicNames in the order the project runs
+// them. Order and Done are set only while a change is counted, so the stamp of
+// an idle card does not follow its settings.
 type PublicDetail struct {
 	Changes int               `json:"changes"`
 	Steps   [publicSteps]bool `json:"steps"` // where at least one of them is
+	Order   [publicSteps]int  `json:"order"`
+	Done    [publicSteps]bool `json:"done"` // finished in this round by every change that is furthest
 }
 
 // PublicFleet is one projection. Its totals count the shared projects only.
@@ -47,20 +52,28 @@ const publicSteps = 5
 
 var publicNames = [publicSteps]string{"Plan", "Build", "QA", "Review", "Merge"}
 
-// publicStep puts a stage under one of the five names, whatever a project calls
-// its own. A stage that is not known counts as building and is never named.
+// publicStep puts a stage under one of the five names, as a lane card does
+// (steps), whatever a project calls its own. A stage that is not known counts as
+// building and is never named.
 func publicStep(stage string) int {
-	switch stage {
-	case "validator", "planner", "pm", "threat", "designer":
-		return 0
-	case "qa":
-		return 2
-	case "reviewer", "security", "adversarial", "docs":
-		return 3
-	case "merge":
-		return 4
+	if at := stepOf(stage); at >= 0 {
+		return at
 	}
 	return 1
+}
+
+// order is Order when it names each step once, else publicNames' own order.
+func (d *PublicDetail) order() [publicSteps]int {
+	seen := 0
+	for _, j := range d.Order {
+		if j >= 0 && j < publicSteps {
+			seen |= 1 << j
+		}
+	}
+	if seen != 1<<publicSteps-1 {
+		return [publicSteps]int{0, 1, 2, 3, 4}
+	}
+	return d.Order
 }
 
 // Publish reads only the given projects. Others are not opened, listed or
@@ -90,14 +103,28 @@ func Publish(ctx context.Context, home string, env []string, now time.Time, appr
 				key, _, _ := doing(l.run)
 				return key != "idle"
 			})
+			order, furthest := p.stepOrder(), -1
 			for _, i := range p.issues {
 				if at := day(i.mergedAt, now) - 23; !i.mergedAt.IsZero() && at >= 0 && at < 7 {
 					one.Merged[at]++
 				}
 				if one.Detail != nil && i.inflight && !i.stuck && !i.merged {
+					step := publicStep(i.stage)
 					one.Detail.Changes++
-					one.Detail.Steps[publicStep(i.stage)] = true
+					one.Detail.Steps[step] = true
+					done := i.finished()
+					switch place := slices.Index(order[:], step); {
+					case place > furthest:
+						furthest, one.Detail.Done = place, done
+					case place == furthest:
+						for k := range done {
+							one.Detail.Done[k] = one.Detail.Done[k] && done[k]
+						}
+					}
 				}
+			}
+			if one.Detail != nil && one.Detail.Changes > 0 {
+				one.Detail.Order = order
 			}
 		}
 		fleet.Projects = append(fleet.Projects, one)
@@ -117,9 +144,9 @@ func (f *PublicFleet) Only(address string) *PublicFleet {
 }
 
 func (d *PublicDetail) html() string {
-	at := -1
-	for i, there := range d.Steps {
-		if there {
+	at, order := -1, d.order()
+	for _, i := range order {
+		if d.Steps[i] {
 			at = i // the one that is furthest
 		}
 	}
@@ -133,16 +160,16 @@ func (d *PublicDetail) html() string {
 	if d.Changes > 1 {
 		where = "The furthest is i" + where[1:]
 	}
-	done := at * 100 / publicSteps
+	done := percentDone(d.Done)
 	var track strings.Builder
-	for i, name := range publicNames {
+	for _, i := range order {
 		class, now := "", ""
-		if i < at {
-			class = ` class="done"`
-		} else if i == at {
+		if i == at {
 			class, now = ` class="at"`, ` aria-current="step"`
+		} else if d.Done[i] {
+			class = ` class="done"`
 		}
-		fmt.Fprintf(&track, `<span%s%s><i></i>%s</span>`, class, now, name)
+		fmt.Fprintf(&track, `<span%s%s><i></i>%s</span>`, class, now, publicNames[i])
 	}
 	return `<div class="px-now">` + ring(64, 26, 5, float64(done), fmt.Sprintf("%d percent of the steps are done", done), fmt.Sprintf("%d%%", done)) +
 		`<p><b>` + plural(d.Changes, "change") + ` in progress</b><small>` + where + `</small></p></div><div class="px-track">` + track.String() + `</div>`

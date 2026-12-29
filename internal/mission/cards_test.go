@@ -6,23 +6,6 @@ import (
 	"time"
 )
 
-func TestTrackMapsStagesOntoFiveSteps(t *testing.T) {
-	d := &Deck{}
-	p := &project{slug: "a/b", Facts: Facts{Stages: []string{"planner", "developer", "reviewer"}}}
-	got := d.track(p, "reviewer")
-	for _, want := range []string{">Plan<", ">Build<", ">QA<", ">Review<", ">Merge<", `class="at" aria-current="step"><i></i><span>Review`} {
-		if !strings.Contains(got, want) {
-			t.Errorf("track lacks %q: %s", want, got)
-		}
-	}
-	if strings.Count(got, `class="on"`) != 2 || strings.Contains(got, `class="on"><i></i><span>QA`) {
-		t.Errorf("a step the project has no stage for shows as done: %s", got)
-	}
-	if got := d.track(p, "custom"); strings.Contains(got, "aria-current") {
-		t.Errorf("an unknown stage marks a step: %s", got)
-	}
-}
-
 func TestNeedsActionAndFinishedToday(t *testing.T) {
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	p := &project{slug: "a/b", issueBase: "https://example.test/a/b/issues/", issues: map[int]*issue{

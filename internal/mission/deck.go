@@ -66,7 +66,8 @@ type metadata struct {
 type project struct {
 	Facts
 	slug, root, state, issueBase, titlePrefix, failure   string
-	visitor                                              bool
+	visitor, qaLast                                      bool
+	order                                                *[publicSteps]int // see stepOrder
 	cfg                                                  *config.Config
 	meta                                                 metadata
 	lanes                                                []lane
@@ -174,7 +175,7 @@ func (p *project) load(root, state, log string, now time.Time, shared []SharedLa
 			path = v
 		}
 		if flow, err := router.PolicyFromLookup(p.cfg.Get); err == nil {
-			p.Stages, p.When = flow.Stages, flow.When
+			p.Stages, p.When, p.qaLast = flow.Stages, flow.When, flow.QALast
 		} else {
 			p.Problem = err.Error()
 			if e, ok := err.(*router.FlowError); ok {
