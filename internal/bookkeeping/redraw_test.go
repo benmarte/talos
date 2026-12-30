@@ -87,6 +87,7 @@ func TestDoneRelaysProviderNotices(t *testing.T) {
 
 func TestFixRoundRelaysBoardNoticesBeforeRedispatch(t *testing.T) {
 	const collision = "warn reason=board-states-collide statuses=in_progress,in_review"
+	const claimWarning = "pipeline-vcs: assign-issue: WARNING -- could not read #42's current assignee; leaving it untouched"
 	type key struct{}
 	for _, writeErr := range []error{nil, errors.New("board write refused")} {
 		w := newWorld(t)
@@ -97,16 +98,18 @@ func TestFixRoundRelaysBoardNoticesBeforeRedispatch(t *testing.T) {
 		}
 		w.env.Board = func(ctx context.Context, issue int, column string) (BoardAnswer, error) {
 			if tell, ok := ctx.Value(key{}).(func(string)); ok {
+				tell("pipeline-vcs: assign-issue: #42 already assigned to operator; preserving")
+				tell(claimWarning)
 				tell(collision)
 			}
 			if writeErr != nil {
 				return BoardAnswer{}, writeErr
 			}
-			return BoardAnswer{Note: "already in progress"}, nil
+			return BoardAnswer{Note: "board disabled; skipping status update for #42\nalready in progress"}, nil
 		}
 		w.say("record-attempt", "stage=qa count=1 total=3")
 		a := w.keeper(t).Gate(t.Context(), GateAsk{Issue: 42, Stage: "qa", PR: 57})
-		want := []string{"note gate=board msg=" + collision}
+		want := []string{"note gate=board msg=" + claimWarning, "note gate=board msg=" + collision}
 		if writeErr == nil {
 			want = append(want, "note gate=board msg=already in progress")
 		}

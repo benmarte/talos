@@ -669,6 +669,11 @@ func (c *call) note(tag, text string) {
 		key = "gate"
 	}
 	for _, line := range strings.Split(text, "\n") {
+		// Redispatch repeats the initial claim and board move. Keep warnings
+		// (including once-only discovery notices), not routine no-op reports.
+		if key == "gate" && tag == "board" && routineBoardNote.MatchString(line) {
+			continue
+		}
 		if line != "" {
 			c.k.env.Note(strings.TrimSuffix(Render([]Line{{"note", key + "=" + tag + " msg=" + line}}), "\n"))
 		}
@@ -676,6 +681,7 @@ func (c *call) note(tag, text string) {
 }
 
 var noteTag = regexp.MustCompile(`^[a-z-]*$`)
+var routineBoardNote = regexp.MustCompile(`^(board disabled; skipping status update for #[0-9]+|pipeline-vcs: assign-issue: #[0-9]+ already assigned to .+; preserving)$`)
 
 // finish turns the end of a call into its lines and exit status.
 func (c *call) finish(err error) (lines []Line, stopLine string, code int) {

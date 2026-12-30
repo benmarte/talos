@@ -19,6 +19,7 @@ const (
 	sessionsFile = "sessions.json"
 	auditFile    = "audit.jsonl"
 	lockFile     = "lock"
+	lockWait     = 5 * time.Second
 	fileLimit    = 4 << 20
 	auditLimit   = 1 << 20
 )
@@ -227,6 +228,59 @@ func (s *Store) State() (*State, error) {
 	return s.state, nil
 }
 
+// Queue writers across Store instances so only the head polls the OS lock.
+// A waiter can only move forward. Bound stalled handoffs without charging
+// all the writers in a busy queue against one five-second deadline.
+var writers = struct {
+	sync.Mutex
+	byDir map[string][]chan struct{}
+}{byDir: make(map[string][]chan struct{})}
+
+var errBusy = errors.New("access: another change is still being saved")
+
+func queueWriter(dir string) (func(), error) {
+	ready := make(chan struct{})
+	writers.Lock()
+	queue := append(writers.byDir[dir], ready)
+	writers.byDir[dir] = queue
+	head := queue[0]
+	writers.Unlock()
+
+	for head != ready {
+		select {
+		case <-ready:
+			head = ready
+		case <-time.After(lockWait):
+			writers.Lock()
+			queue = writers.byDir[dir]
+			if queue[0] != head {
+				head = queue[0]
+				writers.Unlock()
+				continue
+			}
+			for i, waiter := range queue {
+				if waiter == ready {
+					writers.byDir[dir] = append(queue[:i], queue[i+1:]...)
+					break
+				}
+			}
+			writers.Unlock()
+			return nil, errBusy
+		}
+	}
+	return func() {
+		writers.Lock()
+		queue := writers.byDir[dir][1:]
+		if len(queue) == 0 {
+			delete(writers.byDir, dir)
+		} else {
+			writers.byDir[dir] = queue
+			close(queue[0])
+		}
+		writers.Unlock()
+	}, nil
+}
+
 func (s *Store) lock() (*os.File, error) {
 	if _, err := s.checkDir(true); err != nil {
 		return nil, err
@@ -240,7 +294,7 @@ func (s *Store) lock() (*os.File, error) {
 		f.Close()
 		return nil, errors.New("access: the lock file is not safe")
 	}
-	until := time.Now().Add(5 * time.Second)
+	until := time.Now().Add(lockWait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -248,7 +302,7 @@ func (s *Store) lock() (*os.File, error) {
 		}
 		if err != syscall.EWOULDBLOCK && err != syscall.EINTR || time.Now().After(until) {
 			f.Close()
-			return nil, errors.New("access: another change is still being saved")
+			return nil, errBusy
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -258,6 +312,11 @@ func (s *Store) lock() (*os.File, error) {
 // in between, and an error from change leaves them as they were. What change
 // checks and what it saves are therefore the same facts.
 func (s *Store) Update(change func(*State) error) error {
+	release, err := queueWriter(s.dir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	lock, err := s.lock()
 	if err != nil {
 		return err

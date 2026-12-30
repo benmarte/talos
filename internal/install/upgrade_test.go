@@ -480,6 +480,8 @@ func laneProject(t *testing.T, o Options) (root, lane string) {
 		t.Fatal(err)
 	}
 	git(t, root, "init", "-q", "--template=", "-b", "main")
+	// Background maintenance after either worktree's commit can race treeOf.
+	git(t, root, "config", "--local", "maintenance.auto", "false")
 	statusPut(t, filepath.Join(root, "README"), "hello\n")
 	git(t, root, "add", "README")
 	git(t, root, "commit", "-q", "-m", "first")
