@@ -444,7 +444,7 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 		return false
 	}
 	if b.reopened(n, state) {
-		return b.requeue(n)
+		return b.requeue(ctx, n)
 	}
 	if state == issueClosed && !b.mark(n, StepClosed) {
 		return false
@@ -574,8 +574,16 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 		ok = b.s.locked(ctx, b.lock.paths, nil, "label-issue", args...).code == 0
 	case StepBoard, stepBoardDone:
 		reason = "board-failed"
-		ok = b.s.opt.Workspace.MoveBoard(ctx, n, board) == nil
-		if ok && b.manual == nil && forgetBoardRepair(b.lock.paths, b.lock.lock, n) != nil {
+		// Never race a housekeeping send or wait on its network call.
+		// Contention takes the same deferred path as an unavailable board.
+		sender, err := acquireLock(ctx, b.lock.paths.boardRepair(n), 0)
+		if err == nil {
+			defer sender.release()
+			ok = b.s.opt.Workspace.MoveBoard(ctx, n, board) == nil
+		}
+		// A confirmed manual move also supersedes older repairs for this
+		// issue, but a failed manual move still gets no retry budget.
+		if ok && b.setBoardRepair(ctx, n, "") != nil {
 			b.warn("board-repair-unread", n)
 		}
 	}
@@ -586,7 +594,7 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 	// The merge is confirmed and the board is not critical: its move is kept
 	// for housekeeping, outside the receipt, which settles and frees the base
 	// for the next landing (#1755). The board is never reported as moved.
-	if board != "" && b.manual == nil && keepBoardRepair(b.lock.paths, b.lock.lock, n, board) == nil && b.mark(n, step+"-last") {
+	if board != "" && b.manual == nil && b.setBoardRepair(ctx, n, board) == nil && b.mark(n, step+"-last") {
 		b.out.Warnings = append(b.out.Warnings, Warning{Reason: "board-deferred", Issue: n, Detail: "status=" + board})
 		return true
 	}
@@ -674,8 +682,8 @@ func (b *bookkeeping) complete(ctx context.Context, n int) {
 
 // A later repair must not move a requeued issue, even after the ready
 // label is gone and its landing receipt has been removed.
-func (b *bookkeeping) requeue(n int) bool {
-	if b.manual == nil && forgetBoardRepair(b.lock.paths, b.lock.lock, n) != nil {
+func (b *bookkeeping) requeue(ctx context.Context, n int) bool {
+	if b.manual == nil && b.setBoardRepair(ctx, n, "") != nil {
 		b.warn("board-repair-unread", n)
 	}
 	return b.mark(n, StepRequeued)
@@ -690,7 +698,7 @@ func (b *bookkeeping) checkClosingState(ctx context.Context, n int) bool {
 		return false
 	}
 	if b.reopened(n, state) {
-		if b.requeue(n) {
+		if b.requeue(ctx, n) {
 			b.out.Requeued = append(b.out.Requeued, n)
 		}
 		return false

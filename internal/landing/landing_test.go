@@ -156,6 +156,9 @@ func (w *world) RemoveWorktrees(_ context.Context, issue int) ([]string, error) 
 
 func (w *world) MoveBoard(_ context.Context, issue int, status string) error {
 	w.board = append(w.board, strconv.Itoa(issue)+" "+status)
+	if hook := w.hooks["move-board"]; hook != nil {
+		hook([]string{strconv.Itoa(issue), status}, nil)
+	}
 	return w.boardErr
 }
 
@@ -741,6 +744,102 @@ func TestBoardFailureDoesNotHoldTheBase(t *testing.T) {
 	}
 	if again, _ := s.RepairBoards(context.Background()); len(again) != 0 || len(w.board) != 4 {
 		t.Fatalf("repaired more than once: %+v, board %q", again, w.board)
+	}
+}
+
+// Run a second lane at the precise point where the first lane has read
+// the old destination but has not yet acted on its provider observation.
+func TestBoardRepairSupersededDuringIssueRead(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		old, later string
+		deferLater bool
+	}{
+		{"reopen replaces a stale Done", "closes", "part-of", true},
+		{"closure supersedes a stale move", "part-of", "closes", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.set("pr-closes-issue", tc.old)
+			w.boardErr = errors.New("board down")
+			if got := land(t, w); got.Outcome != OutcomeLanded || !hasReason(got.Post.Warnings, "board-deferred") {
+				t.Fatalf("initial landing %+v", got)
+			}
+			later := newWorld(t)
+			later.common = w.common
+			later.set("pr-closes-issue", tc.later)
+			if tc.deferLater {
+				later.boardErr = w.boardErr
+			}
+			w.boardErr = nil
+			w.hooks["list-issues"] = func([]string, []byte) {
+				delete(w.hooks, "list-issues")
+				if got := land(t, later); got.Outcome != OutcomeLanded || hasReason(got.Post.Warnings, "board-deferred") != tc.deferLater {
+					t.Fatalf("overlapping landing %+v", got)
+				}
+			}
+			s := w.service()
+			if got, err := s.RepairBoards(t.Context()); err != nil || len(got) != 0 || len(w.board) != 1 || len(later.board) != 1 {
+				t.Fatalf("stale repair %+v, %v; moves %q, %q", got, err, w.board, later.board)
+			}
+			if tc.deferLater {
+				got, err := s.RepairBoards(t.Context())
+				if err != nil || len(got) != 1 || got[0].State != BoardMoved || got[0].Status != "In progress" ||
+					!reflect.DeepEqual(w.board, []string{"9 Done", "9 In progress"}) {
+					t.Fatalf("replacement lost: %+v, %v; moves %q", got, err, w.board)
+				}
+			}
+			if again, err := s.RepairBoards(t.Context()); err != nil || len(again) != 0 {
+				t.Fatalf("repeated move %+v, %v", again, err)
+			}
+		})
+	}
+}
+
+func TestBoardRepairSupersededDuringSend(t *testing.T) {
+	for _, result := range []string{"success", "exhausted"} {
+		t.Run(result, func(t *testing.T) {
+			w := newWorld(t)
+			w.set("pr-closes-issue", "part-of")
+			w.boardErr = errors.New("board down")
+			if got := land(t, w); got.Outcome != OutcomeLanded || !hasReason(got.Post.Warnings, "board-deferred") {
+				t.Fatalf("initial landing %+v", got)
+			}
+			s := w.service()
+			if result == "exhausted" {
+				for i := 1; i < BoardRepairTries; i++ {
+					if got, err := s.RepairBoards(t.Context()); err != nil || len(got) != 1 || got[0].State != BoardPending {
+						t.Fatalf("initial repair %+v, %v", got, err)
+					}
+				}
+			} else {
+				w.boardErr = nil
+			}
+			// An old In progress write has not returned yet. The second
+			// lane must finish without sending Done ahead of that write.
+			later := newWorld(t)
+			later.common = w.common
+			w.hooks["move-board"] = func([]string, []byte) {
+				delete(w.hooks, "move-board")
+				got := land(t, later)
+				if got.Outcome != OutcomeLanded || !hasReason(got.Post.Warnings, "board-deferred") || len(later.board) != 0 {
+					t.Fatalf("overlapping landing %+v, moves %q", got, later.board)
+				}
+			}
+			if got, err := s.RepairBoards(t.Context()); err != nil || len(got) != 0 {
+				t.Fatalf("stale completion %+v, %v", got, err)
+			}
+			w.set("list-issues", `[]`)
+			w.boardErr = nil
+			got, err := s.RepairBoards(t.Context())
+			if err != nil || len(got) != 1 || got[0].State != BoardMoved || got[0].Status != "Done" || got[0].Tries != 1 ||
+				w.board[len(w.board)-1] != "9 Done" {
+				t.Fatalf("new repair %+v, %v; moves %q", got, err, w.board)
+			}
+			if again, err := s.RepairBoards(t.Context()); err != nil || len(again) != 0 {
+				t.Fatalf("repeated move %+v, %v", again, err)
+			}
+		})
 	}
 }
 

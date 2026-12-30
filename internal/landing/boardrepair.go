@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A board move that fails after a confirmed merge is not critical work: it does
@@ -40,34 +42,48 @@ func (r *Record) boardStep(issue int) Step {
 	return StepBoard
 }
 
-// keepBoardRepair stores a board move for later, under the base lock. Retries
-// of the same move keep their budget; a new destination replaces the old one.
-func keepBoardRepair(p statePaths, lock *fileLock, issue int, status string) error {
-	if !lock.held() || status == "" || strings.ContainsAny(status, "\n\r") {
-		return errRecordMoved
-	}
-	path := p.boardRepair(issue)
-	if !absent(path) {
-		old, _, err := readBoardRepair(path)
-		if err != nil || old == status {
-			return err
-		}
-	}
-	return writeBoardRepair(path, status, 0)
+// A board send and its outbox have separate locks. Landing never waits for a
+// provider call: a busy sender means defer the new destination. Only local
+// file operations run under the short entry lock, shared by both writers.
+func boardEntryLock(ctx context.Context, path string) (*fileLock, error) {
+	return acquireLock(ctx, path+"-entry", time.Second)
 }
 
-// An acknowledged move supersedes any queued move for the same issue.
-func forgetBoardRepair(p statePaths, lock *fileLock, issue int) error {
-	path := p.boardRepair(issue)
-	if absent(path) {
-		return nil
-	}
-	if !lock.held() {
-		return errRecordMoved
-	}
-	if _, _, err := readBoardRepair(path); err != nil {
+// setBoardRepair queues a move, or retires the current entry when status is
+// empty. Even a repeated destination gets a new generation: an older pass may
+// have already decided to discard it based on an earlier issue state.
+func (b *bookkeeping) setBoardRepair(ctx context.Context, issue int, status string) error {
+	path := b.lock.paths.boardRepair(issue)
+	// A canceled provider call must not prevent the bounded local handoff.
+	guard, err := boardEntryLock(context.WithoutCancel(ctx), path)
+	if err != nil {
 		return err
 	}
+	defer guard.release()
+	if !b.lock.held() || strings.ContainsAny(status, "\n\r") {
+		return errRecordMoved
+	}
+	tries := 0
+	if !absent(path) {
+		old, err := openBoardRepair(path)
+		if err != nil {
+			return err
+		}
+		old.file.Close()
+		if old.status == status {
+			tries = old.tries
+		}
+		if status == "" {
+			return removeBoardRepair(path)
+		}
+	}
+	if status == "" {
+		return nil
+	}
+	return writeBoardRepair(path, status, tries)
+}
+
+func removeBoardRepair(path string) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
@@ -86,19 +102,44 @@ func writeBoardRepair(path, status string, tries int) error {
 	return syncDir(filepath.Dir(path))
 }
 
-func readBoardRepair(path string) (status string, tries int, err error) {
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
-		return "", 0, errors.New("unreadable board repair")
-	}
-	data, err := os.ReadFile(path)
+// Repairs are always replaced by rename. Keep the file open across provider
+// calls so even unlink followed by inode reuse cannot identify a newer entry
+// as the generation we observed.
+type boardEntry struct {
+	file   *os.File
+	status string
+	tries  int
+}
+
+func (e boardEntry) current(path string) bool {
+	seen, err := e.file.Stat()
 	if err != nil {
-		return "", 0, err
+		return false
+	}
+	now, err := os.Lstat(path)
+	return err == nil && os.SameFile(seen, now)
+}
+
+func openBoardRepair(path string) (boardEntry, error) {
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return boardEntry{}, errors.New("unreadable board repair")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return boardEntry{}, err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		f.Close()
+		return boardEntry{}, err
 	}
 	status, count, ok := strings.Cut(strings.TrimSuffix(string(data), "\n"), "\t")
-	if tries, err = strconv.Atoi(count); !ok || err != nil || status == "" || tries < 0 || strings.ContainsAny(status, "\n\r") {
-		return "", 0, errors.New("unreadable board repair")
+	tries, err := strconv.Atoi(count)
+	if err != nil || !ok || status == "" || tries < 0 || strings.ContainsAny(status, "\n\r") {
+		f.Close()
+		return boardEntry{}, errors.New("unreadable board repair")
 	}
-	return status, tries, nil
+	return boardEntry{file: f, status: status, tries: tries}, nil
 }
 
 // BoardRepairState says what became of one deferred board move.
@@ -143,7 +184,6 @@ func (s *Service) RepairBoards(ctx context.Context) ([]BoardRepair, error) {
 	}
 	var found []BoardRepair
 	var lock *fileLock
-	b := bookkeeping{s: s}
 	for _, entry := range entries {
 		id, ok := strings.CutPrefix(entry.Name(), prefix)
 		if !ok || !numberRE.MatchString(id) {
@@ -160,62 +200,119 @@ func (s *Service) RepairBoards(ctx context.Context) ([]BoardRepair, error) {
 			lock = l
 			defer lock.release()
 		}
-		n, _ := strconv.Atoi(id)
-		path := filepath.Join(dir, entry.Name())
-		status, tries, err := readBoardRepair(path)
+		n, err := strconv.Atoi(id)
 		if err != nil {
-			found = append(found, BoardRepair{Issue: n, State: BoardUnreadable})
 			continue
 		}
-		// Recovery owns a pending issue's destination and must settle its
-		// comment barrier and reopen checks before housekeeping can act.
-		if !absent(p.record) {
-			rec, err := readRecord(p.record)
-			if err != nil || rec.Names(n) {
-				continue
-			}
-		}
-		if s.cfg.github() {
-			state := b.state(ctx, n, true)
-			switch {
-			case state == issueUnknown:
-				found = append(found, BoardRepair{Issue: n, Status: status, Tries: tries, State: BoardUnreadable})
-				continue
-			case state == issueReady || state == issueOpen && status == "Done":
-				// A requeue or reopen invalidates the old landing's move.
-				if err := forgetBoardRepair(p, lock, n); err != nil {
-					return found, err
-				}
-				continue
-			case state == issueClosed && status == "In progress":
-				status, tries = "Done", 0
-			}
-		}
-		one := BoardRepair{Issue: n, Status: status, Tries: tries + 1}
-		if err := writeBoardRepair(path, status, one.Tries); err != nil {
+		one, err := s.repairBoard(ctx, p, n)
+		if err != nil {
 			return found, fmt.Errorf("board repair of issue %d: %w", n, err)
 		}
-		switch {
-		case s.opt.Workspace.MoveBoard(ctx, n, status) == nil:
-			one.State = BoardMoved
-			if err := os.Remove(path); err != nil {
-				return found, err
-			}
-		case one.Tries >= BoardRepairTries:
-			one.State = BoardExhausted
-			if err := os.Rename(path, path+".exhausted"); err != nil {
-				return found, err
-			}
-		default:
-			one.State = BoardPending
+		if one.State != "" {
+			found = append(found, one)
 		}
-		found = append(found, one)
 		if err := ctx.Err(); err != nil {
 			return found, err
 		}
 	}
-	if lock != nil {
-		_ = syncDir(dir)
-	}
 	return found, nil
+}
+
+// reserve checks the observation under the entry lock before retiring it or
+// charging an attempt. A replacement or a new landing owns the next move.
+func (e boardEntry) reserve(ctx context.Context, p statePaths, one BoardRepair, retire bool) (boardEntry, error) {
+	path := p.boardRepair(one.Issue)
+	guard, err := boardEntryLock(ctx, path)
+	if err != nil {
+		return boardEntry{}, err
+	}
+	defer guard.release()
+	if !e.current(path) || p.pendingBoard(one.Issue) {
+		return boardEntry{}, nil
+	}
+	if retire {
+		return boardEntry{}, removeBoardRepair(path)
+	}
+	if err := writeBoardRepair(path, one.Status, one.Tries); err != nil {
+		return boardEntry{}, err
+	}
+	return openBoardRepair(path)
+}
+
+// pendingBoard leaves the issue to recovery until its comment and reopen
+// checks have settled. An unreadable receipt cannot clear that barrier.
+func (p statePaths) pendingBoard(n int) bool {
+	if absent(p.record) {
+		return false
+	}
+	rec, err := readRecord(p.record)
+	return err != nil || rec.Names(n)
+}
+
+func (s *Service) repairBoard(ctx context.Context, p statePaths, n int) (BoardRepair, error) {
+	path := p.boardRepair(n)
+	if p.pendingBoard(n) {
+		return BoardRepair{}, nil
+	}
+	entry, err := openBoardRepair(path)
+	if err != nil {
+		return BoardRepair{Issue: n, State: BoardUnreadable}, nil
+	}
+	defer entry.file.Close()
+	one := BoardRepair{Issue: n, Status: entry.status, Tries: entry.tries}
+	retire := false
+	if s.cfg.github() {
+		b := bookkeeping{s: s}
+		state := b.state(ctx, n, true)
+		switch {
+		case state == issueUnknown:
+			one.State = BoardUnreadable
+			return one, nil
+		case state == issueReady || state == issueOpen && one.Status == "Done":
+			retire = true
+		case state == issueClosed && one.Status == "In progress":
+			one.Status, one.Tries = "Done", 0
+		}
+	}
+
+	// Do not let a slow issue read reserve the sender ahead of a landing.
+	// Once reserved, a concurrent landing queues its newer move instead.
+	sender, err := acquireLock(ctx, path, 0)
+	if errors.Is(err, errLockTimeout) {
+		return BoardRepair{}, nil
+	}
+	if err != nil {
+		return BoardRepair{}, err
+	}
+	defer sender.release()
+	one.Tries++
+	claim, err := entry.reserve(ctx, p, one, retire)
+	if err != nil || claim.file == nil {
+		return BoardRepair{}, err
+	}
+	defer claim.file.Close()
+
+	moveErr := s.opt.Workspace.MoveBoard(ctx, n, one.Status)
+	finish, err := boardEntryLock(context.WithoutCancel(ctx), path)
+	if err != nil {
+		return BoardRepair{}, err
+	}
+	defer finish.release()
+	if !claim.current(path) {
+		return BoardRepair{}, nil
+	}
+	switch {
+	case moveErr == nil:
+		one.State = BoardMoved
+		return one, removeBoardRepair(path)
+	case one.Tries >= BoardRepairTries:
+		one.State = BoardExhausted
+		if err := os.Rename(path, path+".exhausted"); err != nil {
+			return BoardRepair{}, err
+		}
+		return one, syncDir(filepath.Dir(path))
+	default:
+		one.State = BoardPending
+		return one, nil
+	}
 }
