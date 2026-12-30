@@ -156,7 +156,9 @@ TALOS_MISC_LABELS=(
 # HTML-comment marker in a PR/issue comment (talos:approval, talos:attempt)
 # or a plain "talos:foo ..." diagnostic line on stdout/in a comment.
 # Namespaced subagent identifiers (`talos:<role>`) are NOT listed here --
-# see the TALOS_ROLES comment above.
+# see the TALOS_ROLES comment above. This list is also the vocabulary of
+# upsert-pr-comment --marker; a marker that must never be replaced is in
+# TALOS_APPEND_MARKERS below instead.
 TALOS_MARKERS=(
   talos:approval
   talos:attempt
@@ -198,6 +200,13 @@ TALOS_MARKERS=(
   talos:test-audit
   talos:agent            # last line of a Claude agents dir copy install.sh wrote (#1616)
   talos:killed           # the work of a developer/docs stage killed by a signal was saved (#1682)
+)
+
+# Append-only markers: posted only as a new comment (comment-pr), never an
+# upsert-pr-comment target, so no later write replaces one; readers take the
+# newest. Disjoint from TALOS_MARKERS on purpose.
+TALOS_APPEND_MARKERS=(
+  talos:rereview         # voids the reviewer's and adversarial's older approvals of a PR (#1714)
 )
 
 # ── Branch prefixes ────────────────────────────────────────────────────────

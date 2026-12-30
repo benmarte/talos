@@ -762,6 +762,8 @@ func TestUpsertComment(t *testing.T) {
 		t.Fatalf("%d writes, want 2", n)
 	}
 	check(t, l.adapter(), 2, "", "upsert-pr-comment", "4", "--marker", "nonsense", "--body-file", "-")
+	// talos:rereview is append-only (#1714): no upsert may replace one.
+	check(t, l.adapter(), 2, "", "upsert-pr-comment", "4", "--marker", "rereview", "--body-file", "-")
 }
 
 func TestAttachFiles(t *testing.T) {

@@ -598,6 +598,10 @@ func TestUpsertEditsTheOwnComment(t *testing.T) {
 	if got := do(t, a, "x", "upsert-pr-comment", "7", "--marker", "made-up", "--body-file", "-"); got.code != 2 {
 		t.Errorf("an unknown marker: status %d", got.code)
 	}
+	// talos:rereview is append-only (#1714): no upsert may replace one.
+	if got := do(t, a, "x", "upsert-pr-comment", "7", "--marker", "rereview", "--body-file", "-"); got.code != 2 {
+		t.Errorf("an append-only marker: status %d", got.code)
+	}
 }
 
 func TestAttachFiles(t *testing.T) {

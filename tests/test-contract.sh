@@ -23,7 +23,7 @@ CONTRACT="$TALOS_ROOT/scripts/pipeline-contract.sh"
 . "$CONTRACT"
 
 for _arr in TALOS_ROLES TALOS_STAGE_LABELS TALOS_APPROVAL_LABELS TALOS_APPROVAL_ROLES \
-            TALOS_MISC_LABELS TALOS_STAGE_MARKER_LABELS TALOS_MARKERS; do
+            TALOS_MISC_LABELS TALOS_STAGE_MARKER_LABELS TALOS_MARKERS TALOS_APPEND_MARKERS; do
   declare -p "$_arr" >/dev/null 2>&1 || fail "setup: $_arr is defined" "missing after sourcing $CONTRACT"
 done
 
@@ -40,13 +40,13 @@ _contract_label_names() {
   done
 }
 
-# Marker-string universe: TALOS_MARKERS, plus "talos:<role>" for every
+# Marker-string universe: TALOS_MARKERS and TALOS_APPEND_MARKERS, plus "talos:<role>" for every
 # TALOS_ROLES entry -- the plugin subagent-namespacing form
 # (skills/pipeline/SKILL.md: `Agent(subagent_type: "talos:developer", ...)`)
 # is TALOS_ROLES prefixed with "talos:", not a separately maintained list
 # (see pipeline-contract.sh's TALOS_MARKERS comment).
 _contract_marker_names() {
-  printf '%s\n' "${TALOS_MARKERS[@]}"
+  printf '%s\n' "${TALOS_MARKERS[@]}" "${TALOS_APPEND_MARKERS[@]}"
   # The display-only stage labels (#873) share one `talos:stage` prefix in prose.
   local role _e _n
   for _e in "${TALOS_STAGE_MARKER_LABELS[@]}"; do _n="${_e%%|*}"; printf '%s\n' "${_n%:*}"; done
@@ -94,12 +94,22 @@ for f in "${PROSE_FILES[@]}"; do
     if ! grep -Fxq -- "$found" <<<"$CONTRACT_MARKER_NAMES"; then
       _stray_found=true
       fail "contract membership: marker '$found' (${f#"$TALOS_ROOT"/})" \
-        "not a member of TALOS_MARKERS (or talos:<TALOS_ROLES> namespacing) in $CONTRACT"
+        "not a member of TALOS_MARKERS/TALOS_APPEND_MARKERS (or talos:<TALOS_ROLES> namespacing) in $CONTRACT"
     fi
   done < <(_prose_marker_candidates "$f")
 done
 [ "$_stray_found" = "false" ] && \
   pass "contract membership: every label/marker string in prose is a contract member"
+
+# An append-only marker is never upsert-pr-comment vocabulary (#1714): the two
+# lists share no member, so no upsert can replace a talos:rereview comment.
+_append_upsert=""
+for _m in "${TALOS_APPEND_MARKERS[@]}"; do
+  for _u in "${TALOS_MARKERS[@]}"; do [ "$_m" = "$_u" ] && _append_upsert="$_append_upsert $_m"; done
+done
+assert_eq "" "$_append_upsert" "contract: TALOS_APPEND_MARKERS and TALOS_MARKERS share no marker"
+_rr=""; for _m in "${TALOS_APPEND_MARKERS[@]}"; do [ "$_m" = "talos:rereview" ] && _rr=1; done
+assert_eq "1" "$_rr" "contract: talos:rereview is an append-only marker (#1714)"
 
 # Slash-command names are not markers; bare unknown markers still fail. The
 # helper is run on planted prose, and a deliberately broken extractor (it

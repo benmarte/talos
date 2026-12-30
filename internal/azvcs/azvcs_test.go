@@ -555,6 +555,10 @@ func TestUpsertRewritesTheOwnComment(t *testing.T) {
 	if _, code, _ := run(t, a, "upsert-pr-comment", "5", "--marker", "nope", "--body-file", "body.md"); code != 2 {
 		t.Errorf("an unknown marker = %d", code)
 	}
+	// talos:rereview is append-only (#1714): no upsert may replace one.
+	if _, code, _ := run(t, a, "upsert-pr-comment", "5", "--marker", "rereview", "--body-file", "body.md"); code != 2 {
+		t.Errorf("an append-only marker = %d", code)
+	}
 }
 
 func TestForbiddenFiles(t *testing.T) {
