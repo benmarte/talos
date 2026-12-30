@@ -559,7 +559,7 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 		return false
 	}
 	issue, reason := strconv.Itoa(n), "close-label-failed"
-	var ok bool
+	var ok, deferred bool
 	switch step {
 	case StepLabelled:
 		ok = b.s.locked(ctx, b.lock.paths, nil, "label-issue", issue, "--add", labelMerged).code == 0
@@ -574,18 +574,7 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 		ok = b.s.locked(ctx, b.lock.paths, nil, "label-issue", args...).code == 0
 	case StepBoard, stepBoardDone:
 		reason = "board-failed"
-		// Never race a housekeeping send or wait on its network call.
-		// Contention takes the same deferred path as an unavailable board.
-		sender, err := acquireLock(ctx, b.lock.paths.boardRepair(n), 0)
-		if err == nil {
-			defer sender.release()
-			ok = b.s.opt.Workspace.MoveBoard(ctx, n, board) == nil
-		}
-		// A confirmed manual move also supersedes older repairs for this
-		// issue, but a failed manual move still gets no retry budget.
-		if ok && b.setBoardRepair(ctx, n, "") != nil {
-			b.warn("board-repair-unread", n)
-		}
+		ok, deferred = b.moveBoard(ctx, n, board)
 	}
 	if ok {
 		return b.mark(n, step)
@@ -594,7 +583,7 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 	// The merge is confirmed and the board is not critical: its move is kept
 	// for housekeeping, outside the receipt, which settles and frees the base
 	// for the next landing (#1755). The board is never reported as moved.
-	if board != "" && b.manual == nil && b.setBoardRepair(ctx, n, board) == nil && b.mark(n, step+"-last") {
+	if deferred && b.mark(n, step+"-last") {
 		b.out.Warnings = append(b.out.Warnings, Warning{Reason: "board-deferred", Issue: n, Detail: "status=" + board})
 		return true
 	}

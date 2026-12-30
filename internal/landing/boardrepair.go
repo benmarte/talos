@@ -49,9 +49,34 @@ func boardEntryLock(ctx context.Context, path string) (*fileLock, error) {
 	return acquireLock(ctx, path+"-entry", time.Second)
 }
 
-// setBoardRepair queues a move, or retires the current entry when status is
-// empty. Even a repeated destination gets a new generation: an older pass may
-// have already decided to discard it based on an earlier issue state.
+// moveBoard either sends a landing's move or hands it to housekeeping. Take
+// the entry lock before trying the sender so an in-flight repair cannot
+// finish between observing contention and joining that exact attempt.
+func (b *bookkeeping) moveBoard(ctx context.Context, issue int, status string) (moved, deferred bool) {
+	path := b.lock.paths.boardRepair(issue)
+	guard, err := boardEntryLock(context.WithoutCancel(ctx), path)
+	if err != nil {
+		return false, false
+	}
+	sender, err := acquireLock(ctx, path, 0)
+	if err != nil {
+		defer guard.release()
+		return false, b.manual == nil && b.updateBoardRepair(path, status, errors.Is(err, errLockTimeout)) == nil
+	}
+	guard.release()
+	defer sender.release()
+	if b.s.opt.Workspace.MoveBoard(ctx, issue, status) != nil {
+		return false, b.manual == nil && b.setBoardRepair(ctx, issue, status) == nil
+	}
+	// A confirmed manual move supersedes older repairs too, but a failed
+	// manual move still gets no retry budget.
+	if b.setBoardRepair(ctx, issue, "") != nil {
+		b.warn("board-repair-unread", issue)
+	}
+	return true, false
+}
+
+// setBoardRepair queues a move or retires the current entry for an empty status.
 func (b *bookkeeping) setBoardRepair(ctx context.Context, issue int, status string) error {
 	path := b.lock.paths.boardRepair(issue)
 	// A canceled provider call must not prevent the bounded local handoff.
@@ -60,6 +85,13 @@ func (b *bookkeeping) setBoardRepair(ctx context.Context, issue int, status stri
 		return err
 	}
 	defer guard.release()
+	return b.updateBoardRepair(path, status, false)
+}
+
+// Called under the entry lock. A matching in-flight send owns its completion
+// and retry budget. Otherwise replace the generation, even for the same
+// destination, to invalidate a stale issue read before a repair was reserved.
+func (b *bookkeeping) updateBoardRepair(path, status string, inFlight bool) error {
 	if !b.lock.held() || strings.ContainsAny(status, "\n\r") {
 		return errRecordMoved
 	}
@@ -71,6 +103,9 @@ func (b *bookkeeping) setBoardRepair(ctx context.Context, issue int, status stri
 		}
 		old.file.Close()
 		if old.status == status {
+			if inFlight {
+				return nil
+			}
 			tries = old.tries
 		}
 		if status == "" {
@@ -220,23 +255,53 @@ func (s *Service) RepairBoards(ctx context.Context) ([]BoardRepair, error) {
 
 // reserve checks the observation under the entry lock before retiring it or
 // charging an attempt. A replacement or a new landing owns the next move.
-func (e boardEntry) reserve(ctx context.Context, p statePaths, one BoardRepair, retire bool) (boardEntry, error) {
+func (e boardEntry) reserve(ctx context.Context, p statePaths, one *BoardRepair, retire bool) (boardEntry, *fileLock, error) {
 	path := p.boardRepair(one.Issue)
 	guard, err := boardEntryLock(ctx, path)
 	if err != nil {
-		return boardEntry{}, err
+		return boardEntry{}, nil, err
 	}
 	defer guard.release()
 	if !e.current(path) || p.pendingBoard(one.Issue) {
-		return boardEntry{}, nil
+		return boardEntry{}, nil, nil
+	}
+	// Do not let a slow issue read reserve the sender ahead of a landing.
+	sender, err := acquireLock(ctx, path, 0)
+	if errors.Is(err, errLockTimeout) {
+		return boardEntry{}, nil, nil
+	}
+	if err != nil {
+		return boardEntry{}, nil, err
 	}
 	if retire {
-		return boardEntry{}, removeBoardRepair(path)
+		defer sender.release()
+		return boardEntry{}, nil, removeBoardRepair(path)
 	}
+	// A crash after charging the final attempt already spent the budget.
+	if one.Tries >= BoardRepairTries {
+		defer sender.release()
+		return boardEntry{}, nil, one.exhaust(path)
+	}
+	one.Tries++
 	if err := writeBoardRepair(path, one.Status, one.Tries); err != nil {
-		return boardEntry{}, err
+		sender.release()
+		return boardEntry{}, nil, err
 	}
-	return openBoardRepair(path)
+	claim, err := openBoardRepair(path)
+	if err != nil {
+		sender.release()
+		return boardEntry{}, nil, err
+	}
+	return claim, sender, nil
+}
+
+// exhaust retires the generation checked by the caller under the entry lock.
+func (one *BoardRepair) exhaust(path string) error {
+	if err := os.Rename(path, path+".exhausted"); err != nil {
+		return err
+	}
+	one.State = BoardExhausted
+	return syncDir(filepath.Dir(path))
 }
 
 // pendingBoard leaves the issue to recovery until its comment and reopen
@@ -275,29 +340,20 @@ func (s *Service) repairBoard(ctx context.Context, p statePaths, n int) (BoardRe
 		}
 	}
 
-	// Do not let a slow issue read reserve the sender ahead of a landing.
-	// Once reserved, a concurrent landing queues its newer move instead.
-	sender, err := acquireLock(ctx, path, 0)
-	if errors.Is(err, errLockTimeout) {
-		return BoardRepair{}, nil
-	}
-	if err != nil {
-		return BoardRepair{}, err
-	}
-	defer sender.release()
-	one.Tries++
-	claim, err := entry.reserve(ctx, p, one, retire)
-	if err != nil || claim.file == nil {
-		return BoardRepair{}, err
+	claim, sender, err := entry.reserve(ctx, p, &one, retire)
+	if err != nil || sender == nil {
+		return one, err
 	}
 	defer claim.file.Close()
 
 	moveErr := s.opt.Workspace.MoveBoard(ctx, n, one.Status)
 	finish, err := boardEntryLock(context.WithoutCancel(ctx), path)
 	if err != nil {
+		sender.release()
 		return BoardRepair{}, err
 	}
 	defer finish.release()
+	defer sender.release()
 	if !claim.current(path) {
 		return BoardRepair{}, nil
 	}
@@ -306,11 +362,8 @@ func (s *Service) repairBoard(ctx context.Context, p statePaths, n int) (BoardRe
 		one.State = BoardMoved
 		return one, removeBoardRepair(path)
 	case one.Tries >= BoardRepairTries:
-		one.State = BoardExhausted
-		if err := os.Rename(path, path+".exhausted"); err != nil {
-			return BoardRepair{}, err
-		}
-		return one, syncDir(filepath.Dir(path))
+		err := one.exhaust(path)
+		return one, err
 	default:
 		one.State = BoardPending
 		return one, nil
