@@ -355,6 +355,7 @@ const (
 	StepCleared      Step = "cleared"
 	StepStage        Step = "stage"
 	StepBoard        Step = "board"
+	stepBoardDone    Step = "board-done"
 	StepRemoved      Step = "removed"
 	StepDesign       Step = "design"
 	StepNotice       Step = "notice"
@@ -368,14 +369,14 @@ const (
 func (s Step) known() bool {
 	switch s {
 	case StepRequeued, StepClosed, StepCloses, StepPartOf, StepSilent, StepSiblings, StepRetry,
-		StepLabelled, StepCleared, StepStage, StepBoard, StepRemoved, StepDesign, StepNotice,
+		StepLabelled, StepCleared, StepStage, StepBoard, stepBoardDone, StepRemoved, StepDesign, StepNotice,
 		StepMergedNotice, StepClosedNotice, StepMergedEvent, StepClosedEvent, StepSpend:
 		return true
 	}
 	for _, try := range []string{"-first", "-second", "-last"} {
 		if name, ok := strings.CutSuffix(string(s), try); ok {
 			switch Step(name) {
-			case StepBoard, StepStage, StepCleared, StepLabelled:
+			case StepBoard, stepBoardDone, StepStage, StepCleared, StepLabelled:
 				return true
 			}
 		}

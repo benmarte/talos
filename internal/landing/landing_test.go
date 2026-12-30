@@ -61,6 +61,7 @@ type world struct {
 	missing  []string
 	board    []string
 	boardErr error
+	rmErr    error
 	removed  []int
 	checkout CheckoutState
 	synced   []int
@@ -150,7 +151,7 @@ func (w *world) ToBase(_ context.Context, issue int, head string) Checkout {
 
 func (w *world) RemoveWorktrees(_ context.Context, issue int) ([]string, error) {
 	w.removed = append(w.removed, issue)
-	return nil, nil
+	return nil, w.rmErr
 }
 
 func (w *world) MoveBoard(_ context.Context, issue int, status string) error {
@@ -725,6 +726,7 @@ func TestBoardFailureDoesNotHoldTheBase(t *testing.T) {
 	if got := recoverLanding(t, w, 0); got.State != RecoveryNone {
 		t.Fatalf("the next landing would be held: %+v", got)
 	}
+	w.set("list-issues", `[]`) // close-issue succeeded
 	s := w.service()
 	for try := 1; try <= 2; try++ {
 		got, err := s.RepairBoards(context.Background())
@@ -746,6 +748,7 @@ func TestBoardRepairIsBounded(t *testing.T) {
 	w := newWorld(t)
 	w.boardErr = errors.New("board unverified")
 	land(t, w)
+	w.set("list-issues", `[]`) // close-issue succeeded
 	s := w.service()
 	var last []BoardRepair
 	for range BoardRepairTries {
@@ -841,6 +844,100 @@ func TestRecoveryKeepsPartOfWhenIssueClosedAfterComment(t *testing.T) {
 		if d.Event == "issue-closed" || strings.Contains(d.Message, "stays open") {
 			t.Errorf("incorrect closure report: %+v", d)
 		}
+	}
+}
+
+func TestPartOfClosureBeforeBoardMove(t *testing.T) {
+	w := newWorld(t)
+	w.set("pr-closes-issue", "part-of")
+	w.hooks["comment-issue"] = func([]string, []byte) { w.set("list-issues", `[]`) }
+	if res := land(t, w); res.Outcome != OutcomeLanded || w.count("close-issue") != 0 ||
+		!reflect.DeepEqual(w.board, []string{"9 Done"}) {
+		t.Fatalf("landing %+v, calls %q, board %q", res, w.calls, w.board)
+	}
+}
+
+func TestPartOfClosureAfterBoardMove(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		firstErr, retryErr error
+	}{
+		{"acknowledged", nil, nil},
+		{"deferred", errors.New("board down"), nil},
+		{"still deferred", errors.New("board down"), errors.New("still down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.set("pr-closes-issue", "part-of")
+			w.rmErr, w.boardErr = errors.New("worktree busy"), tc.firstErr
+			if res := land(t, w); res.Outcome != OutcomeIncomplete || !hasReason(res.Post.Warnings, "worktree-remove-failed") {
+				t.Fatalf("interrupted landing %+v", res)
+			}
+			w.set("list-issues", `[]`)
+			w.boardErr = tc.retryErr
+			s := w.service()
+			if got, err := s.RepairBoards(t.Context()); err != nil || len(got) != 0 {
+				t.Fatalf("housekeeping raced recovery: %+v, %v", got, err)
+			}
+			if got := recoverLanding(t, w, 9); got.State != RecoveryUnverified || !hasReason(got.Post.Warnings, "worktree-remove-failed") {
+				t.Fatalf("retry while worktree busy: %+v", got)
+			}
+			w.rmErr, w.boardErr = nil, nil
+			if got := recoverLanding(t, w, 9); got.State != RecoveryDone || w.recordText() != "" {
+				t.Fatalf("recovery %+v, pending %q", got, w.recordText())
+			}
+			want := []string{"9 In progress", "9 Done"}
+			if tc.retryErr != nil {
+				want = append(want, "9 Done")
+			}
+			if _, err := s.RepairBoards(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if again, err := s.RepairBoards(t.Context()); err != nil || len(again) != 0 ||
+				!reflect.DeepEqual(w.board, want) || w.count("comment-issue") != 1 || w.count("close-issue") != 0 {
+				t.Fatalf("repairs %+v, %v; board %q, calls %q", again, err, w.board, w.calls)
+			}
+		})
+	}
+}
+
+func TestPartOfDeferredMoveAfterReceiptSettles(t *testing.T) {
+	w := newWorld(t)
+	w.set("pr-closes-issue", "part-of")
+	w.boardErr = errors.New("board down")
+	if res := land(t, w); res.Outcome != OutcomeLanded || !hasReason(res.Post.Warnings, "board-deferred") {
+		t.Fatalf("landing %+v", res)
+	}
+	s := w.service()
+	w.boardErr = nil
+	w.fail("list-issues", 2, `[]`, "unavailable")
+	if got, err := s.RepairBoards(t.Context()); err != nil || len(got) != 1 || got[0].State != BoardUnreadable || len(w.board) != 1 {
+		t.Fatalf("unverified repair %+v, %v; board %q", got, err, w.board)
+	}
+	w.set("list-issues", `[]`)
+	got, err := s.RepairBoards(t.Context())
+	if err != nil || len(got) != 1 || got[0].Status != "Done" || got[0].State != BoardMoved ||
+		!reflect.DeepEqual(w.board, []string{"9 In progress", "9 Done"}) {
+		t.Fatalf("repair %+v, %v; board %q", got, err, w.board)
+	}
+}
+
+func TestDeferredPartOfMoveRetiredOnReopen(t *testing.T) {
+	w := newWorld(t)
+	w.set("pr-closes-issue", "part-of")
+	w.rmErr, w.boardErr = errors.New("worktree busy"), errors.New("board down")
+	if res := land(t, w); res.Outcome != OutcomeIncomplete || !hasReason(res.Post.Warnings, "board-deferred") {
+		t.Fatalf("interrupted landing %+v", res)
+	}
+	w.set("list-issues", `[]`)
+	w.hooks["read-comments"] = func([]string, []byte) {
+		w.set("list-issues", `[{"number":9,"labels":[]}]`)
+	}
+	if got := recoverLanding(t, w, 9); got.State != RecoveryDone || !reflect.DeepEqual(got.Post.Requeued, []int{9}) {
+		t.Fatalf("recovery %+v", got)
+	}
+	if got, err := w.service().RepairBoards(t.Context()); err != nil || len(got) != 0 || len(w.board) != 1 {
+		t.Fatalf("moved reopened issue: %+v, %v; board %q", got, err, w.board)
 	}
 }
 

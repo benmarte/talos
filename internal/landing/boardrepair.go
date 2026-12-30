@@ -25,17 +25,53 @@ func (p statePaths) boardRepair(issue int) string {
 	return besideRecord(p, "board") + "-" + strconv.Itoa(issue)
 }
 
-// keepBoardRepair stores a board move for later, under the base lock. An entry
-// that is already there keeps its tries.
+// The original board step (including its retry reservations) belongs to the
+// first destination. Only a part-of move started before a later closure needs
+// a separate Done step. Older receipts with a board step after closed already
+// acknowledge Done and must not send it again.
+func (r *Record) boardStep(issue int) Step {
+	if r.Has(issue, StepPartOf) && r.Has(issue, StepClosed) {
+		prefix := "," + strconv.Itoa(issue) + "."
+		before, _, _ := strings.Cut(r.Steps+",", prefix+string(StepClosed)+",")
+		if strings.Contains(before, prefix+string(StepBoard)) {
+			return stepBoardDone
+		}
+	}
+	return StepBoard
+}
+
+// keepBoardRepair stores a board move for later, under the base lock. Retries
+// of the same move keep their budget; a new destination replaces the old one.
 func keepBoardRepair(p statePaths, lock *fileLock, issue int, status string) error {
 	if !lock.held() || status == "" || strings.ContainsAny(status, "\n\r") {
 		return errRecordMoved
 	}
 	path := p.boardRepair(issue)
-	if _, err := os.Lstat(path); err == nil {
-		return nil
+	if !absent(path) {
+		old, _, err := readBoardRepair(path)
+		if err != nil || old == status {
+			return err
+		}
 	}
 	return writeBoardRepair(path, status, 0)
+}
+
+// An acknowledged move supersedes any queued move for the same issue.
+func forgetBoardRepair(p statePaths, lock *fileLock, issue int) error {
+	path := p.boardRepair(issue)
+	if absent(path) {
+		return nil
+	}
+	if !lock.held() {
+		return errRecordMoved
+	}
+	if _, _, err := readBoardRepair(path); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
 }
 
 func writeBoardRepair(path, status string, tries int) error {
@@ -51,6 +87,9 @@ func writeBoardRepair(path, status string, tries int) error {
 }
 
 func readBoardRepair(path string) (status string, tries int, err error) {
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return "", 0, errors.New("unreadable board repair")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", 0, err
@@ -104,6 +143,7 @@ func (s *Service) RepairBoards(ctx context.Context) ([]BoardRepair, error) {
 	}
 	var found []BoardRepair
 	var lock *fileLock
+	b := bookkeeping{s: s}
 	for _, entry := range entries {
 		id, ok := strings.CutPrefix(entry.Name(), prefix)
 		if !ok || !numberRE.MatchString(id) {
@@ -126,6 +166,30 @@ func (s *Service) RepairBoards(ctx context.Context) ([]BoardRepair, error) {
 		if err != nil {
 			found = append(found, BoardRepair{Issue: n, State: BoardUnreadable})
 			continue
+		}
+		// Recovery owns a pending issue's destination and must settle its
+		// comment barrier and reopen checks before housekeeping can act.
+		if !absent(p.record) {
+			rec, err := readRecord(p.record)
+			if err != nil || rec.Names(n) {
+				continue
+			}
+		}
+		if s.cfg.github() {
+			state := b.state(ctx, n, true)
+			switch {
+			case state == issueUnknown:
+				found = append(found, BoardRepair{Issue: n, Status: status, Tries: tries, State: BoardUnreadable})
+				continue
+			case state == issueReady || state == issueOpen && status == "Done":
+				// A requeue or reopen invalidates the old landing's move.
+				if err := forgetBoardRepair(p, lock, n); err != nil {
+					return found, err
+				}
+				continue
+			case state == issueClosed && status == "In progress":
+				status, tries = "Done", 0
+			}
 		}
 		one := BoardRepair{Issue: n, Status: status, Tries: tries + 1}
 		if err := writeBoardRepair(path, status, one.Tries); err != nil {

@@ -729,7 +729,7 @@ func (o Options) upgrade(ctx context.Context, again bool) error {
 	// Even with an identical native program, retiring scripts can require
 	// replacing existing role files and service commands that refer to them.
 	if o.NoOverwrite {
-		return fmt.Errorf("cannot migrate the v0.29.0 files in %s with --no-overwrite: existing commands may need to be replaced before removing scripts; nothing was changed. Run talos install --global without --no-overwrite", o.Home)
+		return fmt.Errorf("cannot migrate the v0.29.0 files in %s with --no-overwrite: existing commands may need to be replaced before removing scripts; nothing was changed. Repeat the same command without --no-overwrite", o.Home)
 	}
 	if err := o.refuseBlocked(ctx, "upgrade", false); err != nil {
 		return err

@@ -444,7 +444,7 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 		return false
 	}
 	if b.reopened(n, state) {
-		return b.mark(n, StepRequeued)
+		return b.requeue(n)
 	}
 	if state == issueClosed && !b.mark(n, StepClosed) {
 		return false
@@ -572,9 +572,12 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 			args = append(args, "--remove", "talos:stage:"+role)
 		}
 		ok = b.s.locked(ctx, b.lock.paths, nil, "label-issue", args...).code == 0
-	case StepBoard:
+	case StepBoard, stepBoardDone:
 		reason = "board-failed"
 		ok = b.s.opt.Workspace.MoveBoard(ctx, n, board) == nil
+		if ok && b.manual == nil && forgetBoardRepair(b.lock.paths, b.lock.lock, n) != nil {
+			b.warn("board-repair-unread", n)
+		}
 	}
 	if ok {
 		return b.mark(n, step)
@@ -583,7 +586,7 @@ func (b *bookkeeping) optional(ctx context.Context, n int, step Step, board stri
 	// The merge is confirmed and the board is not critical: its move is kept
 	// for housekeeping, outside the receipt, which settles and frees the base
 	// for the next landing (#1755). The board is never reported as moved.
-	if step == StepBoard && b.manual == nil && keepBoardRepair(b.lock.paths, b.lock.lock, n, board) == nil && b.mark(n, StepBoard+"-last") {
+	if board != "" && b.manual == nil && keepBoardRepair(b.lock.paths, b.lock.lock, n, board) == nil && b.mark(n, step+"-last") {
 		b.out.Warnings = append(b.out.Warnings, Warning{Reason: "board-deferred", Issue: n, Detail: "status=" + board})
 		return true
 	}
@@ -618,22 +621,27 @@ func (b *bookkeeping) checkout(ctx context.Context, n int) bool {
 }
 
 func (b *bookkeeping) complete(ctx context.Context, n int) {
-	mode, board := StepPartOf, "In progress"
-	if b.rec.Has(n, StepCloses) || b.rec.Has(n, StepClosed) {
+	// A GitHub issue can close between the part-of comment and the board
+	// move, even during the same run. Do not move a closed issue back.
+	closes := b.rec.Has(n, StepCloses)
+	if closes || b.rec.Has(n, StepClosed) || b.manual == nil && b.s.cfg.github() {
 		if !b.checkClosingState(ctx, n) {
 			return
 		}
-		board = "Done"
-		if b.rec.Has(n, StepCloses) {
-			mode = StepCloses
-			if !b.close(ctx, n) {
-				return
-			}
+	}
+	mode, board := StepPartOf, "In progress"
+	if closes {
+		mode = StepCloses
+		if !b.close(ctx, n) {
+			return
 		}
+	}
+	if b.rec.Has(n, StepClosed) {
+		board = "Done"
 	}
 	// Azure's close already sets Done. Repeating it can reclose a reopen.
 	if mode != StepCloses || b.s.cfg.str("vcs.provider") != "azure" {
-		if !b.optional(ctx, n, StepBoard, board) {
+		if !b.optional(ctx, n, b.rec.boardStep(n), board) {
 			return
 		}
 	}
@@ -664,6 +672,15 @@ func (b *bookkeeping) complete(ctx context.Context, n int) {
 	}
 }
 
+// A later repair must not move a requeued issue, even after the ready
+// label is gone and its landing receipt has been removed.
+func (b *bookkeeping) requeue(n int) bool {
+	if b.manual == nil && forgetBoardRepair(b.lock.paths, b.lock.lock, n) != nil {
+		b.warn("board-repair-unread", n)
+	}
+	return b.mark(n, StepRequeued)
+}
+
 // The comments and syncs may have taken minutes. Never close or move to Done
 // an issue that was queued or reopened meanwhile.
 func (b *bookkeeping) checkClosingState(ctx context.Context, n int) bool {
@@ -673,7 +690,7 @@ func (b *bookkeeping) checkClosingState(ctx context.Context, n int) bool {
 		return false
 	}
 	if b.reopened(n, state) {
-		if b.mark(n, StepRequeued) {
+		if b.requeue(n) {
 			b.out.Requeued = append(b.out.Requeued, n)
 		}
 		return false
