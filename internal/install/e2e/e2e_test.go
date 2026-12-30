@@ -109,11 +109,10 @@ func TestSnapshotDetectsEveryKindOfChange(t *testing.T) {
 			t.Errorf("%s: want exactly one difference, got %q", name, diff)
 		}
 		// restore
-		os.WriteFile(file, []byte("one\n"), 0o600)
-		os.Chmod(file, 0o600)
+		s.Write("a/file", "one\n", 0o600)
 		os.Remove(filepath.Join(s.Home, "a/link"))
 		os.Symlink("file", filepath.Join(s.Home, "a/link"))
-		os.WriteFile(filepath.Join(s.Home, "a/other"), []byte("two\n"), 0o644)
+		s.Write("a/other", "two\n", 0o644)
 		os.Remove(filepath.Join(s.Home, "a/new"))
 		requireSame(t, "after restoring "+name, base, s.Snap())
 	}
@@ -249,19 +248,21 @@ func TestDryRunWritesNothing(t *testing.T) {
 	})
 }
 
+const runID = "0123456789abcdef0123456789abcdef"
+
 // REQ refuse while live: a live run stops the upgrade before it
 // changes anything.
 func TestRefusesWhileRunIsLive(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, hostOS)
-	w.holdLiveRun("e2e-live-run")
+	w.holdLiveRun(runID)
 	before := w.Snap(true)
 	res := w.Native(nativeBinary(t, ""), w.upgradeEnv(), "install", "--global")
 	if res.Code == 0 {
 		t.Fatalf("the upgrade ran while a run was live:\n%s", res.Out())
 	}
-	if !strings.Contains(strings.ToLower(res.Stderr), "run") {
-		t.Errorf("the refusal does not say a run is live: %q", res.Stderr)
+	if !strings.Contains(res.Stderr, "live run "+runID) || !strings.Contains(res.Stderr, `scripts/talos.sh" run --list`) {
+		t.Errorf("the refusal must identify the live run and explain how to list it before the native program is installed: %q", res.Stderr)
 	}
 	requireSame(t, "a refused upgrade", before, w.Snap(true))
 	if got := mutatingCalls(w.Calls()); len(got) > 0 {
@@ -274,11 +275,11 @@ func TestRefusesWhileRunIsLive(t *testing.T) {
 func TestRefusesWhileWorkIsUnresolved(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, hostOS)
-	w.leaveInterruptedRun("e2e-stale-run")
+	w.leaveInterruptedRun(runID)
 	before := w.Snap(true)
 	res := w.Native(nativeBinary(t, ""), w.upgradeEnv(), "install", "--global")
-	if res.Code == 0 {
-		t.Fatalf("the upgrade ran with unresolved work:\n%s", res.Out())
+	if res.Code == 0 || !strings.Contains(res.Stderr, "unfinished run "+runID) {
+		t.Fatalf("expected refusal for the unfinished run:\n%s", res.Out())
 	}
 	requireSame(t, "a refused upgrade", before, w.Snap(true))
 	if got := mutatingCalls(w.Calls()); len(got) > 0 {

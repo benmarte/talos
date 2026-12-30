@@ -68,7 +68,11 @@ func (w *Workspace) RemoveWorktrees(ctx context.Context, issue int) ([]string, e
 }
 
 func (w *Workspace) MoveBoard(ctx context.Context, issue int, status string) error {
-	err := w.board.Move(provider.WithNotices(ctx, func(line string) { w.note(ctx, "board", line) }), issue, status)
+	moveCtx := ctx
+	if w.Note != nil {
+		moveCtx = provider.WithNotices(ctx, func(line string) { w.note(ctx, "board", line) })
+	}
+	err := w.board.Move(moveCtx, issue, status)
 	if err == nil {
 		w.note(ctx, "board", w.board.Skipped(issue, status))
 	}

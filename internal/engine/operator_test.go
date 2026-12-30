@@ -158,6 +158,24 @@ func TestNotesNameTheirCommand(t *testing.T) {
 	}
 }
 
+func TestLandingRelaysBoardWarningsEvenOnSuccess(t *testing.T) {
+	var got []string
+	tell := func(line string) { got = append(got, line) }
+	var trouble landingTrouble
+	ctx := trouble.keep(t.Context())
+	const collision = "warn reason=board-states-collide statuses=in_progress,in_review"
+	note(ctx, "board", collision, tell)
+	note(ctx, "merge-pr", "diagnostic", tell)
+	want := []string{"note post-merge=board msg=" + collision}
+	if !slices.Equal(got, want) {
+		t.Fatalf("successful landing: got %q, want %q", got, want)
+	}
+	trouble.tell(tell)
+	if !slices.Equal(got, append(want, "note post-merge=merge-pr msg=diagnostic")) {
+		t.Fatalf("landing failure lost a diagnostic or repeated a warning: %q", got)
+	}
+}
+
 type failingClient struct{ err error }
 
 func (f failingClient) Do(context.Context, string, []string, []byte) ([]byte, error) {

@@ -790,6 +790,7 @@ type WriteResult struct {
 	// A successful update can still leave a conflict. Keep the read verdict
 	// separate from Err: the write itself succeeded.
 	conflictReason string
+	retryAfter     time.Duration
 }
 
 // Apply makes a gate's planned writes, in order. A failed one does not stop the
@@ -813,7 +814,7 @@ func (s *Service) Apply(ctx context.Context, writes []PlannedWrite) ([]WriteResu
 		case w.Kind == WriteSync:
 			res.Via, res.Err = s.syncBase(ctx, w.PR, w.Fallback)
 			if w.CheckConflict && res.Via == "update-branch" {
-				res.conflictReason = s.conflictAfterUpdate(ctx, w.PR)
+				res.conflictReason, res.retryAfter = s.conflictAfterUpdate(ctx, w.PR)
 			}
 		case w.Verb == "label-pr":
 			res.Err = s.locked(ctx, p, w.Stdin, w.Verb, w.Args...).err
@@ -831,7 +832,8 @@ func (s *Service) Apply(ctx context.Context, writes []PlannedWrite) ([]WriteResu
 // After is the answer once the planned writes were applied, in the words of
 // v0.29.0's gate: a sync that went through waits for CI at the new head instead
 // of a developer round, and a write that the answer depends on can fail it.
-func (r GateResult) After(results []WriteResult) (Verdict, string) {
+// A rate-limited follow-up read also sets RetryAfter on the gate result.
+func (r *GateResult) After(results []WriteResult) (Verdict, string) {
 	for _, w := range results {
 		ok := w.Err == nil && !w.Skipped
 		switch {
@@ -842,6 +844,7 @@ func (r GateResult) After(results []WriteResult) (Verdict, string) {
 			case "merge-conflict":
 				return VerdictRedispatch, w.conflictReason
 			default:
+				r.RetryAfter = w.retryAfter
 				return VerdictWait, w.conflictReason
 			}
 		case w.Write.Kind == WriteSync && r.Reason == "base-behind":
@@ -860,23 +863,24 @@ func (r GateResult) After(results []WriteResult) (Verdict, string) {
 // conflictAfterUpdate returns a reason to override the normal wait for CI.
 // A CONFLICTING read can lag the update: require a fresh, successful trial
 // with actual conflicting paths before spending a developer round.
-func (s *Service) conflictAfterUpdate(ctx context.Context, pr int) string {
+func (s *Service) conflictAfterUpdate(ctx context.Context, pr int) (string, time.Duration) {
 	id := strconv.Itoa(pr)
-	switch s.do(ctx, nil, "pr-mergeable", id).code {
+	mergeable := s.do(ctx, nil, "pr-mergeable", id)
+	switch mergeable.code {
 	case ExitRateLimited:
-		return "rate-limited"
+		return "rate-limited", retryAfter(mergeable.text())
 	case 1:
 		trial := s.do(ctx, nil, "conflict-files", id)
 		switch {
 		case trial.code == ExitRateLimited:
-			return "rate-limited"
+			return "rate-limited", retryAfter(trial.text())
 		case trial.code != 0:
-			return "conflict-check-unverified"
+			return "conflict-check-unverified", 0
 		case strings.TrimSpace(trial.out) != "":
-			return "merge-conflict"
+			return "merge-conflict", 0
 		}
 	}
-	return ""
+	return "", 0
 }
 
 // syncBase brings a pull request's branch up to date with its base.

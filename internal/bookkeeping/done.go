@@ -664,11 +664,9 @@ func (s *closing) announce(ctx context.Context, reasons []string) {
 	}
 	ref := "#" + num(d.Issue)
 	if column != "" {
-		if card, err := s.k.env.Board(ctx, d.Issue, column); err != nil {
+		if _, err := s.moveBoard(ctx, d.Issue, column); err != nil {
 			s.note("board", errorText(err))
 			s.warn("board-failed", "issue="+num(d.Issue))
-		} else {
-			s.note("board", card.Note)
 		}
 	}
 	s.notify(ctx, Notice{Name: d.Role, Ref: ref, Body: d.Summary, Issue: d.Issue})

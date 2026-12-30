@@ -880,6 +880,21 @@ func writeDigest(verb string, args []string, body []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func (c *call) withNotices(ctx context.Context, verb string) context.Context {
+	if c.k.env.Note == nil || c.k.env.Notices == nil {
+		return ctx
+	}
+	return c.k.env.Notices(ctx, func(line string) { c.note(verb, line) })
+}
+
+// A board lookup may warn only once per run, even if the subsequent write
+// fails. Relay those notices immediately, and the move's own note on return.
+func (c *call) moveBoard(ctx context.Context, issue int, column string) (BoardAnswer, error) {
+	card, err := c.k.env.Board(c.withNotices(ctx, "board"), issue, column)
+	c.note("board", card.Note)
+	return card, err
+}
+
 // send is one provider call. A write whose outcome is unknown is held, and a
 // held write is refused without a call.
 func (c *call) send(ctx context.Context, quiet bool, body []byte, verb string, args ...string) reply {
@@ -891,8 +906,8 @@ func (c *call) send(ctx context.Context, quiet bool, body []byte, verb string, a
 			return reply{code: 1, msg: verb + ": held: an earlier try may have reached the provider"}
 		}
 	}
-	if !quiet && c.k.env.Notices != nil {
-		ctx = c.k.env.Notices(ctx, func(line string) { c.note(verb, line) })
+	if !quiet {
+		ctx = c.withNotices(ctx, verb)
 	}
 	out, err := c.k.client.Do(ctx, verb, args, body)
 	r := reply{out: strings.TrimRight(string(out), "\n")}

@@ -816,6 +816,49 @@ func TestPartOfLeavesTheIssueOpen(t *testing.T) {
 	}
 }
 
+func TestRecoveryKeepsPartOfWhenIssueClosedAfterComment(t *testing.T) {
+	w := newWorld(t)
+	w.set("pr-closes-issue", "part-of")
+	w.checkout = CheckoutFailed
+	if res := land(t, w); res.Outcome != OutcomeIncomplete || len(w.bodies) != 1 ||
+		!strings.Contains(w.bodies[0], "<!-- talos:part-of pr=12 -->") {
+		t.Fatalf("interrupted landing %+v, comments %q", res, w.bodies)
+	}
+
+	w.checkout = CheckoutKept
+	w.set("list-issues", `[]`)
+	if got := recoverLanding(t, w, 9); got.State != RecoveryDone || w.recordText() != "" {
+		t.Fatalf("recovery %+v, pending %q", got, w.recordText())
+	}
+	if w.count("merge-pr") != 1 || w.count("pr-closes-issue") != 1 || w.count("comment-issue") != 1 ||
+		w.count("close-issue") != 0 || !reflect.DeepEqual(w.board, []string{"9 Done"}) {
+		t.Fatalf("calls %q, board %q", w.calls, w.board)
+	}
+	if len(w.due) != 4 || !strings.Contains(w.due[0].Message, "part of #9") {
+		t.Fatalf("missing part-of reports: %+v", w.due)
+	}
+	for _, d := range w.due {
+		if d.Event == "issue-closed" || strings.Contains(d.Message, "stays open") {
+			t.Errorf("incorrect closure report: %+v", d)
+		}
+	}
+}
+
+func TestRecoveryLeavesReopenedPartOfIssueAlone(t *testing.T) {
+	w := newWorld(t)
+	w.pending("9", "-,9.part-of,9.closed")
+	w.set("pr-state", "merged")
+	w.set("list-issues", `[]`)
+	w.hooks["read-comments"] = func([]string, []byte) {
+		w.set("list-issues", `[{"number":9,"labels":[]}]`)
+	}
+	got := recoverLanding(t, w, 9)
+	if got.State != RecoveryDone || !reflect.DeepEqual(got.Post.Requeued, []int{9}) ||
+		w.count("comment-issue")+w.count("close-issue")+len(w.board)+len(w.due)+len(w.removed) != 0 {
+		t.Fatalf("recovery %+v, calls %q, board %q", got, w.calls, w.board)
+	}
+}
+
 func TestQueuedMergeChecksTheTestedTree(t *testing.T) {
 	for tree, want := range map[string]Outcome{treeSHA: OutcomeLanded, baseSHA: OutcomeUnverified} {
 		w := newWorld(t)
@@ -1199,7 +1242,8 @@ func TestApplyPlannedWrites(t *testing.T) {
 	if w.count("comment-pr")+w.count("merge-pr") != 0 {
 		t.Fatalf("calls %q", w.calls)
 	}
-	if v, why := (GateResult{Verdict: VerdictWait, Reason: "ci-rerun"}).After(res); v != VerdictWait || why != "rerun-unsupported" {
+	gate := GateResult{Verdict: VerdictWait, Reason: "ci-rerun"}
+	if v, why := gate.After(res); v != VerdictWait || why != "rerun-unsupported" {
 		t.Errorf("after a failed re-run: %s %s", v, why)
 	}
 	w.syncErr = errors.New("not mechanical")
@@ -1207,8 +1251,38 @@ func TestApplyPlannedWrites(t *testing.T) {
 	if err != nil || res[0].Via != "update-branch" || w.count("update-branch 12") != 1 {
 		t.Fatalf("sync %+v, %v", res, err)
 	}
-	if v, why := (GateResult{Verdict: VerdictRedispatch, Reason: "merge-conflict"}).After(res); v != VerdictWait || why != "base-synced" {
+	gate = GateResult{Verdict: VerdictRedispatch, Reason: "merge-conflict"}
+	if v, why := gate.After(res); v != VerdictWait || why != "base-synced" {
 		t.Errorf("after a sync: %s %s", v, why)
+	}
+}
+
+func TestGatePreservesRateLimitAfterBranchUpdate(t *testing.T) {
+	for _, verb := range []string{"pr-mergeable", "conflict-files"} {
+		t.Run(verb, func(t *testing.T) {
+			w := newWorld(t)
+			w.config["merge.auto_sync"] = true
+			w.syncErr = errors.New("not mechanical")
+			w.set("conflict-files", "src/app.go")
+			w.hooks["update-branch"] = func([]string, []byte) {
+				w.fail("pr-mergeable", 1, "CONFLICTING", "")
+				w.fail(verb, ExitRateLimited, "", "rate-limited reset="+strconv.FormatInt(time.Now().Unix()+500, 10))
+			}
+			s := w.service()
+			gate, err := s.Gate(t.Context(), GateRequest{PR: 12, Issue: 9})
+			if err != nil {
+				t.Fatal(err)
+			}
+			results, err := s.Apply(t.Context(), gate.Writes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate.Verdict, gate.Reason = gate.After(results)
+			if gate.Verdict != VerdictWait || gate.Reason != "rate-limited" ||
+				gate.RetryAfter < 490*time.Second || gate.RetryAfter > 500*time.Second {
+				t.Fatalf("post-update gate %+v, calls %q", gate, w.calls)
+			}
+		})
 	}
 }
 

@@ -85,6 +85,37 @@ func TestDoneRelaysProviderNotices(t *testing.T) {
 	}
 }
 
+func TestFixRoundRelaysBoardNoticesBeforeRedispatch(t *testing.T) {
+	const collision = "warn reason=board-states-collide statuses=in_progress,in_review"
+	type key struct{}
+	for _, writeErr := range []error{nil, errors.New("board write refused")} {
+		w := newWorld(t)
+		var notes []string
+		w.env.Note = func(line string) { notes = append(notes, line) }
+		w.env.Notices = func(ctx context.Context, tell func(string)) context.Context {
+			return context.WithValue(ctx, key{}, tell)
+		}
+		w.env.Board = func(ctx context.Context, issue int, column string) (BoardAnswer, error) {
+			if tell, ok := ctx.Value(key{}).(func(string)); ok {
+				tell(collision)
+			}
+			if writeErr != nil {
+				return BoardAnswer{}, writeErr
+			}
+			return BoardAnswer{Note: "already in progress"}, nil
+		}
+		w.say("record-attempt", "stage=qa count=1 total=3")
+		a := w.keeper(t).Gate(t.Context(), GateAsk{Issue: 42, Stage: "qa", PR: 57})
+		want := []string{"note gate=board msg=" + collision}
+		if writeErr == nil {
+			want = append(want, "note gate=board msg=already in progress")
+		}
+		if !slices.Equal(notes, want) || a.Verdict != "redispatch" || strings.Contains(a.Output, collision) {
+			t.Errorf("write err=%v: notes=%q want=%q, gate=%q", writeErr, notes, want, a.Output)
+		}
+	}
+}
+
 type clientFunc func(context.Context, string, []string, []byte) ([]byte, error)
 
 func (f clientFunc) Do(ctx context.Context, verb string, args []string, body []byte) ([]byte, error) {

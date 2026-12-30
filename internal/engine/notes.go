@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/benmarte/talos/internal/landing"
 	"github.com/benmarte/talos/internal/provider"
@@ -66,13 +67,16 @@ func (c landingNotes) Do(ctx context.Context, verb string, args []string, stdin 
 // Some verbs answer with their exit status alone. That is no diagnostic.
 var silentExit = regexp.MustCompile(`: exit status [0-9]+$`)
 
-// landingTrouble holds what a landing of the driver was told, for the operator
-// to read only when the landing did not complete.
+// landingTrouble holds diagnostics for an incomplete landing. Board warnings
+// apply to the whole run and are not repeated, even when this landing succeeds.
 type landingTrouble struct{ lines []string }
 
 func (t *landingTrouble) keep(ctx context.Context) context.Context {
-	return context.WithValue(ctx, noteKey{}, func(verb, text string, _ func(string)) {
-		planNotes("post-merge", verb, text, func(line string) { t.lines = append(t.lines, line) })
+	return context.WithValue(ctx, noteKey{}, func(verb, text string, tell func(string)) {
+		if verb != "board" || !strings.HasPrefix(text, "warn reason=") {
+			tell = func(line string) { t.lines = append(t.lines, line) }
+		}
+		planNotes("post-merge", verb, text, tell)
 	})
 }
 

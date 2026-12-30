@@ -455,6 +455,11 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 	var mode Step
 	if state == issueClosed && b.manual == nil {
 		mode = StepCloses
+		// A later closure changes the board destination, not the role of
+		// a PR whose part-of comment was already recorded.
+		if b.rec.Has(n, StepPartOf) {
+			mode = StepPartOf
+		}
 	} else {
 		r := b.s.do(ctx, nil, "pr-closes-issue", pr, strconv.Itoa(n))
 		if r.code == 0 && (r.out == "closes" || r.out == "part-of") {
@@ -614,10 +619,16 @@ func (b *bookkeeping) checkout(ctx context.Context, n int) bool {
 
 func (b *bookkeeping) complete(ctx context.Context, n int) {
 	mode, board := StepPartOf, "In progress"
-	if b.rec.Has(n, StepCloses) {
-		mode, board = StepCloses, "Done"
-		if !b.close(ctx, n) {
+	if b.rec.Has(n, StepCloses) || b.rec.Has(n, StepClosed) {
+		if !b.checkClosingState(ctx, n) {
 			return
+		}
+		board = "Done"
+		if b.rec.Has(n, StepCloses) {
+			mode = StepCloses
+			if !b.close(ctx, n) {
+				return
+			}
 		}
 	}
 	// Azure's close already sets Done. Repeating it can reclose a reopen.
@@ -653,10 +664,9 @@ func (b *bookkeeping) complete(ctx context.Context, n int) {
 	}
 }
 
-// close closes the issue and settles its labels. false ends the issue's work.
-func (b *bookkeeping) close(ctx context.Context, n int) bool {
-	// The comments and syncs may have taken minutes. Look again before writing,
-	// and never close an issue that was queued or reopened meanwhile.
+// The comments and syncs may have taken minutes. Never close or move to Done
+// an issue that was queued or reopened meanwhile.
+func (b *bookkeeping) checkClosingState(ctx context.Context, n int) bool {
 	state := b.state(ctx, n, true)
 	if state == issueUnknown {
 		b.warn("issue-state-unverified", n)
@@ -668,9 +678,11 @@ func (b *bookkeeping) close(ctx context.Context, n int) bool {
 		}
 		return false
 	}
-	if state == issueClosed && !b.mark(n, StepClosed) {
-		return false
-	}
+	return state != issueClosed || b.mark(n, StepClosed)
+}
+
+// close closes the issue and settles its labels. false ends the issue's work.
+func (b *bookkeeping) close(ctx context.Context, n int) bool {
 	retry := b.rec.Has(n, StepRetry)
 	if !b.rec.Has(n, StepClosed) {
 		// The manual path has no outstanding merge intent to recover. A
@@ -730,6 +742,8 @@ func (b *bookkeeping) messages(ctx context.Context, n int, mode Step) {
 	end := "part of " + issue + ", issue stays open"
 	if closed {
 		end = "issue closed"
+	} else if b.rec.Has(n, StepClosed) {
+		end = "part of " + issue
 	}
 	b.once(ctx, n, StepNotice, Due{Kind: DueNotice, Event: "orchestrator", Subject: issue,
 		Message: "all stages passed — merged PR #" + pr + ", " + end})

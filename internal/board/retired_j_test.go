@@ -123,6 +123,11 @@ func TestAzureColumnWarningsUseEffectiveStates(t *testing.T) {
 		t.Fatalf("unexpected request %s %s", req.Method, req.URL)
 		return nil, nil
 	})
+	// A move with no diagnostic sink may cache the board, but must not
+	// consume the warning intended for the first operator-visible move.
+	if err := b.Move(t.Context(), 3, "In review"); err != nil {
+		t.Fatal(err)
+	}
 	var diag bytes.Buffer
 	ctx := provider.WithNotices(t.Context(), func(line string) { fmt.Fprintln(&diag, line) })
 	if err := b.Move(ctx, 3, "In review"); err != nil {

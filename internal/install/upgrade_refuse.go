@@ -97,6 +97,8 @@ func runBlockers(home string, liveOnly bool) ([]string, error) {
 		default:
 			if _, _, err := store.Resume(id); err == nil {
 				found = append(found, "resumable "+where+": talos run --resume can still go on with it")
+			} else if !errors.Is(err, control.ErrNotResumable) {
+				return nil, fmt.Errorf("the resume record for %s cannot be read (%w)", where, err)
 			}
 		}
 	}
@@ -157,6 +159,22 @@ func lockHeld(path string) (bool, error) {
 	return false, nil
 }
 
+// A moved checkout or pruned worktree is harmless. Any other lookup
+// failure leaves its work unaccounted for, including a non-directory.
+func checkoutPresent(path string) (bool, error) {
+	st, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.IsDir() {
+		return false, syscall.ENOTDIR
+	}
+	return true, nil
+}
+
 // laneBlockers looks at every checkout of the project map: a worktree of the
 // repository other than the main one (a lane home, an issue or agent branch)
 // with changes, and an issue or agent branch worktree whose commits are not
@@ -177,8 +195,10 @@ func laneBlockers(ctx context.Context, home string, env []string) ([]string, err
 		if root == "" {
 			continue
 		}
-		if st, err := os.Stat(root); err != nil || !st.IsDir() {
-			continue // a checkout that was moved or removed has no lanes here
+		if present, err := checkoutPresent(root); err != nil {
+			return nil, fmt.Errorf("the checkout %s of %s cannot be read (%w)", root, slug, err)
+		} else if !present {
+			continue
 		}
 		opts := lanes.Options{Env: env}
 		repo, err := lanes.Open(ctx, root, opts)
@@ -201,8 +221,10 @@ func laneBlockers(ctx context.Context, home string, env []string) ([]string, err
 			if w.Main {
 				continue
 			}
-			if st, err := os.Stat(w.Path); err != nil || !st.IsDir() {
-				continue // a worktree git still lists but that is gone
+			if present, err := checkoutPresent(w.Path); err != nil {
+				return nil, fmt.Errorf("the lane worktree %s cannot be read (%w)", w.Path, err)
+			} else if !present {
+				continue
 			}
 			lane, err := lanes.Open(ctx, w.Path, opts)
 			if err != nil {

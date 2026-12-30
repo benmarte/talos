@@ -20,6 +20,8 @@ type UpgradeEnv struct {
 	DryRun     bool   // plan only: no write, no Backup, no Run with side effects
 	Out        io.Writer
 
+	NoStatusline bool // inspect status hooks for dependencies but do not migrate them
+
 	// Backup saves path's current state (bytes, mode, symlink target, or its
 	// absence) into the upgrade's inactive rollback backup. A step calls it
 	// before every write, rename or removal of path; restore puts it back

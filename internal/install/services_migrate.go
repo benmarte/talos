@@ -529,6 +529,16 @@ func (m *serviceMigration) qualityService(path, scope string) error {
 
 // ── status lines ─────────────────────────────────────────────────────────────
 
+// The opt-out skips rewriting a legacy hook, not checking whether its
+// scripts can be retired. A native hook alone does not require the scripts.
+func (m *serviceMigration) skipLegacyStatus(path string) bool {
+	if !m.env.NoStatusline {
+		return false
+	}
+	m.keepScripts(path, "kept the v0.29.0 status line (--no-statusline); run the upgrade without --no-statusline to migrate it")
+	return true
+}
+
 // statusLines rewrites the statusLine that v0.29.0 wired (its chain wrapper
 // or `bash <scripts>/talos-status.sh --line`) with the installer's own code,
 // which keeps a chained original and every other setting.
@@ -563,6 +573,9 @@ func (m *serviceMigration) statusLines() error {
 			}
 			continue
 		default:
+			continue
+		}
+		if m.skipLegacyStatus(h.settings) {
 			continue
 		}
 		entry := h.settings + ": statusLine runs " + m.native() + " status --line"
@@ -601,6 +614,9 @@ func (m *serviceMigration) piStatus() error {
 		if m.references(string(data)) {
 			m.keepScripts(path, "calls the v0.29.0 scripts without the v0.29.0 marker; left untouched")
 		}
+		return nil
+	}
+	if m.skipLegacyStatus(path) {
 		return nil
 	}
 	m.report.Migrated = append(m.report.Migrated, path+": runs "+m.native()+" status --line")

@@ -240,11 +240,10 @@ func (e *Engine) moveCard(ctx context.Context, issue int, column string) (bookke
 	if err := e.checkRoute(ctx); err != nil {
 		return bookkeeping.BoardAnswer{}, err
 	}
-	var told []string
-	err := e.Board.Move(provider.WithNotices(ctx, func(line string) { told = append(told, line) }), issue, column)
+	err := e.Board.Move(ctx, issue, column)
 	answer := bookkeeping.BoardAnswer{Unverified: err != nil}
 	if err == nil {
-		answer.Note = strings.Join(append(told, e.Board.Skipped(issue, column)), "\n")
+		answer.Note = e.Board.Skipped(issue, column)
 	}
 	if err != nil && strings.Contains(err.Error(), "reason=board-token-needed") {
 		answer.TokenNeeded = "issue=" + strconv.Itoa(issue)

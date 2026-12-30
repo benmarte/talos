@@ -546,7 +546,7 @@ func (s *sandbox) holdLiveRun(id string) {
 	}
 	info := fmt.Sprintf(`{"id":%q,"slug":"e2e","worktree":%q,"owner":"e2e","pid":%d,"issue":1,"started":%d,"visible":false,"detached":false}`+"\n",
 		id, filepath.Join(s.Home, "work"), os.Getpid(), time.Now().Unix())
-	for name, text := range map[string]string{"info": info, "stage": "implement\n"} {
+	for name, text := range map[string]string{"info": info, "stage": "developer 1\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			s.t.Fatal(err)
 		}

@@ -260,11 +260,11 @@ func (b *Board) azureMove(ctx context.Context, issue int, status string, result 
 	if !explicit && key != "blocked" {
 		notify := provider.NoticeSink(ctx)
 		snapshot, warn := b.azure.resolve(ctx, &a, notify != nil)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if warn {
 			snapshot.warnings(notify, a.area)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		state = snapshot.States[key]
 		if state == "" {

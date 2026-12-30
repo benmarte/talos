@@ -138,7 +138,8 @@ func readSnapshot(f *os.File) (azureSnapshot, bool) {
 
 func (c *azureCache) resolve(ctx context.Context, a *azureBoard, notices bool) (azureSnapshot, bool) {
 	if c == nil {
-		return a.discover(ctx), notices
+		s := a.discover(ctx)
+		return s, notices && ctx.Err() == nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -151,6 +152,9 @@ func (c *azureCache) resolve(ctx context.Context, a *azureBoard, notices bool) (
 		if s, ok := readSnapshot(f); ok {
 			c.snapshot = s
 		}
+	}
+	if ctx.Err() != nil {
+		return azureSnapshot{}, false
 	}
 	fresh := c.snapshot.States == nil
 	if fresh {

@@ -337,10 +337,14 @@ func (o Options) removeRetiredSkill(dir, name string, registered bool) error {
 	if current, err := os.Lstat(dest); err != nil || !unchanged(st, current) {
 		return errors.New("file changed while installing")
 	}
-	if err := os.Remove(dest); err != nil {
+	if err := removeFile(dest); err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Dir(dest)) // stays when the user keeps something in it
+	// Never back up or restore a user's other files alongside the alias.
+	parent := filepath.Dir(dest)
+	if names, err := os.ReadDir(parent); err == nil && len(names) == 0 {
+		_ = removeFile(parent)
+	}
 	statusNotice(o.Out, "    removed: %s", dest)
 	return nil
 }

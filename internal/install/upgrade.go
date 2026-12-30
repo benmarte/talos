@@ -76,19 +76,9 @@ func detectHome(home string) (homeState, error) {
 	}
 	program := filepath.Join(home, "bin", "talos")
 	if st, err := os.Lstat(program); err == nil {
-		native, err := nativeProgram(program)
-		switch {
-		case err != nil:
-			return 0, fmt.Errorf("%s cannot be read: %w", program, err)
-		case native:
-			return homeNative, nil
-		case !ownRegular(st):
-			return 0, fmt.Errorf("%s is not a regular file of yours; it was left as it is", program)
-		case entry || listed:
-			return 0, fmt.Errorf("%s is not a native Talos program, and v0.29.0 never wrote one there, yet a v0.29.0 install is beside it; it was left as it is", program)
+		if err := checkInstalledProgram(program, st, entry || listed); err != nil {
+			return 0, err
 		}
-		// Another program of the user's own and no shell install: an update
-		// keeps it as talos.previous, as every native update has.
 		return homeNative, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return 0, fmt.Errorf("%s cannot be read: %w", program, err)
@@ -109,6 +99,24 @@ func detectHome(home string) (homeState, error) {
 		return homeNative, nil // an earlier native install that lost its program
 	}
 	return homeFresh, nil
+}
+
+// Ownership is required even for an identical native build: a finishing
+// upgrade can switch it by rename without needing to call keepPrevious.
+func checkInstalledProgram(program string, st os.FileInfo, shell bool) error {
+	if !ownRegular(st) {
+		return fmt.Errorf("%s is not a regular file of yours; it was left as it is", program)
+	}
+	native, err := nativeProgram(program)
+	if err != nil {
+		return fmt.Errorf("%s cannot be read: %w", program, err)
+	}
+	// Without a shell install, a native update keeps another program
+	// of the user's own as talos.previous.
+	if !native && shell {
+		return fmt.Errorf("%s is not a native Talos program, and v0.29.0 never wrote one there, yet a v0.29.0 install is beside it; it was left as it is", program)
+	}
+	return nil
 }
 
 // startsWith reads a regular file, never a link, and compares its first bytes.
@@ -544,6 +552,10 @@ func finishing(backup string) bool { return strings.HasSuffix(backup, "-from-nat
 // upgrade existed; talos.previous keeps the program it replaces.
 func (o Options) update(ctx context.Context, state homeState) error {
 	if o.DryRun {
+		if o.NoOverwrite && state == homeNative && isRegular(o.Executable) {
+			fmt.Fprintf(o.Out, "Dry run: --no-overwrite would keep %s and install missing playbooks. Nothing was written.\n", o.Executable)
+			return nil
+		}
 		fmt.Fprintf(o.Out, "Dry run: %s has %s. install --global would publish %s and its playbooks, as described in docs/upgrade.md. Nothing was written.\n", o.Home, state, o.Executable)
 		return nil
 	}
@@ -563,7 +575,7 @@ func (o Options) update(ctx context.Context, state homeState) error {
 }
 
 func (o Options) upgradeEnv(backup func(string) error, dry bool) UpgradeEnv {
-	env := UpgradeEnv{UserHome: o.UserHome, TalosHome: o.Home, ClaudeDir: o.ClaudeDir, GOOS: o.GOOS, Executable: o.Executable, DryRun: dry, Out: o.Out, Backup: backup, Run: o.RunService}
+	env := UpgradeEnv{UserHome: o.UserHome, TalosHome: o.Home, ClaudeDir: o.ClaudeDir, GOOS: o.GOOS, Executable: o.Executable, DryRun: dry, NoStatusline: o.NoStatusline, Out: o.Out, Backup: backup, Run: o.RunService}
 	if env.GOOS == "" {
 		env.GOOS = upgradeGOOS()
 	}
@@ -677,7 +689,11 @@ func (o Options) refuseBlocked(ctx context.Context, what string, liveOnly bool) 
 		return fmt.Errorf("refusing to %s: %w; nothing was changed", what, err)
 	}
 	if len(found) > 0 {
-		return fmt.Errorf("refusing to %s while Talos has work in progress; nothing was changed:\n  %s\nLet it finish, stop it or resolve it (talos run --list shows the runs; talos run --status <id> shows one), then run this again", what, strings.Join(found, "\n  "))
+		program := "talos"
+		if _, err := os.Lstat(o.Executable); errors.Is(err, fs.ErrNotExist) {
+			program = `bash "${TALOS_HOME:-$HOME/.talos}/scripts/talos.sh"`
+		}
+		return fmt.Errorf("refusing to %s while Talos has work in progress; nothing was changed:\n  %s\nList runs: %s run --list\nInspect one: %s run --status RUN_ID\nLet it finish, stop it or resolve it, then run this again", what, strings.Join(found, "\n  "), program, program)
 	}
 	return nil
 }
@@ -686,19 +702,21 @@ func (o Options) refuseBlocked(ctx context.Context, what string, liveOnly bool) 
 
 // externalPaths are what an install changes without publish: the program and
 // talos.previous, files the claude CLI rewrites while it registers the
-// plugin, and the files the status line and adapter steps remove. They are
-// saved before the first write.
+// plugin, and files the status line step removes. The adapter backs up
+// retired skills only when it removes them.
 func (o Options) externalPaths() []string {
 	paths := []string{o.Executable, o.Executable + ".previous",
 		filepath.Join(o.ClaudeDir, "plugins", "known_marketplaces.json"),
-		filepath.Join(o.ClaudeDir, "plugins", "installed_plugins.json"),
-		filepath.Join(o.UserHome, ".pi/agent/extensions/talos-status.ts")}
-	for _, slot := range statusSlotsAll {
-		h := o.statusHook(slot)
-		paths = append(paths, h.settings, h.backup, h.legacy)
-	}
-	for _, dir := range []string{"pipeline", "pipeline-setup", "talos-resume"} {
-		paths = append(paths, filepath.Join(o.ClaudeDir, "skills", dir))
+		filepath.Join(o.ClaudeDir, "plugins", "installed_plugins.json")}
+	if !o.NoStatusline {
+		paths = append(paths, filepath.Join(o.UserHome, ".pi/agent/extensions/talos-status.ts"))
+		for _, slot := range statusSlotsAll {
+			h := o.statusHook(slot)
+			paths = append(paths, h.settings, h.backup, h.legacy)
+		}
+	} else if o.Claude {
+		// Claude's plugin registration can still change enabledPlugins.
+		paths = append(paths, o.statusHook("claude").settings)
 	}
 	return paths
 }
@@ -708,6 +726,11 @@ var statusSlotsAll = []string{"claude", "cursor", "antigravity"}
 // upgrade runs the upgrade transaction. again is a native home that an
 // earlier upgrade left with v0.29.0 services or scripts to migrate.
 func (o Options) upgrade(ctx context.Context, again bool) error {
+	// Even with an identical native program, retiring scripts can require
+	// replacing existing role files and service commands that refer to them.
+	if o.NoOverwrite {
+		return fmt.Errorf("cannot migrate the v0.29.0 files in %s with --no-overwrite: existing commands may need to be replaced before removing scripts; nothing was changed. Run talos install --global without --no-overwrite", o.Home)
+	}
 	if err := o.refuseBlocked(ctx, "upgrade", false); err != nil {
 		return err
 	}
@@ -753,7 +776,7 @@ func (o Options) upgrade(ctx context.Context, again bool) error {
 func (o Options) transact(ctx context.Context, j *journal, store *backupStore) error {
 	var replacing bool
 	step := func(name string) error {
-		refresh := name == stepSwitched && replacing && !o.NoOverwrite
+		refresh := name == stepSwitched && replacing
 		if err := j.appendLine(journalLine{Step: name, Refresh: refresh}); err != nil {
 			return err
 		}
@@ -936,7 +959,11 @@ func (o Options) upgradePlan(ctx context.Context, name string, again bool) error
 	}
 	fmt.Fprintf(o.Out, "Dry run: %s has %s and no work in progress. install --global would:\n", o.Home, what)
 	fmt.Fprintf(o.Out, "  1. save an inactive rollback backup in %s (mode 0700, with a manifest of every path it changes)\n", filepath.Join(o.Home, backupsDir, name))
-	fmt.Fprintf(o.Out, "  2. stage the native program beside %s, then write its playbooks, plugin, adapters and status lines\n", o.Executable)
+	assets := "playbooks, plugin, adapters and status lines"
+	if o.NoStatusline {
+		assets = "playbooks, plugin and adapters (status lines skipped: --no-statusline)"
+	}
+	fmt.Fprintf(o.Out, "  2. stage the native program beside %s, then write its %s\n", o.Executable, assets)
 	fmt.Fprintf(o.Out, "  3. switch %s to the native program by rename\n", o.Executable)
 	fmt.Fprintln(o.Out, "  4. migrate the services that run the shell scripts, and remove the v0.29.0 scripts it can prove are unchanged:")
 	report, err := serviceStep(ctx, o.upgradeEnv(nil, true))

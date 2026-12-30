@@ -1,8 +1,9 @@
 # Upgrading from v0.29.0 to native Talos
 
 To move a v0.29.0 shell install to native Talos, run these commands from the
-new source checkout with the flags of your original install. [Finish active work](#refusals)
-first. Check the preview before running the second command:
+new source checkout with your original flags **except `--no-overwrite`**.
+[Finish active work](#refusals) first. Check the preview before running the
+second command:
 
 ```bash
 bash install.sh --global --dry-run
@@ -65,9 +66,23 @@ The message names each item and says that nothing was changed.
   checkout or journal that cannot be read. Work that cannot be read cannot be
   shown to be finished.
 
-Use `talos run --list` to find active and recent runs and `talos run --status <id>`
-to inspect one. Let the work finish, stop it or resolve it, then run the
-installer again.
+On v0.29.0, list runs and inspect one with the existing shell driver.
+Replace `RUN_ID` with an ID from the list:
+
+```bash
+bash "${TALOS_HOME:-$HOME/.talos}/scripts/talos.sh" run --list
+bash "${TALOS_HOME:-$HOME/.talos}/scripts/talos.sh" run --status RUN_ID
+```
+
+On native Talos, use `talos run --list` and `talos run --status RUN_ID`.
+Let the work finish, stop it or resolve it, then run the installer again.
+
+A migration, including a deferred one, refuses `--no-overwrite` even in a
+preview: keeping the old playbooks while removing scripts would break them.
+Use `--no-statusline` to preserve existing status commands and the Pi
+extension. This can leave scripts in use. Without that flag, migration
+updates recognized old status commands even for harnesses not selected
+for new installation.
 
 ## The transaction
 

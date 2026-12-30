@@ -163,7 +163,7 @@ func (g *gating) run(ctx context.Context) error {
 	if !g.vcs(ctx, "label-issue", num(a.Issue), "--remove", LabelBlocked).ok() {
 		g.warn("unblock-failed")
 	}
-	card, err := g.k.env.Board(ctx, a.Issue, "In progress")
+	card, err := g.moveBoard(ctx, a.Issue, "In progress")
 	if card.TokenNeeded != "" {
 		g.emit("warn", "reason=board-token-needed "+card.TokenNeeded)
 	}
