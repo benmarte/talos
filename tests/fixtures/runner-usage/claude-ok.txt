@@ -1,2 +1,0 @@
-Stage complete.
-VERDICT: PASS

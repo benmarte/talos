@@ -107,6 +107,9 @@ type PlannedWrite struct {
 	AfterPrevious bool
 	// Fallback allows update-branch when the mechanical sync cannot run.
 	Fallback bool
+	// CheckConflict rechecks a confirmed conflict after update-branch.
+	// A sync just to bring a clean branch up to date needs no such check.
+	CheckConflict bool
 }
 
 // GateResult is one verdict with its detail.
@@ -558,7 +561,9 @@ func (g *gate) confirmedConflict(ctx context.Context) error {
 }
 
 func (g *gate) sync(fallback bool) {
-	g.res.Writes = append(g.res.Writes, PlannedWrite{Kind: WriteSync, PR: g.req.PR, Fallback: fallback})
+	g.res.Writes = append(g.res.Writes, PlannedWrite{
+		Kind: WriteSync, PR: g.req.PR, Fallback: fallback, CheckConflict: len(g.res.Conflicts) != 0,
+	})
 }
 
 // 5. A draft never passes.
@@ -782,6 +787,9 @@ type WriteResult struct {
 	// Via is mergebase or update-branch for a sync that went through.
 	Via string
 	Err error
+	// A successful update can still leave a conflict. Keep the read verdict
+	// separate from Err: the write itself succeeded.
+	conflictReason string
 }
 
 // Apply makes a gate's planned writes, in order. A failed one does not stop the
@@ -804,6 +812,9 @@ func (s *Service) Apply(ctx context.Context, writes []PlannedWrite) ([]WriteResu
 			res.Skipped = true
 		case w.Kind == WriteSync:
 			res.Via, res.Err = s.syncBase(ctx, w.PR, w.Fallback)
+			if w.CheckConflict && res.Via == "update-branch" {
+				res.conflictReason = s.conflictAfterUpdate(ctx, w.PR)
+			}
 		case w.Verb == "label-pr":
 			res.Err = s.locked(ctx, p, w.Stdin, w.Verb, w.Args...).err
 		case w.Verb == "comment-pr" || w.Verb == "post-approval" || w.Verb == "rerun-ci" || w.Verb == "draft-pr":
@@ -825,7 +836,14 @@ func (r GateResult) After(results []WriteResult) (Verdict, string) {
 		ok := w.Err == nil && !w.Skipped
 		switch {
 		case w.Write.Kind == WriteSync && ok:
-			return VerdictWait, "base-synced"
+			switch w.conflictReason {
+			case "":
+				return VerdictWait, "base-synced"
+			case "merge-conflict":
+				return VerdictRedispatch, w.conflictReason
+			default:
+				return VerdictWait, w.conflictReason
+			}
 		case w.Write.Kind == WriteSync && r.Reason == "base-behind":
 			return VerdictWait, "base-check-unverified"
 		case w.Write.Verb == "rerun-ci" && !ok:
@@ -837,6 +855,28 @@ func (r GateResult) After(results []WriteResult) (Verdict, string) {
 		}
 	}
 	return r.Verdict, r.Reason
+}
+
+// conflictAfterUpdate returns a reason to override the normal wait for CI.
+// A CONFLICTING read can lag the update: require a fresh, successful trial
+// with actual conflicting paths before spending a developer round.
+func (s *Service) conflictAfterUpdate(ctx context.Context, pr int) string {
+	id := strconv.Itoa(pr)
+	switch s.do(ctx, nil, "pr-mergeable", id).code {
+	case ExitRateLimited:
+		return "rate-limited"
+	case 1:
+		trial := s.do(ctx, nil, "conflict-files", id)
+		switch {
+		case trial.code == ExitRateLimited:
+			return "rate-limited"
+		case trial.code != 0:
+			return "conflict-check-unverified"
+		case strings.TrimSpace(trial.out) != "":
+			return "merge-conflict"
+		}
+	}
+	return ""
 }
 
 // syncBase brings a pull request's branch up to date with its base.

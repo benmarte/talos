@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/talos-usage-hook.sh\"",
+            "command": "p=\"${TALOS_HOME:-$HOME/.talos}/bin/talos\"; [ \"${TALOS_USAGE_HOOK:-1}\" = 0 ] || { [ -f \"$p\" ] && [ -x \"$p\" ] && \"$p\" usage-hook > /dev/null; }; exit 0",
             "timeout": 5
           }
         ]

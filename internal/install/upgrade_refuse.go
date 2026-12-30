@@ -1,0 +1,276 @@
+package install
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/benmarte/talos/internal/control"
+	"github.com/benmarte/talos/internal/lanes"
+	"github.com/benmarte/talos/internal/projectmap"
+)
+
+// blockers lists the work in progress that an upgrade or a rollback must not
+// run under, using the readers the runs themselves use: v0.29.0 and native
+// Talos keep runs, admission slots and the project map in the same files. An
+// error is state that cannot be read, which refuses as well: what cannot be
+// read cannot be shown to be finished. liveOnly checks running work only.
+func blockers(ctx context.Context, home string, env []string, liveOnly bool) ([]string, error) {
+	found, err := runBlockers(home, liveOnly)
+	if err != nil {
+		return nil, err
+	}
+	dir := (Options{Env: env}).env("TALOS_ADMISSION_DIR")
+	if dir == "" {
+		dir = filepath.Join(home, "admission")
+	}
+	held, err := admissionBlockers(dir, liveOnly)
+	if err != nil {
+		return nil, err
+	}
+	found = append(found, held...)
+	if liveOnly {
+		return found, nil
+	}
+	work, err := laneBlockers(ctx, home, env)
+	if err != nil {
+		return nil, err
+	}
+	return append(found, work...), nil
+}
+
+// runBlockers reads every run the run-control index names: live ones, ones
+// that never wrote their end, and ended ones that can still be resumed.
+func runBlockers(home string, liveOnly bool) ([]string, error) {
+	base := filepath.Join(home, "run-control")
+	if _, err := os.Lstat(base); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("the run records in %s cannot be read (%v)", base, err)
+	}
+	ids := map[string]bool{} // id -> listed as active
+	entries, err := os.ReadDir(filepath.Join(base, "active"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("the live-run index in %s cannot be read (%v)", base, err)
+	}
+	for _, e := range entries {
+		ids[e.Name()] = true
+	}
+	recent, err := os.ReadFile(filepath.Join(base, "recent"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("the recent-run index in %s cannot be read (%v)", base, err)
+	}
+	for _, id := range strings.Fields(string(recent)) {
+		if _, ok := ids[id]; !ok {
+			ids[id] = false
+		}
+	}
+	keys := make([]string, 0, len(ids))
+	for id := range ids {
+		keys = append(keys, id)
+	}
+	sort.Strings(keys)
+	store := control.Store{Home: home}
+	var found []string
+	for _, id := range keys {
+		rec, err := store.Status(id)
+		if err != nil {
+			if !ids[id] && errors.Is(err, fs.ErrNotExist) {
+				continue // an ended run whose record was pruned
+			}
+			return nil, fmt.Errorf("the run record %s cannot be read (%v)", filepath.Join(base, id), err)
+		}
+		where := fmt.Sprintf("run %s (issue %d, stage %s, %s)", id, rec.Issue, rec.Stage, rec.Worktree)
+		switch {
+		case rec.Live():
+			found = append(found, "live "+where)
+		case liveOnly:
+		case rec.Status == control.StatusStale || rec.Status == control.StatusStopFailed || rec.Status == control.StatusInterrupted:
+			found = append(found, fmt.Sprintf("unfinished %s: %s", where, rec.Status))
+		default:
+			if _, _, err := store.Resume(id); err == nil {
+				found = append(found, "resumable "+where+": talos run --resume can still go on with it")
+			}
+		}
+	}
+	return found, nil
+}
+
+// admissionBlockers finds verification commands that hold a slot or wait in
+// the admission queue. A slot or ticket is held by a kernel lock while its
+// command lives; a shared lock is only tried, never kept, and nothing is
+// created.
+func admissionBlockers(dir string, liveOnly bool) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the admission queue in %s cannot be read (%v)", dir, err)
+	}
+	var found []string
+	for _, e := range entries {
+		name := e.Name()
+		slot, ticket := strings.HasPrefix(name, "slot."), strings.HasPrefix(name, "ticket.")
+		if !slot && !ticket {
+			continue
+		}
+		held, err := lockHeld(filepath.Join(dir, name))
+		if err != nil {
+			return nil, fmt.Errorf("the admission file %s cannot be read (%v)", filepath.Join(dir, name), err)
+		}
+		switch {
+		case held && slot:
+			found = append(found, "a verification command holds the admission slot "+filepath.Join(dir, name))
+		case held:
+			found = append(found, "a verification command waits in the admission queue: "+filepath.Join(dir, name))
+		case ticket && !liveOnly:
+			found = append(found, "a pending admission queue item: "+filepath.Join(dir, name))
+		}
+	}
+	return found, nil
+}
+
+func lockHeld(path string) (bool, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // gone since the listing
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return true, nil
+		}
+		return false, err
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false, nil
+}
+
+// laneBlockers looks at every checkout of the project map: a worktree of the
+// repository other than the main one (a lane home, an issue or agent branch)
+// with changes, and an issue or agent branch worktree whose commits are not
+// on the base branch, are work that is not merged yet.
+func laneBlockers(ctx context.Context, home string, env []string) ([]string, error) {
+	entries, err := projectmap.Entries(home)
+	if err != nil {
+		return nil, fmt.Errorf("the project map in %s cannot be read (%v)", filepath.Join(home, "maps"), err)
+	}
+	slugs := make([]string, 0, len(entries))
+	for slug := range entries {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	var found []string
+	for _, slug := range slugs {
+		root := entries[slug].Root
+		if root == "" {
+			continue
+		}
+		if st, err := os.Stat(root); err != nil || !st.IsDir() {
+			continue // a checkout that was moved or removed has no lanes here
+		}
+		opts := lanes.Options{Env: env}
+		repo, err := lanes.Open(ctx, root, opts)
+		if err != nil {
+			return nil, fmt.Errorf("the checkout %s of %s cannot be read (%v)", root, slug, err)
+		}
+		trees, err := repo.Worktrees(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("the worktrees of %s cannot be listed (%v)", root, err)
+		}
+		listing, err := repo.List(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("the worktrees of %s cannot be listed (%v)", root, err)
+		}
+		branchTree := map[string]bool{}
+		for _, w := range listing.Worktrees {
+			branchTree[w.Path] = true
+		}
+		for _, w := range trees {
+			if w.Main {
+				continue
+			}
+			if st, err := os.Stat(w.Path); err != nil || !st.IsDir() {
+				continue // a worktree git still lists but that is gone
+			}
+			lane, err := lanes.Open(ctx, w.Path, opts)
+			if err != nil {
+				return nil, fmt.Errorf("the lane worktree %s cannot be read (%v)", w.Path, err)
+			}
+			dirty, err := lane.Dirty(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("the lane worktree %s cannot be read (%v)", w.Path, err)
+			}
+			if len(dirty) > 0 {
+				found = append(found, fmt.Sprintf("the lane worktree %s has %d uncommitted change(s)", w.Path, len(dirty)))
+				continue
+			}
+			if !branchTree[w.Path] || w.Head == "" {
+				continue
+			}
+			merged, base, err := mergedInto(ctx, root, w.Head, env)
+			if err != nil {
+				return nil, fmt.Errorf("could not tell whether the lane worktree %s is merged (%v)", w.Path, err)
+			}
+			if !merged {
+				found = append(found, fmt.Sprintf("the lane worktree %s (branch %s) has commits that are not on %s", w.Path, w.Branch, base))
+			}
+		}
+	}
+	return found, nil
+}
+
+// mergedInto reports whether head is on the base branch: origin's default
+// branch, else a local main or master. No base found counts as not merged.
+func mergedInto(ctx context.Context, root, head string, env []string) (bool, string, error) {
+	git := func(args ...string) (string, int, error) {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-C", root}, args...)...)
+		cmd.Env = env
+		out, err := cmd.Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return "", exit.ExitCode(), nil
+		}
+		return strings.TrimSpace(string(out)), 0, err
+	}
+	base, code, err := git("symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return false, "", err
+	}
+	if code != 0 || base == "" {
+		base = ""
+		for _, name := range []string{"refs/heads/main", "refs/heads/master"} {
+			if _, code, err := git("rev-parse", "--verify", "-q", name); err != nil {
+				return false, "", err
+			} else if code == 0 {
+				base = name
+				break
+			}
+		}
+	}
+	if base == "" {
+		return false, "a base branch (none was found)", nil
+	}
+	_, code, err = git("merge-base", "--is-ancestor", head, base)
+	if err != nil {
+		return false, base, err
+	}
+	switch code {
+	case 0:
+		return true, base, nil
+	case 1:
+		return false, base, nil
+	}
+	return false, base, fmt.Errorf("git merge-base exited %d", code)
+}

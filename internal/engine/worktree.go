@@ -195,7 +195,7 @@ func (e *Engine) FreePRBranch(ctx context.Context, issue, pr int, leased bool) (
 			return lanes.BranchHold{}, err
 		}
 	}
-	return e.Lanes.FreePRBranch(ctx, pr, leased)
+	return e.Lanes.FreePRBranch(ctx, issue, pr, leased)
 }
 
 // releaseCheckout returns the driver's own clean checkout from a pull request's

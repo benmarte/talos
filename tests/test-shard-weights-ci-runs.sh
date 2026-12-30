@@ -10,7 +10,6 @@ make_sandbox
 FX="$SANDBOX/fx"
 mkdir -p "$FX/tests" "$FX/scripts"
 cp "$TALOS_ROOT/tests/test-shard-weights.sh" "$TALOS_ROOT/tests/helpers.sh" "$FX/tests/"
-cp "$TALOS_ROOT/scripts/pipeline-paths.sh" "$FX/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/run-tests.sh"
 printf '%s\n' '{"verify": {"commands": ["bash tests/run-tests.sh --quiet --shard 1/2"]}}' > "$FX/talos.pipeline.json"
 printf '2 test-shard-weights.sh\n' > "$FX/tests/timings.txt"

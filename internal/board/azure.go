@@ -8,24 +8,38 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/benmarte/talos/internal/provider"
 )
 
 const azureVersion = "?api-version=7.1"
 
-func azureStatus(status string) (string, []string) {
+var errNoColumn = errors.New("board: reason=board-column-unresolved")
+
+var azureMoves = [...]struct {
+	key   string
+	names []string
+}{
+	{"ready", []string{"New", "Ready", "To Do", "Proposed"}},
+	{"in_progress", []string{"In Progress", "Active", "Doing"}},
+	{"in_review", []string{"In Review", "Review", "Ready for Review", "Code Review"}},
+	{"done", []string{"Done", "Closed", "Resolved"}},
+}
+
+func azureStatus(status string) string {
 	switch strings.ToLower(status) {
 	case "ready", "to do":
-		return "ready", []string{"New", "Ready", "To Do", "Proposed"}
+		return "ready"
 	case "in progress":
-		return "in_progress", []string{"In Progress", "Active", "Doing"}
+		return "in_progress"
 	case "in review":
-		return "in_review", []string{"In Review", "Review", "Ready for Review", "Code Review"}
+		return "in_review"
 	case "done":
-		return "done", []string{"Done", "Closed", "Resolved"}
+		return "done"
 	case "blocked":
-		return "blocked", nil
+		return "blocked"
 	}
-	return "", nil
+	return ""
 }
 
 // Don't give an Azure credential to an arbitrary HTTPS host supplied by a
@@ -68,7 +82,7 @@ func (a *azureBoard) get(ctx context.Context, path string, out any) error {
 	return a.board.request(ctx, http.MethodGet, a.org+path+azureVersion, a.auth, nil, out)
 }
 
-func (a *azureBoard) findTeam(ctx context.Context) (string, error) {
+func (a *azureBoard) findTeam(ctx context.Context, snapshot *azureSnapshot) (string, error) {
 	if a.team != "" {
 		return a.team, nil
 	}
@@ -88,25 +102,31 @@ func (a *azureBoard) findTeam(ctx context.Context) (string, error) {
 				return team.ID, nil
 			}
 		}
+		snapshot.Unmatched = true
 	}
 	var project struct{ DefaultTeam struct{ ID string } }
 	err := a.get(ctx, "/_apis/projects/"+a.project, &project)
 	return project.DefaultTeam.ID, err
 }
 
-// A readable board with no matching mapping is different from an unavailable
-// board. Only the latter permits the schema's Scrum fallback.
-func (a *azureBoard) column(ctx context.Context, names []string) (state string, available bool) {
-	team, err := a.findTeam(ctx)
+type azureColumns []struct {
+	Name          string
+	StateMappings map[string]string
+}
+
+func (a *azureBoard) columns(ctx context.Context, snapshot *azureSnapshot) azureColumns {
+	team, err := a.findTeam(ctx, snapshot)
 	if err != nil || !segment(team) {
-		return "", false
+		snapshot.Unavailable = "teams"
+		return nil
 	}
 	base := "/" + a.project + "/" + url.PathEscape(team) + "/_apis/work/"
 	name := a.name
 	if name == "" {
 		var backlogs struct{ Value []struct{ Type, Name string } }
 		if a.get(ctx, base+"backlogs", &backlogs) != nil {
-			return "", false
+			snapshot.Unavailable = "backlogs"
+			return nil
 		}
 		for _, backlog := range backlogs.Value {
 			if backlog.Type == "requirement" {
@@ -115,23 +135,73 @@ func (a *azureBoard) column(ctx context.Context, names []string) (state string, 
 			}
 		}
 	}
-	var columns struct {
-		Value []struct {
-			Name          string
-			StateMappings map[string]string
-		}
+	if !segment(name) {
+		snapshot.Unavailable = "backlogs"
+		return nil
 	}
-	if !segment(name) || a.get(ctx, base+"boards/"+url.PathEscape(name)+"/columns", &columns) != nil || columns.Value == nil {
-		return "", false
+	var columns struct{ Value azureColumns }
+	if a.get(ctx, base+"boards/"+url.PathEscape(name)+"/columns", &columns) != nil || columns.Value == nil {
+		snapshot.Unavailable = "columns"
+		return nil
 	}
+	return columns.Value
+}
+
+func (columns azureColumns) state(names []string, wiType string) string {
 	for _, candidate := range names {
-		for _, c := range columns.Value {
+		for _, c := range columns {
 			if strings.EqualFold(candidate, c.Name) {
-				return c.StateMappings[a.wiType], true
+				return c.StateMappings[wiType]
 			}
 		}
 	}
-	return "", true
+	return ""
+}
+
+// Resolve all four moves against the same board. A readable board without a
+// matching column leaves the item alone; only an unreadable board permits the
+// table defaults. Blocked has no column and never participates in collisions.
+func (a *azureBoard) discover(ctx context.Context) azureSnapshot {
+	s := azureSnapshot{States: make(map[string]string, len(azureMoves))}
+	columns := a.columns(ctx, &s)
+	for _, move := range azureMoves {
+		key, names := move.key, move.names
+		stateKey := "board.azure_states." + key
+		if explicit, _ := a.board.cfg.Has(stateKey); explicit || columns == nil {
+			s.States[key], _ = a.board.cfg.Text(stateKey)
+			continue
+		}
+		if custom, _ := a.board.cfg.Text("board.azure_columns." + key); custom != "" {
+			names = []string{custom}
+		}
+		s.States[key] = columns.state(names, a.wiType)
+	}
+	return s
+}
+
+func (s azureSnapshot) warnings(notify func(string), area string) {
+	if s.Unmatched {
+		notify("warn reason=board-team-unmatched area=" + area)
+	}
+	if s.Unavailable != "" {
+		notify("warn reason=board-columns-unavailable step=" + s.Unavailable)
+	}
+	for i, move := range azureMoves {
+		state := s.States[move.key]
+		if !valid(state) {
+			continue
+		}
+		group := move.key
+		for _, other := range azureMoves[i+1:] {
+			if s.States[other.key] == state {
+				group += "," + other.key
+			}
+		}
+		if group != move.key {
+			notify("warn reason=board-states-collide statuses=" + group + " (a move between them cannot change the column)")
+			return
+		}
+	}
 }
 
 type azureResult struct{ state, column string }
@@ -139,7 +209,7 @@ type azureResult struct{ state, column string }
 // A state lookup shares the move's column resolution, but can never reach
 // update. Dry runs also skip credential acquisition and board discovery.
 func (b *Board) azureMove(ctx context.Context, issue int, status string, result *azureResult, preview, offline bool) error {
-	key, names := azureStatus(status)
+	key := azureStatus(status)
 	if key == "" {
 		return errors.New("board: unknown Azure status")
 	}
@@ -188,18 +258,27 @@ func (b *Board) azureMove(ctx context.Context, issue int, status string, result 
 		a.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+token))
 	}
 	if !explicit && key != "blocked" {
-		if custom != "" {
-			names = []string{custom}
+		notify := provider.NoticeSink(ctx)
+		snapshot, warn := b.azure.resolve(ctx, &a, notify != nil)
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if mapped, available := a.column(ctx, names); available {
-			state = mapped
+		if warn {
+			snapshot.warnings(notify, a.area)
+		}
+		state = snapshot.States[key]
+		if state == "" {
+			if notify != nil {
+				notify("warn reason=board-column-unresolved status=" + key + " (set board.azure_columns." + key + ")")
+			}
+			return errNoColumn
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !valid(state) {
-		return errors.New("board: reason=board-column-unresolved")
+		return errors.New("board: invalid Azure state")
 	}
 	if result != nil {
 		result.state = state

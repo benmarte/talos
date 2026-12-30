@@ -205,7 +205,7 @@ func (r *run) handler() func() error {
 
 func (r *run) execute() error {
 	if r.verb == "" {
-		r.warnf("Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]")
+		r.warnf("Usage: talos vcs [--dry-run] <verb> [args...]")
 		return exit(1)
 	}
 	if r.env("TALOS_RESULT_READONLY") == "1" && !slices.Contains(readVerbs, r.verb) {
@@ -1561,7 +1561,7 @@ func (r *run) assign(verb, n string) {
 		r.warnf("pipeline-vcs: assign-issue: #%s already assigned to %s; preserving", n, strings.Join(current, ","))
 		return
 	}
-	hint := "; Talos routes only assigned issues, so #" + n + " will not route until it is assigned (or run: talos.sh claim " + n + ")"
+	hint := "; Talos routes only assigned issues, so #" + n + " will not route until it is assigned (or run: talos claim " + n + ")"
 	if pull {
 		hint = ""
 	}

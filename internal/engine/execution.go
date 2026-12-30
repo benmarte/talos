@@ -588,6 +588,10 @@ func nativeCommands(program, scripts, assets string) *strings.Replacer {
 		templates = "read a shipped comment with `" + program + " template NAME.md`"
 	}
 	pairs := []string{
+		// The shipped role profiles name the program the way a plugin loaded
+		// straight from the repository finds it (repoProgram in
+		// internal/install); a driven stage runs this run's program instead.
+		`"${TALOS_HOME:-$HOME/.talos}/bin/talos"`, program,
 		"`scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`)", "Use only the native Talos executable shown below",
 		"`scripts/` is the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`)", "Use only the native Talos executable shown below",
 		"Talos scripts: " + scripts, "Talos executable: " + program,

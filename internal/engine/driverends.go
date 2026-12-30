@@ -93,18 +93,17 @@ func (f *foreground) redraft(ctx context.Context, r *bookkeeping.Round) bookkeep
 		return bookkeeping.Step{}
 	}
 	pr := strconv.Itoa(r.PR)
-	out, err := f.e.Gate.Do(ctx, "pr-is-draft", []string{pr}, nil)
-	switch word := strings.TrimSpace(string(out)); {
-	case err == nil && word == "draft":
-	case provider.ExitCode(err) == 1 && word == "ready":
+	draft, s := f.readDraft(ctx, []string{pr})
+	if s.Kind != "" {
+		return s
+	}
+	if !draft {
 		if s := f.beforeWrite(ctx, r.Issue); s.Kind != "" {
 			return s
 		}
 		if _, err := f.e.Gate.Do(ctx, "draft-pr", []string{pr}, nil); err != nil {
 			return loopError("draft-pr-failed")
 		}
-	default:
-		return loopError("draft-unverified")
 	}
 	if s := f.beforeWrite(ctx, r.Issue); s.Kind != "" {
 		return s

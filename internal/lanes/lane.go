@@ -1693,10 +1693,14 @@ func (r *Repo) dirtyPaths(ctx context.Context, untracked string) ([]string, erro
 	return paths, nil
 }
 
-// Dirty lists the paths of the checkout that differ from HEAD or are new. Only a
-// checkout without any can go to another issue.
+// Dirty groups untracked directories into single entries for cleanliness checks.
 func (r *Repo) Dirty(ctx context.Context) ([]string, error) {
 	return r.dirtyPaths(ctx, "--untracked-files=normal")
+}
+
+// DirtyFiles expands untracked directories for the run's file count and preview.
+func (r *Repo) DirtyFiles(ctx context.Context) ([]string, error) {
+	return r.dirtyPaths(ctx, "--untracked-files=all")
 }
 
 func (r *Repo) readMark(ctx context.Context) (path string, issue int, err error) {

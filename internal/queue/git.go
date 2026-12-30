@@ -850,7 +850,6 @@ func (r *runner) resolve(ctx context.Context, wt gitRepo, base string, rules mer
 	const (
 		doc       = "docs/reference.md"
 		generator = "tests/gen-config-table.py"
-		defaults  = "scripts/pipeline-defaults.sh"
 	)
 	var out []byte
 	if conflicted {
@@ -935,27 +934,50 @@ func (r *runner) resolve(ctx context.Context, wt gitRepo, base string, rules mer
 		}
 		return f[0], f[1], nil
 	}
-	tableInputs := func() ([]byte, error) {
-		if stages[generator] != nil || stages[defaults] != nil {
-			return nil, fmt.Errorf("conflicted config table inputs, %w", errNotMechanical)
+	// The table comes from the merged index: internal/config/defaults.tsv, or
+	// the shell script of a tree from before the table left it. A conflict in
+	// either, both at once, or neither leaves the merge to a person.
+	tableInputs := func() (mergetable.Defaults, error) {
+		none := mergetable.Defaults{}
+		if stages[generator] != nil {
+			return none, fmt.Errorf("conflicted config table inputs, %w", errNotMechanical)
+		}
+		for _, name := range mergetable.DefaultsFiles {
+			if stages[name] != nil {
+				return none, fmt.Errorf("conflicted config table inputs, %w", errNotMechanical)
+			}
 		}
 		_, id, err := indexFile(generator)
 		if err != nil {
-			return nil, err
+			return none, err
 		}
 		row, code := wt.run(ctx, "ls-tree", base, "--", generator)
 		f := strings.Fields(row)
 		if code != 0 || len(f) != 4 || f[3] != generator || f[1] != "blob" || f[2] != id || f[0] != "100644" && f[0] != "100755" {
-			return nil, fmt.Errorf("missing or changed %s, %w", generator, errNotMechanical)
+			return none, fmt.Errorf("missing or changed %s, %w", generator, errNotMechanical)
 		}
-		_, id, err = indexFile(defaults)
-		if err != nil {
-			return nil, err
+		var found mergetable.Defaults
+		for _, name := range mergetable.DefaultsFiles {
+			_, id, err := indexFile(name)
+			if err != nil {
+				return none, err
+			}
+			if id == "" {
+				continue
+			}
+			if found.File != "" {
+				return none, fmt.Errorf("both %s and %s, %w", found.File, name, errNotMechanical)
+			}
+			text, err := blob(id)
+			if err != nil {
+				return none, err
+			}
+			found = mergetable.Defaults{File: name, Text: text}
 		}
-		if id == "" {
-			return nil, fmt.Errorf("missing %s, %w", defaults, errNotMechanical)
+		if found.File == "" {
+			return none, fmt.Errorf("missing %s, %w", mergetable.DefaultsFile, errNotMechanical)
 		}
-		return blob(id)
+		return found, nil
 	}
 	// Write blobs directly into the index. In particular, never open a
 	// worktree path for writing or let a clean filter rewrite a resolution.

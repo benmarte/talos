@@ -21,28 +21,68 @@ const (
 	slot  = "@@CONFIG_TABLE@@"
 )
 
+// Where a Talos tree carries the config schema table. A tree carries one of
+// the two: up to v0.29.0 the table was a heredoc in the shell script, and a
+// pull request based on such a commit, or a branch cut from it, still has it.
+const (
+	DefaultsFile       = "internal/config/defaults.tsv"
+	LegacyDefaultsFile = "scripts/pipeline-defaults.sh"
+)
+
+// DefaultsFiles lists both places, so that a caller can refuse a tree that
+// carries both or a merge that conflicts in either.
+var DefaultsFiles = [...]string{DefaultsFile, LegacyDefaultsFile}
+
+// Defaults is a tree's schema table file: its path, one of DefaultsFiles, and
+// its content.
+type Defaults struct {
+	File string
+	Text []byte
+}
+
 var (
 	heredoc  = regexp.MustCompile(`<<'(TALOS_\w+)' \|\| true\n`)
 	conflict = regexp.MustCompile(`(?m)^(<<<<<<<|=======|>>>>>>>)`)
 )
 
-// render follows the six-column defaults TSV. Groups and keys keep their first
-// appearance order, even when a later row reopens a group.
-func render(defaults []byte) ([]byte, error) {
-	if !utf8.Valid(defaults) || bytes.IndexByte(defaults, 0) >= 0 {
+// rows returns the table's lines without their final newline. Both forms must
+// end in their terminator, so a truncated file is refused, not half rendered.
+func (d Defaults) rows() ([]byte, error) {
+	text := d.Text
+	if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
 		return nil, errors.New("invalid defaults text")
 	}
-	if bytes.Contains(defaults, []byte("\r\n")) {
-		defaults = bytes.ReplaceAll(defaults, []byte("\r\n"), []byte("\n"))
+	if bytes.Contains(text, []byte("\r\n")) {
+		text = bytes.ReplaceAll(text, []byte("\r\n"), []byte("\n"))
 	}
-	m := heredoc.FindSubmatchIndex(defaults)
-	if m == nil {
-		return nil, errors.New("no defaults table in scripts/pipeline-defaults.sh")
+	switch d.File {
+	case DefaultsFile:
+		rows, ok := bytes.CutSuffix(text, []byte("\n"))
+		if !ok {
+			return nil, errors.New("unterminated defaults table in " + DefaultsFile)
+		}
+		return rows, nil
+	case LegacyDefaultsFile:
+		m := heredoc.FindSubmatchIndex(text)
+		if m == nil {
+			return nil, errors.New("no defaults table in " + LegacyDefaultsFile)
+		}
+		limit := "\n" + string(text[m[2]:m[3]]) + "\n"
+		rows, _, ok := bytes.Cut(text[m[1]:], []byte(limit))
+		if !ok {
+			return nil, errors.New("unterminated defaults table")
+		}
+		return rows, nil
 	}
-	limit := "\n" + string(defaults[m[2]:m[3]]) + "\n"
-	rows, _, ok := bytes.Cut(defaults[m[1]:], []byte(limit))
-	if !ok {
-		return nil, errors.New("unterminated defaults table")
+	return nil, fmt.Errorf("no defaults table is read from %q", d.File)
+}
+
+// render follows the six-column defaults TSV. Groups and keys keep their first
+// appearance order, even when a later row reopens a group.
+func render(defaults Defaults) ([]byte, error) {
+	rows, err := defaults.rows()
+	if err != nil {
+		return nil, err
 	}
 	groups := make(map[string]*bytes.Buffer)
 	var order []string
@@ -107,7 +147,7 @@ func strip(doc []byte) ([]byte, error) {
 	return prose, nil
 }
 
-func fill(prose, defaults []byte) ([]byte, error) {
+func fill(prose []byte, defaults Defaults) ([]byte, error) {
 	if bytes.Count(prose, []byte(slot)) != 1 || conflict.Match(prose) {
 		return nil, errors.New("ambiguous config table merge")
 	}
@@ -122,7 +162,7 @@ func fill(prose, defaults []byte) ([]byte, error) {
 }
 
 // Refresh leaves unmarked documents alone, including when defaults are absent.
-func Refresh(doc, defaults []byte) ([]byte, error) {
+func Refresh(doc []byte, defaults Defaults) ([]byte, error) {
 	if !bytes.Contains(doc, []byte("<!-- config-table:start")) && !bytes.Contains(doc, []byte("<!-- config-table:end")) {
 		return doc, nil
 	}
@@ -135,7 +175,7 @@ func Refresh(doc, defaults []byte) ([]byte, error) {
 
 // Merge takes index stages in order: ancestor, ours (PR), theirs (base).
 // Git sees only the three masked texts, never a project checkout or its config.
-func Merge(ctx context.Context, sides [3][]byte, defaults []byte) ([]byte, error) {
+func Merge(ctx context.Context, sides [3][]byte, defaults Defaults) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "talos-mergetable-*")
 	if err != nil {
 		return nil, err

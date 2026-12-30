@@ -1206,7 +1206,7 @@ func TestPullRequestWorktrees(t *testing.T) {
 	fix := f.open(f.l1)
 	free := func(leased bool) string {
 		t.Helper()
-		hold, err := fix.FreePRBranch(ctx, 1, leased)
+		hold, err := fix.FreePRBranch(ctx, 9, 1, leased)
 		check(t, err)
 		return hold.State + ":" + hold.Why
 	}

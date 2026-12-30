@@ -209,7 +209,7 @@ func takeWait(args []string) ([]string, error) {
 		}
 		if seconds < 0 || seconds > 3600 {
 			return nil, fail(2, "pipeline-vcs: pr-checks-required: --wait needs <seconds>, digits, at most 3600\n"+
-				"Usage: pipeline-vcs.sh pr-checks-required <n> [--wait <seconds>]")
+				"Usage: talos vcs pr-checks-required <n> [--wait <seconds>]")
 		}
 	}
 	return keep, nil

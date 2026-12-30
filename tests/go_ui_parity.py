@@ -6,15 +6,18 @@ import difflib
 import hashlib
 import html
 import http.cookiejar
+import io
 import json
 import os
 from pathlib import Path
 import re
 import selectors
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -23,8 +26,8 @@ import urllib.request
 from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parents[1]
-# Reuse data, not shell code, from the release acceptance test.
-CASES = (ROOT / 'tests/test-ui-mission-control.sh').read_text()
+TAG = 'v0.29.0'
+MISSION = 'tests/test-ui-mission-control.sh'
 PAGES = {'fleet': '/', 'dashboard': '/map/acme-widget.html', 'idle': '/map/acme-idle.html',
          'global': '/global', 'project': '/project/acme/widget', 'agent': '/agent/qa?project=acme%2Fwidget',
          'raw': '/json?project=acme%2Fwidget', 'raw-global': '/json?file=global'}
@@ -125,8 +128,36 @@ REMOTE_HIDES = {
         words=['Global', 'Settings Profile: claude', 'Run the queue Runs start in a terminal: cd $BOX/idle && talos run'])}
 
 
-def literal(name):
-    block = CASES.split('cat > "' + name + '" <<\'JSON', 1)[1]
+def release(root):
+    """Stage the oracle once inside this run's private temporary directory."""
+    dest = root / 'release'
+    dest.mkdir(mode=0o700)
+    # Like internal/release029, ignore inherited repository and config overrides.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', GIT_CEILING_DIRECTORIES=str(ROOT.parent))
+    result = subprocess.run(['git', 'archive', '--format=tar', 'refs/tags/' + TAG, '--', 'scripts', MISSION],
+                            cwd=ROOT, env=env, capture_output=True, timeout=20)
+    if result.returncode:
+        raise SystemExit(f'Cannot read the {TAG} UI oracle: {result.stderr.decode(errors="replace").strip()}\n'
+                         f'Fetch it with `git fetch origin tag {TAG} --no-tags`')
+    with tarfile.open(fileobj=io.BytesIO(result.stdout), mode='r:') as archive:
+        for member in archive:
+            if member.isdir():
+                continue
+            path = Path(member.name)
+            if not member.isfile() or '..' in path.parts or not (path.parent == Path('scripts') or member.name == MISSION):
+                raise ValueError(f'Unexpected release archive entry: {member.name!r}')
+            target = dest / path
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            with archive.extractfile(member) as source, target.open('xb') as output:
+                shutil.copyfileobj(source, output)
+            target.chmod(0o700 if member.mode & 0o111 else 0o600)
+    return dest
+
+
+def literal(cases, name):
+    block = cases.split('cat > "' + name + '" <<\'JSON', 1)[1]
     delimiter, body = block.split("'\n", 1)
     return body.split('\nJSON' + delimiter + '\n', 1)[0] + '\n'
 
@@ -136,7 +167,9 @@ def put(path, data):
     path.write_text(data)
 
 
-def seed(box):
+def seed(box, oracle):
+    # Reuse data, not shell code, from the release acceptance test.
+    cases = (oracle / MISSION).read_text()
     home, tool = box / 'home', box / 'talos-home'
     home.mkdir(parents=True)
     # The release refuses a profile whose runner is not on PATH. This stand-in
@@ -149,7 +182,7 @@ def seed(box):
                GIT_ALLOW_PROTOCOL='file', GIT_TERMINAL_PROMPT='0', GIT_CEILING_DIRECTORIES=str(box),
                TALOS_NOW='1796644800', TALOS_FLEET_DIR=str(box / 'shared'),
                TALOS_SETTINGS_NO_OPEN='1', TALOS_STATUSLINE_LINKS='0', LC_ALL='C', TZ='UTC')
-    put(tool / 'talos.pipeline.json', literal('$GFILE'))
+    put(tool / 'talos.pipeline.json', literal(cases, '$GFILE'))
     registry = {}
     for name, day in [('widget', '07'), ('old', '01'), ('idle', '02')]:
         dest = box / name
@@ -161,10 +194,10 @@ def seed(box):
                                          updated=stamp, state_read=stamp, line='x')
     registry['acme/widget']['run'] = dict(going=True, lanes=1)
     repo = box / 'widget'
-    put(repo / 'talos.pipeline.json', literal('$PFILE'))
+    put(repo / 'talos.pipeline.json', literal(cases, '$PFILE'))
     state = repo / '.git/talos'
     for name in ['events.jsonl', 'state.json', 'lanes/2.json', 'quality/latest.json']:
-        put(state / name, literal('$STATE/' + name))
+        put(state / name, literal(cases, '$STATE/' + name))
     for index, issue, role, at, suffix in [(1, 103, 'reviewer', '11:00', ''), (3, 104, 'qa', '11:50', '-lane-7')]:
         put(state / f'lanes/{index}.json', json.dumps(dict(worktree=str(repo) + suffix, issue=issue, role=role,
             stage_start=f'2026-12-07T{at}:00Z', ts=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), pid=os.getpid())))
@@ -179,14 +212,14 @@ def seed(box):
 
 
 @contextlib.contextmanager
-def serve(box, binary, remote=None):
-    repo, env, registry = seed(box)
+def serve(box, binary, oracle, remote=None):
+    repo, env, registry = seed(box, oracle)
     if remote:
         settings = box / 'talos-home/talos.pipeline.json'
         data = json.loads(settings.read_text())
         assert 'dashboard' not in data
         put(settings, json.dumps(dict(data, dashboard=dict(remote=remote)), indent=2) + '\n')
-    scripts = ROOT / 'scripts'
+    scripts = oracle / 'scripts'
     cmd = [binary, 'ui'] if binary else [sys.executable, '-I', '-B', str(scripts / 'talos-settings.py'), '--ui']
     # The release only serves registered pages which also exist on disk. Its own
     # `talos.sh ui` draws this checkout's map once more before it starts the
@@ -693,12 +726,12 @@ def access(root):
     return dict(team='fixture', aud='fixture', emails=['owner@example.invalid'], certs_url=certs.as_uri()), token
 
 
-def capture_remote(box, binary, settings, token):
+def capture_remote(box, binary, oracle, settings, token):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
     result = {}
-    with serve(box, binary, dict(settings, port=port)) as url:
+    with serve(box, binary, oracle, dict(settings, port=port)) as url:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         def ask(path, status=200, signed=True, body=None):
@@ -836,10 +869,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='talos-ui-diff-') as scratch:
         root = Path(scratch).resolve()
         binary = args.binary.resolve(strict=True)
+        oracle = release(root)
         settings, token = access(root)
-        problems = compare_remote(capture_remote(root / 'stable-remote', None, settings, token),
-                                  capture_remote(root / 'native-remote', binary, settings, token))
-        with serve(root / 'stable', None) as old, serve(root / 'native', binary) as new:
+        problems = compare_remote(capture_remote(root / 'stable-remote', None, oracle, settings, token),
+                                  capture_remote(root / 'native-remote', binary, oracle, settings, token))
+        with serve(root / 'stable', None, oracle) as old, serve(root / 'native', binary, oracle) as new:
             problems += compare(capture(root / 'stable', old, not args.inspect),
                                 capture(root / 'native', new, not args.inspect))
             for box in ('stable', 'native', 'stable-remote', 'native-remote'):

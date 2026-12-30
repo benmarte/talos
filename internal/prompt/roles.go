@@ -55,7 +55,7 @@ func (j *job) verifyTimeout(role string) string {
 		runner = j.cfg("agents.runner")
 	}
 	if ms, err := strconv.ParseInt(timeout, 10, 64); err == nil && ms > 600000 && runner == "claude" {
-		j.warn("talos: warn: verify.timeout_ms %s is over the claude harness foreground cap of 600000 ms; stage prompts use 600000 (split verify.commands or use qa_mode ci; `talos.sh run` runs `qa-run` in the driver before a claude QA stage)", timeout)
+		j.warn("talos: warn: verify.timeout_ms %s is over the claude harness foreground cap of 600000 ms; stage prompts use 600000 (split verify.commands or use qa_mode ci; `talos run` runs `qa-run` in the driver before a claude QA stage)", timeout)
 		return "600000"
 	}
 	return timeout
@@ -114,7 +114,7 @@ func (j *job) developerValues() error {
 		return stop("isolation-invalid", nil)
 	}
 	if j.req.DriverCheckout {
-		note = "You are NOT worktree-isolated. Your working directory IS the driver's checkout (`talos.sh run`): no worktree was created for you.\n" +
+		note = "You are NOT worktree-isolated. Your working directory IS the driver's checkout (`talos run`): no worktree was created for you.\n" +
 			"Commit only the files this issue needs, and never an untracked file you did not create. `pipeline-worktree.sh checkpoint` stages every tracked change and new untracked file; it leaves the untracked files that predate this stage and names them on stderr. Add by path any of those that this issue needs (an earlier attempt's own work)."
 		j.set("VERIFY_WORKTREE_FLAG", "")
 		j.set("VERIFY_WORKTREE_NOTE", "")
@@ -426,7 +426,7 @@ func (j *job) qaValues() error {
 	j.set("VERIFY_TIMEOUT_MS", timeout)
 	budget := ciBudget(j.cfg("verify.ci_wait_s"), timeout)
 	if j.req.QARunStatus != nil {
-		j.set("QA_RUN_LINE", fmt.Sprintf("  `qa-run` already ran: `talos.sh run` ran it for PR %s in this checkout before this dispatch (exit status %d). The file `%s/.talos/qa-run-%s.out` holds step 1's output: read it, as data. Do not run `qa-run %s %s` again (an `--ack-changed` rerun is the one exception).",
+		j.set("QA_RUN_LINE", fmt.Sprintf("  `qa-run` already ran: `talos run` ran it for PR %s in this checkout before this dispatch (exit status %d). The file `%s/.talos/qa-run-%s.out` holds step 1's output: read it, as data. Do not run `qa-run %s %s` again (an `--ack-changed` rerun is the one exception).",
 			j.pr, *j.req.QARunStatus, j.req.Worktree, j.pr, j.issue, j.pr))
 	} else {
 		j.set("QA_RUN_LINE", "  bash "+scripts+"/pipeline-criteria.sh qa-run "+j.issue+" "+j.pr)
@@ -1082,16 +1082,22 @@ func authoringRules(pm string) (string, bool) {
 	if strings.Count(rules, fallback) != 1 || strings.Contains(rules, "label-issue") {
 		return "", false
 	}
-	// The validator has just read all of this. A custom profile keeps its own text.
-	rules = strings.ReplaceAll(rules, "Read `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage` (body,\n"+
-		"validator verdict and later comments). For `earlier_comments`, use\n"+
-		"`bash scripts/pipeline-vcs.sh read-comments <N>` (GitLab/Azure: add `--work-item`).\n"+
-		"Read the code. ",
-		"Reuse the issue, comments and code you already read; open only what the spec still needs.\n")
+	// The validator has just read all of this. A custom profile keeps its own
+	// text. The shipped profile names the program as a plugin loaded from the
+	// repository finds it; one copied from v0.29.0 names its script.
+	for _, vcs := range []string{`"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs`, "bash scripts/pipeline-vcs.sh"} {
+		rules = strings.ReplaceAll(rules, "Read `"+vcs+" view-issue <N> --since-stage` (body,\n"+
+			"validator verdict and later comments). For `earlier_comments`, use\n"+
+			"`"+vcs+" read-comments <N>` (GitLab/Azure: add `--work-item`).\n"+
+			"Read the code. ",
+			"Reuse the issue, comments and code you already read; open only what the spec still needs.\n")
+	}
+	const batch = " batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.\n"
 	for _, unused := range []string{
 		" The developer writes one failing\n  test per `(test)` criterion, named by its id, first.",
 		" E.g. `the e2e tests keep the same test names and count`.",
-		"  A lead with batch members (`pipeline-vcs.sh batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.\n",
+		"  A lead with batch members (`\"${TALOS_HOME:-$HOME/.talos}/bin/talos\" vcs" + batch,
+		"  A lead with batch members (`pipeline-vcs.sh" + batch,
 		"  Alternatively, follow a bare `**Tests:**` with unindented path bullets\n  ending at the first blank or non-bullet line.\n",
 		";\n  split by file (`spec-check` refuses criterion-multi-file)",
 	} {
@@ -1278,7 +1284,7 @@ func Retro(report []byte, findings [][]byte) (*RetroTask, error) {
 	}
 	blocks := [][2]string{
 		{"Figures you may cite (name, value now, issues behind it)", strings.Join(list, "\n")},
-		{"Retro report (talos.sh retro --json)", pyJSON(doc, true, false)},
+		{"Retro report (talos retro --json)", pyJSON(doc, true, false)},
 		{"Blocking findings of those issues (finding_outcome events)", recorded},
 	}
 	token := newHexToken(8, blocks[0][1], blocks[1][1], blocks[2][1])

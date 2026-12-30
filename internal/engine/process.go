@@ -370,7 +370,7 @@ func (p *runProcess) rescue(ctx context.Context, e *Engine) string {
 			p.warn(fmt.Sprintf("talos: lane saved issue=%d ref=%s path=%s", issue, saved.Ref, e.Dir))
 		}
 	}
-	dirty, err := e.Lanes.Dirty(ctx)
+	dirty, err := e.Lanes.DirtyFiles(ctx)
 	if err != nil {
 		return "state-unavailable"
 	}

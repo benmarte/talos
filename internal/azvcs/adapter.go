@@ -92,6 +92,14 @@ func WithNotes(ctx context.Context, sink func(line string)) context.Context {
 	return context.WithValue(ctx, notesKey{}, sink)
 }
 
+type designDraftKey struct{}
+
+// WithDesignDraftPosted notifies the caller as soon as Azure accepts a draft,
+// before read-back, promotion or cleanup can fail or be interrupted.
+func WithDesignDraftPosted(ctx context.Context, notify func()) context.Context {
+	return context.WithValue(ctx, designDraftKey{}, notify)
+}
+
 // New checks the options and returns the adapter. It makes no request. A
 // missing organization, project, repository or token is reported by the verbs
 // that need it.
@@ -397,7 +405,7 @@ func (a *Adapter) Do(ctx context.Context, verb string, args []string, stdin []by
 // run is the command line from its arguments to its exit status.
 func (c *call) run() int {
 	if c.verb == "" {
-		return c.fail(1, "Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]")
+		return c.fail(1, "Usage: talos vcs [--dry-run] <verb> [args...]")
 	}
 	if c.environ("TALOS_RESULT_READONLY") == "1" && !readVerbs[c.verb] {
 		return c.fail(2, "pipeline-vcs: reason=result-readonly")
@@ -913,7 +921,7 @@ func (c *call) takeComment() int {
 		if info, err := os.Stat(c.path(body)); err == nil && info.Mode().IsRegular() {
 			c.say("pipeline-vcs: %s: body looks like a file path ('%s'), not comment text.", c.verb, printable(body))
 			c.say("pipeline-vcs:   Use --body-file to post a file:")
-			return c.fail(1, "pipeline-vcs:     bash scripts/pipeline-vcs.sh %s %s --body-file %s", c.verb, printable(c.args[0]), printable(body))
+			return c.fail(1, "pipeline-vcs:     talos vcs %s %s --body-file %s", c.verb, printable(c.args[0]), printable(body))
 		}
 	}
 	if utf8.RuneCountInString(body) > commentMax {

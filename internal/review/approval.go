@@ -480,7 +480,7 @@ func (g *Gate) checkSnapshot(ctx context.Context, snap Snapshot, active []string
 		case !shaRE.MatchString(c.sha):
 			// An abbreviated SHA can expand to a real but wrong commit.
 			c.reason = "marker SHA '" + c.sha + "' is not a valid 40-character commit SHA — the " + a.Role +
-				" stage must obtain the SHA via pipeline-vcs.sh pr-head <PR>, not git rev-parse HEAD (which returns whatever commit is checked out locally)"
+				" stage must obtain the SHA via talos vcs pr-head <PR>, not git rev-parse HEAD (which returns whatever commit is checked out locally)"
 			c.sha = ""
 		}
 		claims = append(claims, c)

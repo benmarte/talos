@@ -23,22 +23,41 @@ func (g git) tableBlob(ctx context.Context, rev, path string) (mode, id string, 
 	return fields[0], fields[2], nil
 }
 
-func (g git) tableInputs(ctx context.Context, tree, base string) ([]byte, bool) {
+// tableInputs reads the schema table of tree. A tree from before the table
+// left the shell script carries only the script, and its table is read from
+// there. A tree that carries both, or neither, or either as anything but an
+// ordinary file, gets no refresh: no copy can be trusted to be the one the
+// pull request meant.
+func (g git) tableInputs(ctx context.Context, tree, base string) (mergetable.Defaults, bool) {
 	const generator = "tests/gen-config-table.py"
 	_, id, err := g.tableBlob(ctx, tree, generator)
 	if err != nil || id == "" {
-		return nil, false
+		return mergetable.Defaults{}, false
 	}
 	_, trusted, err := g.tableBlob(ctx, base, generator)
 	if err != nil || id != trusted {
-		return nil, false
+		return mergetable.Defaults{}, false
 	}
-	_, defaults, err := g.tableBlob(ctx, tree, "scripts/pipeline-defaults.sh")
-	if err != nil || defaults == "" {
-		return nil, false
+	var file, blob string
+	for _, name := range mergetable.DefaultsFiles {
+		row, err := g.line(ctx, "ls-tree", tree, "--", name)
+		if err != nil {
+			return mergetable.Defaults{}, false
+		}
+		if row == "" {
+			continue
+		}
+		_, found, err := g.tableBlob(ctx, tree, name)
+		if err != nil || found == "" || blob != "" {
+			return mergetable.Defaults{}, false
+		}
+		file, blob = name, found
 	}
-	raw, err := g.run(ctx, nil, "cat-file", "blob", defaults)
-	return raw, err == nil
+	if blob == "" {
+		return mergetable.Defaults{}, false
+	}
+	raw, err := g.run(ctx, nil, "cat-file", "blob", blob)
+	return mergetable.Defaults{File: file, Text: raw}, err == nil
 }
 
 func (g git) refreshTable(ctx context.Context, tree, base string) (string, error) {

@@ -449,15 +449,17 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 	if state == issueClosed && !b.mark(n, StepClosed) {
 		return false
 	}
-	pr, issue := strconv.Itoa(b.rec.PR), strconv.Itoa(n)
-	r := b.s.do(ctx, nil, "pr-closes-issue", pr, issue)
+	pr := strconv.Itoa(b.rec.PR)
+	// The recorded batch already links this PR to the issue. A manual
+	// reconciliation must still prove that link, even for a closed issue.
 	var mode Step
-	var marker string
-	switch {
-	case r.code == 0 && r.out == "closes":
-		mode, marker = StepCloses, "<!-- talos:issue-closed pr="+pr+" -->"
-	case r.code == 0 && r.out == "part-of":
-		mode, marker = StepPartOf, "<!-- talos:part-of pr="+pr+" -->"
+	if state == issueClosed && b.manual == nil {
+		mode = StepCloses
+	} else {
+		r := b.s.do(ctx, nil, "pr-closes-issue", pr, strconv.Itoa(n))
+		if r.code == 0 && (r.out == "closes" || r.out == "part-of") {
+			mode = Step(r.out)
+		}
 	}
 	started := b.rec.Has(n, StepCloses) || b.rec.Has(n, StepPartOf)
 	// A member must be explicitly closed by this PR. The provider also
@@ -467,7 +469,11 @@ func (b *bookkeeping) prepare(ctx context.Context, n int) bool {
 		b.out.Warnings = append(b.out.Warnings, Warning{Reason: "closing-unverified", Issue: n, PR: b.rec.PR})
 		return false
 	}
-	r = b.s.issueComments(ctx, n)
+	marker := "<!-- talos:issue-closed pr=" + pr + " -->"
+	if mode == StepPartOf {
+		marker = "<!-- talos:part-of pr=" + pr + " -->"
+	}
+	r := b.s.issueComments(ctx, n)
 	thread, ok := parseComments(r.out)
 	if r.code == 0 && ok && b.who.on {
 		for _, c := range thread {

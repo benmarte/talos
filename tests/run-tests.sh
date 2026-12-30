@@ -76,6 +76,11 @@
 #                                                        when the file is new
 #                                                        (absent at the base ref)
 #                         tests/timings.txt          -> tests/test-shard-weights.sh
+#                         internal/config/defaults.tsv
+#                                                     -> the tests that name it
+#                                                        (the config table, which
+#                                                        scripts/pipeline-defaults.sh
+#                                                        held up to v0.29.0)
 #                         agents/*.md, skills/**, templates/**
 #                                                     -> tests/test-agent-skill-refs.sh
 #                                                        plus any test file
@@ -93,7 +98,7 @@
 #                       Fail-safe (full suite, one-line stderr note):
 #                         tests/stubs/*, tests/helpers.sh, tests/run-tests.sh,
 #                         talos.pipeline.*, .github/**, hooks/**, install.sh,
-#                         scripts/talos.sh, any path matching no
+#                         any path matching no
 #                         rule above, or a script whose
 #                         convention + referencing rules match zero files
 #                         (e.g. no tests/test-<name>*.sh exists and no test
@@ -675,7 +680,14 @@ _map_changed_path() {
     tests/timings.txt)
       _add_selected "test-shard-weights.sh"
       ;;
-    scripts/talos.sh|scripts/*/*)
+    internal/config/defaults.tsv)
+      # The generated docs table and the JSON schema are checked against it.
+      _add_referencing "$p"
+      if [ "$PATH_MATCHED" -eq 0 ] && [ "$FULL_SUITE" -eq 0 ]; then
+        _fail_open "no tests map to '$p'"
+      fi
+      ;;
+    scripts/*/*)
       _fail_open "no test mapping for '$p'"
       ;;
     scripts/*.sh|scripts/*.py)

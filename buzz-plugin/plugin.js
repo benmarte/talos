@@ -1,11 +1,11 @@
 // Talos for Buzz (#902): every Talos project and its map inside Buzz.
 //
-// Plain JavaScript, no build step, no npm dependency. install.sh --global copies
-// this file to ${TALOS_HOME:-~/.talos}/buzz-plugin/ with __TALOS_HOME__ replaced
-// by the absolute TALOS_HOME, next to a generated manifest.json. The plugin holds
-// no token and makes no network call: it reads maps/index.json, the map pages and
-// maps/.refresh/<file>.json, and spawns the one declared process,
-// scripts/talos-buzz.sh <redraw|refresh|forget|open> <slug>, open <slug> <page> or
+// Plain JavaScript, no build step, no npm dependency. `talos install --global`
+// copies this file to ${TALOS_HOME:-~/.talos}/buzz-plugin/ with the absolute
+// home set in the TALOS_HOME constant, next to a generated manifest.json. The
+// plugin holds no token and makes no network call: it reads maps/index.json, the
+// map pages and maps/.refresh/<file>.json, and spawns the one declared process,
+// `talos buzz` <redraw|refresh|forget|open> <slug>, open <slug> <page> or
 // open-url <slug> <url>. It never receives the served dashboard's URL or token.
 //
 // Layout: pure helpers (exported for tests), createStore (all state and every
@@ -24,7 +24,7 @@ const PAGE_ID = "talos.map";
 // in the map is the page's own CSP (default-src 'none'): a page without it is
 // never framed (stopsScripts below).
 const SANDBOX = "allow-same-origin allow-scripts";
-const FLEET_FILE = "fleet.html"; // the Fleet view talos-map.py saves next to the maps (#1440)
+const FLEET_FILE = "fleet.html"; // the Fleet view `talos map` saves next to the maps (#1440)
 const FILE_RE = /^[A-Za-z0-9._-]+\.html$/;
 const LAST_KEY = "talos.map.last";
 
@@ -117,7 +117,7 @@ export function needsRead(entry, now) {
   return t === null || now - t > READ_STALE_MS;
 }
 
-// One stdout line of talos-buzz.sh: {kind: phase|done|busy|failed|error|other, ...}, or null.
+// One stdout line of `talos buzz`: {kind: phase|done|busy|failed|error|other, ...}, or null.
 export function parseLine(line) {
   const s = String(line == null ? "" : line).trim();
   if (!s.startsWith("talos-buzz ")) return null;
@@ -153,7 +153,7 @@ export function prepareFrame(html, theme) {
 }
 
 // Whether the page's own policy stops every script in it, the one thing that does
-// once the frame has `allow-scripts`. Only the shape talos-map.py writes passes:
+// once the frame has `allow-scripts`. Only the shape `talos map` writes passes:
 // doctype, <html>, <head> and then <meta> tags, so nothing that could run or hide
 // the policy stands before it. One of those metas is a CSP with exactly
 // default-src 'none', and none sets a script-src. HTML's whitespace only: any
@@ -312,7 +312,7 @@ export function failureText(entry, failure) {
 }
 
 const NO_ROOT_TEXT =
-  "Talos hasn't redrawn this project since the update. It will at its next stage, or run `talos.sh map` in the repo once.";
+  "Talos hasn't redrawn this project since the update. It will at its next stage, or run `talos map` in the repo once.";
 
 // ── the store: state, files and spawns, no React ─────────────────────────────
 
@@ -1061,7 +1061,7 @@ function buildComponents(React, store) {
       button("Refresh all", () => store.refreshAll(), { cls: "tmap-ic-refresh" }));
     let body;
     if (state.reg.state === "loading") body = note("Loading Talos projects…");
-    else if (state.reg.state === "none") body = h("div", { key: "empty", className: "tmap-empty", role: "status" }, "No Talos projects on this Mac yet. Run `talos.sh map` in a repo, or start a Talos run there.");
+    else if (state.reg.state === "none") body = h("div", { key: "empty", className: "tmap-empty", role: "status" }, "No Talos projects on this Mac yet. Run `talos map` in a repo, or start a Talos run there.");
     else if (state.reg.state === "bad") body = h("div", { key: "bad", className: "tmap-banner err", role: "status" }, state.reg.error);
     else if (state.fleet.frame) body = fleetFrame();
     else body = h("div", { key: "cards", className: "tmap-cards" }, orderEntries(entries, now).map(([slug, e]) => card(slug, e)));
@@ -1101,7 +1101,7 @@ function buildComponents(React, store) {
     if (p.mapState === "refused") {
       return note("Refused: this project's map file name is not a plain .html name, so Talos never reads it.", "err");
     }
-    if (p.raw === null && p.mapState === "missing") return h("div", { className: "tmap-empty", role: "status" }, "The map file isn't there yet. It appears after the next redraw; run `talos.sh map` in the repo to draw it now.");
+    if (p.raw === null && p.mapState === "missing") return h("div", { className: "tmap-empty", role: "status" }, "The map file isn't there yet. It appears after the next redraw; run `talos map` in the repo to draw it now.");
     if (p.raw === null && p.mapState === "unreadable") return note("Couldn't read the map file.", "err");
     if (p.raw === null) return note("Loading the map…");
     if (!p.frame) return note("This map page has no policy that stops scripts, so the plugin doesn't show it. Refresh draws it again.", "err");

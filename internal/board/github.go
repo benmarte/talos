@@ -507,7 +507,7 @@ func (b *Board) github(ctx context.Context, number int, status string) error {
 		at.item = got
 	}
 	if at.option == "" {
-		return during("map-status", errNoOption)
+		return during("map-status", fmt.Errorf("%w from project #%d: %s; item left on project; run talos bootstrap-board", errNoOption, b.project, status))
 	}
 	if at.shown() {
 		return nil

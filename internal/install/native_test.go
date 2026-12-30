@@ -307,7 +307,9 @@ func TestInstallScriptProjectSetup(t *testing.T) {
 }
 
 // Without a usable toolchain, or with nothing to roll back to, nothing is
-// written and the message names the way forward.
+// written and the message names the way forward. There is no shell installer
+// to fall back to: a TALOS_INSTALLER left in the environment from v0.29.0
+// changes nothing, and no message names one.
 func TestInstallScriptFailsClosed(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -319,7 +321,7 @@ func TestInstallScriptFailsClosed(t *testing.T) {
 		{name: "no go", want: "install Go 1.24.0 or newer"},
 		{name: "old go", goSh: "#!/bin/sh\n[ \"$1\" = version ] && { echo go version go1.20 test; exit 0; }\necho 'go: go.mod requires go >= 1.24.0 (running go 1.20; GOTOOLCHAIN=local)' >&2\nexit 1\n", want: "the build failed (it needs Go 1.24.0 or newer); nothing was installed"},
 		{name: "no previous", args: []string{"--rollback"}, want: "no previous native program"},
-		{name: "unknown installer", extra: []string{"TALOS_INSTALLER=python"}, want: "TALOS_INSTALLER must be go (the default) or bash"},
+		{name: "leftover shell installer switch", extra: []string{"TALOS_INSTALLER=bash"}, want: "install Go 1.24.0 or newer"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -341,8 +343,8 @@ func TestInstallScriptFailsClosed(t *testing.T) {
 			if _, err := os.Lstat(s.home); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("a failed install wrote %s: %v", s.home, err)
 			}
-			if c.name != "unknown installer" && !strings.Contains(out, "TALOS_INSTALLER=bash") {
-				t.Fatalf("the message does not name the shell installer:\n%s", out)
+			if strings.Contains(out, "TALOS_INSTALLER") || strings.Contains(out, "shell installer") {
+				t.Fatalf("the message points at the removed shell installer:\n%s", out)
 			}
 			s.noneStarted(t)
 		})

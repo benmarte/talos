@@ -109,6 +109,9 @@ type Repo struct {
 var (
 	// ErrNoProvider is returned where Options.Provider is needed and nil.
 	ErrNoProvider = errors.New("lanes: no provider is configured")
+	// ErrPRBranchUnread marks a failed provider lookup, not a refused branch
+	// or a failure inspecting the local worktrees.
+	ErrPRBranchUnread = errors.New("lanes: cannot read the head branch")
 	// ErrPushFailed marks a commit that is kept locally because the push failed.
 	ErrPushFailed = errors.New("lanes: push failed; the commit is kept locally")
 )
@@ -1220,7 +1223,7 @@ func (r *Repo) prHead(ctx context.Context, pr int) (string, error) {
 	}
 	branch, err := r.opts.Provider.PRHeadBranch(ctx, pr)
 	if err != nil {
-		return "", fmt.Errorf("lanes: the head branch of pull request %d: %w", pr, err)
+		return "", fmt.Errorf("%w of pull request %d: %w", ErrPRBranchUnread, pr, err)
 	}
 	return branch, r.checkBranch(ctx, branch)
 }
@@ -1312,12 +1315,16 @@ type BranchHold struct {
 // when another worktree has it. The holder goes only when it is idle, clean and
 // fully on origin; otherwise the answer names it and nothing is touched. leased
 // says that a run works on the issue.
-func (r *Repo) FreePRBranch(ctx context.Context, pr int, leased bool) (BranchHold, error) {
+func (r *Repo) FreePRBranch(ctx context.Context, issue, pr int, leased bool) (BranchHold, error) {
 	var hold BranchHold
 	err := r.worktreeLock(ctx, func(ctx context.Context) error {
 		branch, err := r.prHead(ctx, pr)
 		if err != nil {
 			return err
+		}
+		// A lease for this issue cannot authorize removing another issue's holder.
+		if other := issueIn(issueTailForm, branch); other != 0 && other != issue {
+			return refuse("free-pr-branch", "the head branch of pull request %d names issue %d, not %d", pr, other, issue)
 		}
 		top, err := r.top(ctx)
 		if err != nil {

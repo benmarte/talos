@@ -77,7 +77,10 @@ func TestBundlePluginBoundary(t *testing.T) {
 	if !bytes.Contains(read("buzz-plugin/plugin.js"), home) {
 		t.Fatal("malformed plugin home")
 	}
-	for _, rel := range []string{"agents/developer.md", "skills/setup/SKILL.md", "skills/pipeline/SKILL.md", "skills/pipeline/refs/ci-gate.md"} {
+	for _, rel := range []string{
+		"agents/developer.md", "skills/setup/SKILL.md", "skills/pipeline/SKILL.md", "skills/pipeline/refs/ci-gate.md",
+		"templates/prompts/developer.md", "templates/prompts/designer.md", "templates/prompts/restamp.md", "templates/prompts/_qa-ci.md",
+	} {
 		body := read(rel)
 		if !bytes.Equal(body, read("share/plugin/"+rel)) {
 			t.Errorf("playbook differs from plugin: %s", rel)
@@ -85,7 +88,8 @@ func TestBundlePluginBoundary(t *testing.T) {
 		if !bytes.Contains(body, []byte(shellQuote(o.Executable))) || bytes.Contains(body, []byte("bash scripts/")) {
 			t.Errorf("unresolvable playbook command in %s", rel)
 		}
-		for _, bad := range []string{"<talos-checkout>/", "<scripts>", "bash " + shellQuote(o.Executable)} {
+		// repoProgram is the repository's form, which the render replaces.
+		for _, bad := range []string{"<talos-checkout>/", "<scripts>", "bash " + shellQuote(o.Executable), repoProgram, "Script location", "pipeline-vcs.sh", "pipeline-verify.sh", "{{SCRIPTS_DIR}}", "<Talos scripts dir>"} {
 			if bytes.Contains(body, []byte(bad)) {
 				t.Errorf("obsolete command %q in %s", bad, rel)
 			}

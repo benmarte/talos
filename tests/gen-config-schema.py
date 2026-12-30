@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate and check talos.pipeline.schema.json from scripts/pipeline-defaults.sh.
+"""Generate and check talos.pipeline.schema.json from internal/config/defaults.tsv.
 
   python3 tests/gen-config-schema.py                  print the schema
   python3 tests/gen-config-schema.py --write FILE     write it to FILE
@@ -20,7 +20,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULTS = os.path.join(ROOT, "scripts", "pipeline-defaults.sh")
+DEFAULTS = os.path.join(ROOT, "internal", "config", "defaults.tsv")
 
 TYPE_MAP = {
     "str": "string",
@@ -45,11 +45,11 @@ PROSE = "^_note($|_)"
 
 def rows():
     src = open(DEFAULTS).read()
-    m = re.search(r"<<'(TALOS_\w+)' \|\| true\n(.*?)\n\1\n", src, re.S)
-    if not m:
+    # One row per line, every line ended by a newline; no blank lines.
+    if not src.endswith("\n") or src == "\n":
         sys.exit("gen-config-schema: no defaults table in %s" % DEFAULTS)
     out = []
-    for line in m.group(2).split("\n"):
+    for line in src[:-1].split("\n"):
         f = line.split("\t")
         if len(f) != 6:
             sys.exit("gen-config-schema: malformed row %r" % line)

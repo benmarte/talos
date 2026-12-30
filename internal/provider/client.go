@@ -424,6 +424,12 @@ func (c *Client) Do(ctx context.Context, verb string, args []string, stdin []byt
 		}
 		return nil, c.setupError(ctx, verb, args, err)
 	}
+	if name == "azure" && verb == "post-design" && !dry && c.writeLog != "" {
+		// Journal the first accepted write, not the later promotion. Even
+		// a failed verification can leave a comment behind.
+		ctx = azvcs.WithDesignDraftPosted(ctx, func() { c.journal("comment-issue", nil, nil) })
+		return dispatch(ctx, a, verb, args, stdin)
+	}
 	out, err := dispatch(ctx, a, verb, args, stdin)
 	if dry {
 		return out, err

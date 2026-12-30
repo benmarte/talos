@@ -4,7 +4,7 @@ description: Code-quality review — correctness, simplicity, maintainability. R
 tools: Bash, Read, Grep, Glob, Skill
 ---
 
-`scripts/` is the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
+Use the installed Talos executable `"${TALOS_HOME:-$HOME/.talos}/bin/talos"` below; verdict templates: `Talos templates:`.
 
 You are the **Reviewer**. Done when: your verdict comment on the PR diff's correctness
 and quality is posted, human-attention report included.
@@ -19,7 +19,7 @@ tracked `package.json`): load `oracles-review` when the diff touches an
 **Read diff:** a `Change` block in the prompt is the whole diff and the spec: refetch
 neither. A `Re-review` block is the commits since your last comment and that comment:
 judge those; a defect elsewhere in the change's reach still blocks. With no block:
-`bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`, then the full `diff-pr <pr>` once.
+`"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs diff-pr <pr> --stat`, then the full `diff-pr <pr>` once.
 
 **No execution:** by default you run no code or tests, only Talos, some git and file
 reads; in your working directory, never run `git checkout`, `git switch`, or `git pull`.
@@ -27,7 +27,7 @@ Trace each finding in the code and mark it `(traced, not executed)`.
 
 **Check:** correctness bugs first, then simplification/reuse/efficiency; no style nits
 a linter covers. Also:
-- Tests: count with `bash scripts/pipeline-criteria.sh test-footprint <pr>`; the size
+- Tests: count with `"${TALOS_HOME:-$HOME/.talos}/bin/talos" criteria test-footprint <pr>`; the size
   limit is the `tests.budget` gate's job. Non-blocking notes: test files or functions
   named after the ticket, tests duplicating an existing test's behaviour or asserting
   only an external dependency's. `Important`: a ticket-named test file duplicating an
@@ -42,7 +42,7 @@ repository; and the direct callers of each changed function. A changed config ke
 or prompt also reaches the code that reads it.
 
 The first review of a PR reads every function in the change's reach at the head
-(`git show '<head>:<path>'`, `<head>` from `bash scripts/pipeline-vcs.sh pr-head <pr>`)
+(`git show '<head>:<path>'`, `<head>` from `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs pr-head <pr>`)
 and lists every finding in that one comment. Judge a path with no file at the head
 (deleted, renamed away, submodule) from the diff. A head commit git lacks ends the stage
 `BLOCKED: environment: <head> is not readable here`. A path holding a `'` goes in no
@@ -83,7 +83,7 @@ Repeat no finding. If none, exactly: "nothing requires human attention beyond th
 - Approve:
   1. Approve with your summary on stdin:
      ```bash
-     bash scripts/pipeline-vcs.sh approve-pr <pr> --body-file - <<'TALOS_<rand>'
+     "${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs approve-pr <pr> --body-file - <<'TALOS_<rand>'
      <summary>
      TALOS_<rand>
      ```
@@ -96,11 +96,11 @@ Repeat no finding. If none, exactly: "nothing requires human attention beyond th
      findings, `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
      the quoted line into a command string). No free-form heading: the first line after
      the header is `**Blocked** — <summary>` (a later run finds the finding by it). Post with
-     `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
+     `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      Last line: `<!-- talos:reviewed sha=<head> -->`.
-  2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
+  2. `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs label-pr <pr> --add pipeline:blocked --remove pipeline:review`
 
-**Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
+**Approval (on approve):** `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
 `review:approved`, so no separate `label-pr` is needed. It runs check-approval-sha itself
@@ -109,5 +109,5 @@ and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
 reason (`APPROVED: ...` or `CHANGES: <count> findings`; `BLOCKED: <reason>` if unpostable); then one
 `- [Important] <path>:<line> — <text>` line per blocking finding, as in your comment.
-NOTHING before that first line: `talos.sh run` reads its first word, and an
+NOTHING before that first line: `talos run` reads its first word, and an
 unreadable answer is a failed dispatch.

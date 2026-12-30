@@ -39,6 +39,7 @@ type Board struct {
 	claim  bool
 	stage  bool
 
+	azure   *azureCache
 	project int64
 	pages   int
 	pauses  []time.Duration // before each repeat of a read GitHub gave up on
@@ -116,6 +117,7 @@ func New(dir string, env []string, c *config.Config, client *provider.Client) (*
 		return b, nil
 	case "azure":
 		b.active = enabled
+		b.azure = newAzureCache(env, c)
 		return b, nil
 	case "github", "github-api":
 	default:

@@ -173,7 +173,7 @@ func (a *Adapter) commentBody(c *call) error {
 	if !fromFile && a.isBodyPath(body) {
 		return fail(1, "pipeline-vcs: %s: body looks like a file path ('%s'), not comment text.\n"+
 			"pipeline-vcs:   Use --body-file to post a file:\n"+
-			"pipeline-vcs:     bash scripts/pipeline-vcs.sh %s %s --body-file %s", c.verb, body, c.verb, c.args[0], body)
+			"pipeline-vcs:     talos vcs %s %s --body-file %s", c.verb, body, c.verb, c.args[0], body)
 	}
 	if err := checkCaps(c.verb, body, limit); err != nil {
 		return err

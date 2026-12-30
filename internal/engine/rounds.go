@@ -15,6 +15,7 @@ import (
 	"github.com/benmarte/talos/internal/bookkeeping"
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/landing"
+	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/leases"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/provider"
@@ -200,8 +201,14 @@ func (m *mappingRepair) canRetry(key string, issue int) bool {
 
 func (f *foreground) freePRBranch(ctx context.Context, issue, pr int) bookkeeping.Step {
 	hold, err := f.e.FreePRBranch(ctx, issue, pr, false)
-	if err != nil {
+	if errors.Is(err, lanes.ErrPRBranchUnread) {
+		if provider.ExitCode(err) == landing.ExitRateLimited || ctx.Err() != nil {
+			return f.readFailure(ctx, err)
+		}
 		fmt.Fprintf(f.opt.Stderr, "warn reason=pr-branch-unread pr=%d\n", pr)
+		return bookkeeping.Step{}
+	}
+	if err != nil {
 		return loopError(fmt.Sprintf("worktree-unavailable role=developer pr=%d", pr))
 	}
 	switch hold.State {
@@ -1154,12 +1161,12 @@ func (f *foreground) draft(ctx context.Context, a router.Action) bookkeeping.Ste
 	if _, err := f.e.Gate.Do(ctx, "ready-pr", args, nil); err != nil {
 		return loopError("ready-pr-failed")
 	}
-	out, err := f.e.Gate.Do(ctx, "pr-is-draft", args, nil)
-	if err == nil {
-		return loopError("ready-pr-failed")
+	draft, s := f.readDraft(ctx, args)
+	if s.Kind != "" {
+		return s
 	}
-	if provider.ExitCode(err) != 1 || strings.TrimSpace(string(out)) != "ready" {
-		return loopError("draft-unverified")
+	if draft {
+		return loopError("ready-pr-failed")
 	}
 	// Re-collect on the ready PR: this also honors disabled, conditional and
 	// already stamped QA rather than dispatching it unconditionally.
@@ -1173,6 +1180,22 @@ func (f *foreground) draft(ctx context.Context, a router.Action) bookkeeping.Ste
 		}
 	}
 	return loopNext()
+}
+
+// pr-is-draft uses both the status and the output to distinguish a ready PR
+// from a failed read. A rate limit pauses the whole run, not just this PR.
+func (f *foreground) readDraft(ctx context.Context, args []string) (bool, bookkeeping.Step) {
+	out, err := f.e.Gate.Do(ctx, "pr-is-draft", args, nil)
+	switch code := provider.ExitCode(err); {
+	case code == landing.ExitRateLimited:
+		return false, f.readFailure(ctx, err)
+	case code == 0 && strings.TrimSpace(string(out)) == "draft":
+		return true, bookkeeping.Step{}
+	case code == 1 && strings.TrimSpace(string(out)) == "ready":
+		return false, bookkeeping.Step{}
+	default:
+		return false, loopError("draft-unverified")
+	}
 }
 
 func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Request, run *bookkeeping.StageRun) bookkeeping.Step {
@@ -1201,16 +1224,16 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 		return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "base-synced", PR: req.PR, Issue: req.Issue})
 	}
 	if d.Draft {
-		out, err := f.e.Gate.Do(ctx, "pr-is-draft", args, nil)
-		switch {
-		case err == nil && strings.TrimSpace(string(out)) == "draft":
+		draft, s := f.readDraft(ctx, args)
+		if s.Kind != "" {
+			return s
+		}
+		if draft {
 			if !req.QA.ReadyGateLocal && !req.QA.QueueCandidate {
 				return loopNext()
 			}
 			run.QABeforeCI = true
 			return bookkeeping.Step{}
-		case provider.ExitCode(err) != 1 || strings.TrimSpace(string(out)) != "ready":
-			return loopError("draft-unverified")
 		}
 	}
 	if decisionKey(f.e.Config, "verify.qa_mode") != "ci" {

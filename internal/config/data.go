@@ -1,6 +1,7 @@
 package config
 
 import (
+	_ "embed"
 	"errors"
 	"math"
 	"math/big"
@@ -16,231 +17,17 @@ import (
 
 // ── The schema table ────────────────────────────────────────────────────────
 
-// DefaultsTSV is the config schema table, copied byte for byte from the heredoc
-// in scripts/pipeline-defaults.sh at v0.29.0: 219 rows of six tab-separated
-// columns (key, type, default, derived, env override, scope). "*" stands for
-// one dynamic path segment, and a list default joins its items with the two
-// characters \n.
-const DefaultsTSV = `base_branch	str		derived	PIPELINE_BASE_BRANCH	repo
-repo	str		derived	-	repo
-vcs.provider	enum	github	-	-	repo
-vcs.source	enum	git	-	-	repo
-vcs.tracker	enum		derived	-	repo
-vcs.review	enum		derived	-	repo
-vcs.ci	enum		derived	-	repo
-vcs.repo	str		derived	PIPELINE_REPO	repo
-vcs.token_env	str		-	-	any
-vcs.token_command	str		-	-	any
-vcs.commit_author	str		-	-	any
-vcs.azure.org_url	str		-	-	repo
-vcs.azure.project	str		-	-	repo
-vcs.azure.work_item_type	str	Product Backlog Item	-	-	repo
-vcs.azure.area_path	str		-	-	repo
-vcs.file.source.path	path	plan.md	-	-	repo
-board.enabled	bool	true	-	-	repo
-board.stage_label	bool	false	-	-	repo
-board.url	str		-	-	repo
-board.project_number	int		-	PIPELINE_PROJECT_NUMBER	repo
-board.owner	str		derived	PIPELINE_BOARD_OWNER	repo
-board.token_command	str		-	-	any
-board.status_field	str	Status	-	PIPELINE_STATUS_FIELD	repo
-board.iteration_field	str		-	-	repo
-board.statuses.*	str		derived	-	repo
-board.status_map.*	str		derived	-	repo
-board.azure_team	str		-	-	repo
-board.azure_board	str		-	-	repo
-board.azure_columns.*	str		-	-	repo
-board.azure_states.ready	str	New	-	-	repo
-board.azure_states.in_progress	str	Committed	-	-	repo
-board.azure_states.in_review	str	Committed	-	-	repo
-board.azure_states.done	str	Done	-	-	repo
-board.azure_states.*	str		derived	-	repo
-verify	list		-	-	repo
-verify.commands	list		-	-	repo
-verify.qa_mode	enum	local	-	-	repo
-verify.targeted	bool	true	-	-	any
-verify.ci_scope	enum	full	-	-	repo
-verify.ci_covers	bool	true	-	-	repo
-verify.targeted_commands	list		-	-	repo
-verify.dev_tests	list		-	-	repo
-verify.e2e	str		-	-	repo
-verify.guide	str	VERIFY.md	-	-	repo
-review.guide	str	REVIEW.md	-	-	repo
-developer.checklist	str		-	-	repo
-verify.e2e_artifacts.dir	str		-	-	repo
-verify.e2e_artifacts.include	list		-	-	repo
-verify.e2e_artifacts.max_files	int	12	-	-	repo
-verify.e2e_artifacts.max_mb	int	25	-	-	repo
-verify.walk.specs	list		-	-	repo
-verify.walk.max_mb	int	50	-	-	repo
-verify.walk.require_video	bool	false	-	-	repo
-verify.walk.ui_paths	list		-	-	repo
-verify.ready	list		-	-	repo
-verify.teardown	list		-	-	repo
-verify.ci_wait_s	int	900	-	-	any
-verify.ci_requeue_stuck	bool	true	-	-	any
-verify.timeout_ms	int	600000	-	-	any
-tests.e2e_journeys	list		-	-	repo
-tests.budget.max_test_to_prod_ratio	float	3	-	-	repo
-tests.budget.free_test_lines	float	100	-	-	repo
-tests.budget.forbid_ticket_named_files	bool	true	-	-	repo
-tests.budget.forbid_ticket_named_funcs	bool		-	-	repo
-tests.budget.browser_specs_only_for_journeys	bool		-	-	repo
-tests.budget.override_label	str		-	-	repo
-merge.auto	bool	true	-	-	any
-merge.method	enum	squash	-	-	any
-merge.required_checks	list		-	-	repo
-merge.forbidden_files	list		derived	-	repo
-merge.forbidden_files_replace	bool	false	-	-	repo
-merge.forbidden_files_allow	list		-	-	repo
-merge.approval_waiver_paths	list		derived	-	repo
-merge.union_paths	list		derived	-	repo
-merge.generated_paths	list		-	-	repo
-merge.generate_command	str		-	-	repo
-merge.auto_sync	bool	true	-	-	any
-merge.require_current_base	bool	true	-	-	any
-merge.queue	enum	off	-	-	any
-merge.queue_ci	enum	pr	-	-	any
-merge.queue_batch	int	1	-	-	any
-merge.queue_parallel	int	1	-	-	any
-merge.queue_branch_prefix	str	talos/queue/	-	-	any
-merge.queue_timeout_s	int		derived	-	any
-merge.queue_timeout_factor	int	2	-	-	any
-merge.queue_retry	int	1	-	-	any
-merge.queue_lock	enum	local	-	-	any
-merge.queue_lock_ttl_s	int	600	-	-	any
-merge.queue_solo_labels	list		-	-	any
-merge.queue_solo_paths	list		-	-	any
-merge.queue_precheck	str		-	-	repo
-merge.queue_precheck_timeout_s	int	300	-	-	any
-issues.label_filter	str	pipeline:ready	-	PIPELINE_LABEL_FILTER	repo
-issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
-issues.findings_label	str	talos:findings	-	-	any
-issues.max_parallel	int	1	-	-	any
-issues.assignee	str	self	-	-	any
-issues.claim	bool	true	-	-	any
-issues.prefer_current_sprint	bool	false	-	-	any
-pipeline.consolidate_roles	bool	false	-	-	repo
-pipeline.role_pilot_issue	int		-	-	repo
-pipeline.role_pilot_issues	list		-	-	repo
-pipeline.risk_areas	list		-	-	repo
-pipeline.stages	list		-	-	repo
-pipeline.stage_when.*	list		-	-	repo
-identity.name	str		-	-	any
-execution.isolation	enum	worktree	-	-	any
-execution.worktree_warn_threshold	int	10	-	-	any
-execution.orchestrator	enum	code	-	-	any
-execution.context_budget_tokens	int	150000	-	-	any
-roles.validator	bool	true	-	-	any
-roles.pm	bool	true	-	-	any
-roles.pm_skip_when_spec_present	bool	true	-	-	any
-roles.qa	bool	true	-	-	any
-roles.reviewer	bool	true	-	-	any
-roles.security	bool	true	-	-	any
-roles.adversarial	bool	false	-	-	any
-roles.docs	bool	true	-	-	any
-roles.docs_mode	enum	auto	-	-	any
-roles.planner	bool	false	-	-	any
-roles.designer	bool	false	-	-	any
-roles.fix_on_first_findings	bool	false	-	-	any
-roles.independent_risk	bool	false	-	-	repo
-roles.required_when.*	list		-	-	repo
-design.approval	enum	none	-	-	any
-design.approvers	list		-	-	any
-qa.unverifiable	enum	note	-	-	repo
-qa.browser	enum	off	-	-	repo
-docs.paths	list	README.md\ndocs/*\nscripts/pipeline-defaults.sh	-	-	any
-comments.enabled	bool	true	-	-	any
-comments.header	str	**Agent:** {role} (talos)	-	-	any
-comments.templates_dir	path	templates/comments	-	-	any
-notifications.slack_channel	str		-	PIPELINE_SLACK_CHANNEL	any
-notifications.discord_channel	str		-	PIPELINE_DISCORD_CHANNEL	any
-notifications.buzz_channel	str		-	PIPELINE_BUZZ_CHANNEL	any
-notifications.buzz_relay	str		-	PIPELINE_BUZZ_RELAY	any
-notifications.buzz_timeout_s	int	15	-	-	any
-notifications.slack.webhook	secret		-	-	any
-notifications.discord.webhook	secret		-	-	any
-notifications.teams.webhook	secret		-	-	any
-notifications.slack.bot_token	secret		-	-	any
-notifications.discord.bot_token	secret		-	-	any
-notifications.buzz.bot_key	secret		-	-	any
-notifications.templates_dir	path	templates/notifications	-	-	any
-notifications.threading	bool	true	-	-	any
-notifications.events	list		-	-	any
-notifications.cmd	str		-	-	any
-notifications.cmd_timeout_s	int	10	-	-	any
-agents.runner	enum	claude	-	-	any
-agents.subagents	enum	auto	-	-	any
-agents.runner_args	str		-	-	any
-agents.runner_cmd	str		-	-	any
-agents.claude_allowed_tools	list		-	-	any
-agents.claude_permission_mode	enum		-	-	any
-agents.model	str		-	-	any
-agents.model_from	str		-	-	any
-agents.model_match	str		-	-	any
-agents.model_from_allow	list		-	-	any
-agents.restamp_model	str		derived	-	any
-agents.effort	enum		-	-	any
-agents.restamp_effort	enum		derived	-	any
-agents.roles.*.model	str		derived	-	any
-agents.roles.*.runner	enum		derived	-	any
-agents.roles.*.runner_cmd	str		derived	-	any
-agents.roles.*.profile	str		derived	-	any
-agents.roles.*.claude_allowed_tools	list		derived	-	any
-agents.roles.*.claude_permission_mode	enum		derived	-	any
-agents.roles.*.restamp_model	str		derived	-	any
-agents.roles.*.effort	enum		derived	-	any
-agents.roles.*.restamp_effort	enum		derived	-	any
-agents.fallback	list		-	-	any
-agents.roles.*.fallback	list		derived	-	any
-agents.provider_down_s	int	900	-	-	any
-agents.stage_timeout_s	int		-	-	any
-agents.roles.*.stage_timeout_s	int		derived	-	any
-agents.context_window	int		-	-	any
-agents.roles.*.context_window	int		derived	-	any
-agents.capture_usage	bool	true	-	-	any
-agents.claude_api_credits	bool	false	-	-	any
-agents.profile	str		-	TALOS_PROFILE	any
-agents.mode	enum		-	-	any
-projects.*	map		-	-	any
-limits.max_fix_attempts	int	3	-	MAX_FIX_ATTEMPTS	any
-limits.max_total_dispatches	int	8	-	-	any
-limits.max_conflict_rounds	int	3	-	-	any
-limits.same_area_rounds	int	2	-	-	any
-limits.max_retries	int	5	-	-	any
-limits.tokens_per_issue	int		-	-	any
-limits.warn_at	float	0.8	-	-	any
-spend.comment	bool	true	-	-	any
-pr.draft	bool		derived	-	any
-pr.ready_gate	enum	off	-	-	any
-ci.parallel_with_qa	bool	true	-	-	any
-ci.known_flakes	list		-	-	repo
-markers.trusted_authors	list		-	-	repo
-markers.verify_authors	bool	true	-	-	repo
-hooks.pre_dispatch	str		-	-	any
-hooks.post_stage	str		-	-	any
-hooks.timeout_s	int	30	-	-	any
-observers	list		-	-	repo
-events.enabled	bool	true	-	-	any
-events.path	path	talos/events.jsonl	-	-	any
-map.enabled	bool	true	-	-	any
-dashboard.autostart	bool	true	-	-	any
-dashboard.port	int		-	-	user
-dashboard.remote	map		-	-	user
-dashboard.remote.port	int		-	-	user
-dashboard.remote.team	str		-	-	user
-dashboard.remote.aud	str		-	-	user
-dashboard.remote.emails	list		-	-	user
-dashboard.remote.certs_url	str		-	-	user
-run.lanes_dir	path		-	-	any
-run.max_lanes	int	4	-	-	any
-run.on_wait	enum	exit	-	-	any
-admission.mode	enum	static	-	-	any
-admission.provider_slots	list		-	-	any
-admission.verify_slots	int	0	-	-	any
-retro.propose	bool	false	-	-	repo
-retro.every_merges	int		-	-	repo
-`
+// DefaultsTSV is the config schema table: 219 rows of six tab-separated columns
+// (key, type, default, derived, env override, scope), each ending in a newline.
+// "*" stands for one dynamic path segment, and a list default joins its items
+// with the two characters \n. The rows are v0.29.0's heredoc in
+// scripts/pipeline-defaults.sh, except that docs.paths names this file in place
+// of that script. It is a file of its own, not Go text, because the merge queue
+// and the landing sync read it out of the Git tree of a Talos pull request to
+// regenerate the config table of docs/reference.md (internal/mergetable).
+//
+//go:embed defaults.tsv
+var DefaultsTSV string
 
 type schemaRow struct {
 	key     string
@@ -255,9 +42,10 @@ type schemaRow struct {
 
 func (r *schemaRow) wildcard() bool { return strings.Contains(r.key, "*") }
 
-// nativeTSV holds the keys that v0.29.0 does not have, in the same columns. The
-// release's table above stays as it is. The settings form is drawn from that
-// table, so these two are written in the user file or in its Raw JSON page.
+// nativeTSV holds the keys that v0.29.0 does not have, in the same columns.
+// The release's rows in defaults.tsv stay as they are. The settings form is
+// drawn from that table, so these two are written in the user file or in its
+// Raw JSON page.
 const nativeTSV = `dashboard.remote.issuer	str		-	-	user
 dashboard.remote.assertion_header	str		-	-	user
 `

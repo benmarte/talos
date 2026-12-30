@@ -1364,7 +1364,7 @@ func (r *run) waitForChecks(call func() error) error {
 		value, err := strconv.ParseInt(r.arg(i), 10, 64)
 		if err != nil || !allDigits(r.arg(i)) || len(r.arg(i)) > 4 || value > 3600 {
 			r.complain("--wait needs <seconds>, digits, at most 3600")
-			r.warnf("Usage: pipeline-vcs.sh pr-checks-required <n> [--wait <seconds>]")
+			r.warnf("Usage: talos vcs pr-checks-required <n> [--wait <seconds>]")
 			return exit(2)
 		}
 		budget = value

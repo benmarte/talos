@@ -3,7 +3,7 @@
 # #422; reset by #547, epic #558, and by #602: the per-stage loop moved to
 # refs/llm-loop*.md). SKILL.md is the playbook the orchestrator
 # carries every turn, so it is small by design: what applies only sometimes lives
-# in skills/pipeline/refs/<topic>.md, read when `talos.sh env` or `next` names it.
+# in skills/pipeline/refs/<topic>.md, read when `talos env` or `next` names it.
 #
 # One constant, SKILL_MAX_BYTES, is the only SKILL.md byte ceiling in the suite
 # (no other test carries one). Two assertions:
@@ -18,9 +18,9 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 
-SKILL_MAX_BYTES=12400  # 12000 -> 12400: hard rule 9, the scoped-stop rules #1139 requires in the playbook
+SKILL_MAX_BYTES=13100  # 12000 -> 12400: hard rule 9, the scoped-stop rules #1139 requires in the playbook; -> 13100: each command names the installed program as hooks/hooks.json does (#1767), so a plugin loaded from the repository runs native Talos
 SKILL_SLACK=1200
-REF_MAX_BYTES=8000
+REF_MAX_BYTES=8400  # 8000 -> 8400: the same program path in every command (#1767)
 
 SKILL_MD="$TALOS_ROOT/skills/pipeline/SKILL.md"
 # wc -c < file prints the byte count on BSD and GNU alike (BSD pads it).

@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/benmarte/talos"
+	"github.com/benmarte/talos/internal/release029"
 )
 
-// shell runs one of the v0.29.0 scripts of this tree with the fixture's own
-// homes. Nothing that could reach a host, an agent or a service manager is
-// found by name.
+// shell runs one of the files of the v0.29.0 release (its install.sh or a
+// script), read from Git history because this tree no longer has them, with
+// the fixture's own homes. Nothing that could reach a host, an agent or a
+// service manager is found by name.
 func shell(t *testing.T, o Options, script string, args ...string) string {
 	t.Helper()
 	bin := filepath.Join(o.UserHome, "stand-ins")
@@ -32,16 +34,13 @@ func shell(t *testing.T, o Options, script string, args ...string) string {
 	if err := os.MkdirAll(filepath.Join(o.UserHome, "tmp"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	path, err := filepath.Abs(filepath.Join("../..", script))
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := filepath.Join(release029.Tree(t), script)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{path}, args...)...)
 	cmd.Dir = o.UserHome
 	cmd.Env = []string{"HOME=" + o.UserHome, "TALOS_HOME=" + o.Home, "CLAUDE_CONFIG_DIR=" + o.ClaudeDir, "TALOS_AGENTS_HOME=" + filepath.Join(o.UserHome, ".agents"),
-		"PATH=" + bin + ":/usr/bin:/bin", "TALOS_INSTALLER=bash", "TMPDIR=" + filepath.Join(o.UserHome, "tmp"), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file",
+		"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + filepath.Join(o.UserHome, "tmp"), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file",
 		"TALOS_STATUSLINE_SLOT=" + strings.TrimPrefix(os.Getenv("TALOS_STATUSLINE_SLOT"), "claude"), "TALOS_STATUSLINE_STACK=" + os.Getenv("TALOS_STATUSLINE_STACK")}
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
@@ -249,7 +248,8 @@ func TestShellInstallerOverNative(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	shipped, err := fs.ReadFile(talos.Assets(), "agents/reviewer.md")
+	// The role file as the release's installer writes it.
+	shipped, err := os.ReadFile(filepath.Join(release029.Tree(t), "agents/reviewer.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,8 +257,15 @@ func TestShellInstallerOverNative(t *testing.T) {
 
 	shell(t, o, "install.sh", flags...)
 	native()
-	if statusRead(t, role) != string(shipped) {
-		t.Error("native replaced a role file of the shell scripts")
+	// Native over a v0.29.0 home is the upgrade: it removes the scripts it can
+	// prove are the release's, so its role files must call the program, never
+	// the scripts that are gone. TestBundleLeavesRoleFilesToTheShellScripts
+	// covers the role files of scripts that stay.
+	if ShellScripts(o.Home) {
+		t.Error("the upgrade left the release's shell scripts")
+	}
+	if got := statusRead(t, role); got == string(shipped) || !strings.Contains(got, shellQuote(o.Executable)) {
+		t.Error("the upgrade left a role file that calls the removed scripts")
 	}
 	if !strings.Contains(statusRead(t, filepath.Join(o.Plugin, "agents/reviewer.md")), shellQuote(o.Executable)) || !strings.Contains(statusRead(t, pi), "const TALOS = ") {
 		t.Error("the native role file or extension is missing")
@@ -288,11 +295,47 @@ func TestShellInstallerOverNative(t *testing.T) {
 	}
 }
 
+// The role files shellRole gives v0.29.0's scripts are that release's own,
+// every one of them, byte for byte.
+func TestLegacyRolesAreTheRelease(t *testing.T) {
+	release, err := filepath.Glob(filepath.Join(release029.Tree(t), "agents/*.md"))
+	if err != nil || len(release) == 0 {
+		t.Fatal(release, err)
+	}
+	embedded, err := fs.Glob(legacyRoles, "legacy029/agents/*")
+	if err != nil || len(embedded) != len(release) {
+		t.Fatalf("%d embedded role files, %d in %s: %v", len(embedded), len(release), release029.Tag, err)
+	}
+	for _, path := range release {
+		name := "agents/" + filepath.Base(path)
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := legacyRole(name)
+		if err != nil || !ok || !bytes.Equal(got, want) {
+			t.Errorf("%s is not %s's (%v, %v)", name, release029.Tag, ok, err)
+		}
+	}
+	if _, ok, err := legacyRole("agents/triage.md"); ok || err != nil {
+		t.Errorf("a role %s did not have has a text: %v %v", release029.Tag, ok, err)
+	}
+}
+
 func TestBundleLeavesRoleFilesToTheShellScripts(t *testing.T) {
 	const name = "agents/reviewer.md"
-	shipped, err := fs.ReadFile(talos.Assets(), name)
+	// What the scripts read: v0.29.0's text, which the repository's own
+	// (native) profile is not.
+	shipped, err := os.ReadFile(filepath.Join(release029.Tree(t), name))
 	if err != nil {
 		t.Fatal(err)
+	}
+	repo, err := fs.ReadFile(talos.Assets(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(repo, shipped) || bytes.Contains(repo, []byte("scripts/")) {
+		t.Fatal("the repository's reviewer profile still names the shell scripts")
 	}
 	const edited = "Run bash scripts/pipeline-vcs.sh and be kind.\n"
 	for _, script := range []string{"scripts/pipeline-agent.sh", "scripts/pipeline-vcs.sh"} {
@@ -312,7 +355,7 @@ func TestBundleLeavesRoleFilesToTheShellScripts(t *testing.T) {
 				o := bundleOptions(t)
 				var out bytes.Buffer
 				o.Out, o.NoOverwrite = &out, tt.keep
-				_, native, err := o.render(name, shipped)
+				_, native, err := o.render(name, repo)
 				if err != nil {
 					t.Fatal(err)
 				}

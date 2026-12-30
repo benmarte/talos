@@ -2779,6 +2779,9 @@ func (c *call) postChecked(n, body string) int {
 	if !ok {
 		return 1
 	}
+	if notify, _ := c.ctx.Value(designDraftKey{}).(func()); notify != nil {
+		notify()
+	}
 	number, ok := integer(field(answer, "id"))
 	if !ok {
 		return c.fail(1, "pipeline-vcs: post-design: posted a draft, but the reply names no comment to check; it is not a spec; look for it on work item #%s.", n)

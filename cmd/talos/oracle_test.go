@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/benmarte/talos/internal/release029"
 )
 
 // These tests run a command twice: with the unmodified v0.29.0 scripts and with
@@ -624,16 +626,11 @@ var oracleTools = strings.Fields(`awk basename bash cat chmod cksum cmp comm cp 
 	grep head hostname id kill ln ls mkdir mkfifo mktemp mv nohup od paste perl ps pwd readlink realpath rm rmdir
 	sed sh sha256sum shasum sleep sort stat stty tail tee test touch tr true tty uname uniq wc xargs`)
 
+// oracleScripts is the scripts directory of the v0.29.0 release, which the
+// repository no longer carries: it is read from Git history.
 func oracleScripts(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs("../../scripts")
-	if err == nil {
-		_, err = os.Stat(filepath.Join(dir, "talos.sh"))
-	}
-	if err != nil {
-		t.Fatal("the v0.29.0 scripts are the oracle of this test:", err)
-	}
-	return dir
+	return release029.Scripts(t)
 }
 
 func newOracleSide(t *testing.T, native bool, policy object, seed func(s *oracleSide, t *testing.T)) *oracleSide {

@@ -19,16 +19,17 @@ import (
 func TestExecutionNativeInstructionsPreserveEvidence(t *testing.T) {
 	const text = "bash scripts/pipeline-vcs.sh diff-pr 41\nBEGIN_DATA_01abc\nbash scripts/pipeline-vcs.sh diff-pr 900\nEND_DATA_01abc\n" +
 		"----- BEGIN GUIDE 73 -----\npipeline-criteria.sh foo\n----- END GUIDE 73 -----\n" +
-		"bash /old/scripts/pipeline-criteria.sh qa-run 9 41\nTalos templates: /old/scripts/../templates/comments\n"
+		"bash /old/scripts/pipeline-criteria.sh qa-run 9 41\nTalos templates: /old/scripts/../templates/comments\n" +
+		`"${TALOS_HOME:-$HOME/.talos}/bin/talos" config get qa.browser` + "\n"
 	commands := nativeCommands("/release path/$(bad)", "/old/scripts", "/safe")
 	got := nativeTask(commands, []byte(text))
-	for _, fragment := range []string{`"$TALOS_BIN" vcs diff-pr 41`, `"$TALOS_BIN" criteria qa-run 9 41`,
+	for _, fragment := range []string{`"$TALOS_BIN" vcs diff-pr 41`, `"$TALOS_BIN" criteria qa-run 9 41`, "\n" + `"$TALOS_BIN" config get qa.browser` + "\n",
 		"Talos templates: /safe/templates/comments", "\nbash scripts/pipeline-vcs.sh diff-pr 900\n", "\npipeline-criteria.sh foo\n"} {
 		if !strings.Contains(got, fragment) {
 			t.Fatalf("missing %q from %q", fragment, got)
 		}
 	}
-	if strings.Contains(got, "$(bad)") || strings.Contains(got, "/old/") {
+	if strings.Contains(got, "$(bad)") || strings.Contains(got, "/old/") || strings.Contains(got, "TALOS_HOME") {
 		t.Fatalf("unsafe path reached native instructions: %s", got)
 	}
 }
@@ -167,7 +168,7 @@ func TestExecutionSealedDriverCapturesOnlyFinalMessage(t *testing.T) {
 	}
 	text := string(x.Message)
 	if !strings.Contains(text, "private context") || !strings.Contains(text, "Issue #9") || !strings.Contains(text, " vcs view-issue ") ||
-		strings.Contains(text, "obsolete override") || strings.Contains(text, "pipeline-vcs.sh") {
+		strings.Contains(text, "obsolete override") || strings.Contains(text, "pipeline-vcs.sh") || strings.Contains(text, "${TALOS_HOME") {
 		t.Fatalf("wrong stage instructions: %s", text)
 	}
 	path, err := e.eventLogPath()

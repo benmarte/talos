@@ -28,14 +28,15 @@ assert_clean() {
 }
 
 # ── AC1 ──────────────────────────────────────────────────────────────────────
-FILES="$(find "$TALOS_ROOT/scripts" "$TALOS_ROOT/tests" -name '*.sh' \
+# install.sh is the bootstrap users run, often under macOS's bash 3.2.
+FILES="$(find "$TALOS_ROOT/install.sh" "$TALOS_ROOT/scripts" "$TALOS_ROOT/tests" -name '*.sh' \
   -not -path "$TALOS_ROOT/tests/fixtures/*" -not -name test-bash3-lint.sh \
   -not -name bash3-lint.sh | sort)"
 # shellcheck disable=SC2086
 bash3_scan $FILES >/dev/null; head_rc=$?
 HEAD_HITS="$(bash3_scan $FILES | sed "s|^$TALOS_ROOT/||")"
-assert_eq "0" "$head_rc" "AC1 the lint runs and exits 0 on scripts/ and tests/"
-assert_eq "" "$HEAD_HITS" "AC1 no unmarked GNU-only or bash 4+ construct under scripts/ and tests/"
+assert_eq "0" "$head_rc" "AC1 the lint runs and exits 0 on install.sh, scripts/ and tests/"
+assert_eq "" "$HEAD_HITS" "AC1 no unmarked GNU-only or bash 4+ construct in install.sh, scripts/ or tests/"
 
 # ── AC2 ──────────────────────────────────────────────────────────────────────
 check_refused() {  # $1=construct label  $2=line

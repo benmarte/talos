@@ -119,6 +119,8 @@ jobs:
   # one fetches that toolchain, verified by the Go checksum database (the default
   # GOTOOLCHAIN), so no setup action needs pinning. The Go tests include the
   # install.sh checks (internal/install/native_test.go) in sandboxed homes.
+  # Tests that compare with v0.29.0, or start from a home it installed, read
+  # that release from Git history (internal/release029), so the tag is fetched.
   go:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -127,10 +129,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Fetch the v0.29.0 release (the oracle of the Go tests)
+        run: git fetch --no-tags --depth=1 origin "+refs/tags/v0.29.0:refs/tags/v0.29.0"
       - name: Go toolchain
         run: go version
       - name: Vet
         run: go vet ./...
+      # ./... includes internal/install/e2e: the move from a real v0.29.0
+      # install (the tag fetched above) to native Talos, in a t.TempDir()
+      # sandbox with fake launchctl and systemctl, for both service layouts.
+      # macOS runs it nightly in canary.yml's macos job (see the header).
       - name: Go tests
         run: go test -timeout 25m -count=1 ./...
       - name: Build every supported platform

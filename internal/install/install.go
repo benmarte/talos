@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,8 +28,19 @@ type Options struct {
 	Harness                                                                                                                                []string
 	PreviousAgents                                                                                                                         map[string]string // pre-update profile basename -> SHA256
 	Global, Claude, Force, NoOverwrite, NoStatusline, Undo, NoSkills, NoOracles, NoAgentsMD, Import, LocalPlugin, KeepMarketplace, Browser bool
+	DryRun, Rollback                                                                                                                       bool
 	Env                                                                                                                                    []string
 	Out, Err                                                                                                                               io.Writer
+
+	// RunService runs launchctl or systemctl for the service step of an
+	// upgrade. Run sets the real one; nil refuses every call, so a test that
+	// calls apply directly can never reach a service manager.
+	RunService func(ctx context.Context, name string, args ...string) (string, error)
+	GOOS       string // runtime.GOOS when empty
+
+	installLock    *os.File // held across discovery, recovery and installation
+	recoverySource *os.File // recovery may remove or replace the running program
+	refreshUI      func(context.Context, string) error
 }
 
 var harnessName = regexp.MustCompile(`^[a-z0-9-]+$`)
@@ -83,11 +95,15 @@ func parse(args []string, out, errOut io.Writer) (Options, error) {
 			o.KeepMarketplace = true
 		case "--with-browser":
 			o.Browser = true
+		case "--dry-run":
+			o.DryRun = true
+		case "--rollback":
+			o.Global, o.Rollback = true, true
 		case "--no-legacy-aliases": // already removed in v0.29.0
 		default:
 			if arg == "--harness" {
 				i++
-				if i == len(args) {
+				if i == len(args) || strings.HasPrefix(args[i], "-") {
 					return o, errors.New("--harness needs a value")
 				}
 				arg += "=" + args[i]
@@ -124,6 +140,12 @@ func parse(args []string, out, errOut io.Writer) (Options, error) {
 	if o.Global && o.Target != "" {
 		return o, errors.New("select either a checkout or --global")
 	}
+	if o.DryRun && (!o.Global || o.Undo) {
+		return o, errors.New("--dry-run applies to install --global and --rollback")
+	}
+	if o.Rollback && o.Undo {
+		return o, errors.New("select either --rollback or --statusline-undo")
+	}
 	if !o.Global {
 		if o.Target == "" {
 			o.Target = "."
@@ -157,6 +179,9 @@ func parentDir(path string, create bool) error {
 	}
 	st, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) && create {
+		if err := guard.save(dir); err != nil {
+			return err
+		}
 		if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
@@ -179,6 +204,11 @@ func writeFile(path string, data []byte, mode os.FileMode, overwrite bool) error
 }
 
 func publish(path string, mode os.FileMode, overwrite bool, fill func(*os.File) error) error {
+	// Saved before parentDir creates a missing directory, so a restore
+	// removes the directories this write made as well.
+	if err := guard.save(path); err != nil {
+		return err
+	}
 	if err := parentDir(path, true); err != nil {
 		return err
 	}
@@ -218,24 +248,71 @@ func publish(path string, mode os.FileMode, overwrite bool, fill func(*os.File) 
 		return os.ErrPermission
 	}
 	if old == nil {
+		guard.changed(path)
 		return os.Link(name, path)
 	}
 	if current, err := os.Lstat(path); err != nil || !os.SameFile(current, old) {
 		return os.ErrPermission
 	}
+	// The same bytes and mode are not a change: a second install must be able
+	// to say that it changed nothing, and leaves every file as it found it.
+	if old.Mode().Perm() == mode.Perm() && sameFiles(name, path) {
+		return nil
+	}
+	guard.changed(path)
 	return os.Rename(name, path)
 }
 
-func (o Options) binary() error {
-	source, err := os.Executable()
+func sameFiles(a, b string) bool {
+	fa, err := os.Open(a)
 	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	da := fileDigest(fa)
+	return da != "" && da == fileDigest(fb)
+}
+
+// removeFile removes a file of an earlier install, saved first while an
+// upgrade records its rollback backup.
+func removeFile(path string) error {
+	if err := guard.save(path); err != nil {
 		return err
 	}
-	f, err := os.Open(source)
+	guard.changed(path)
+	return os.Remove(path)
+}
+
+func runningProgram() (*os.File, error) {
+	source, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(source)
+}
+
+func (o Options) withProgram(use func(*os.File) error) error {
+	if o.recoverySource != nil {
+		return use(o.recoverySource)
+	}
+	f, err := runningProgram()
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	return use(f)
+}
+
+func (o Options) binary() error {
+	return o.withProgram(o.publishProgram)
+}
+
+func (o Options) publishProgram(f *os.File) error {
 	src, err := f.Stat()
 	if err != nil {
 		return err
@@ -301,12 +378,16 @@ func keepPrevious(path string) error {
 	case err == nil && os.SameFile(st, old):
 		return nil
 	case err == nil:
-		if err := os.Remove(prev); err != nil {
+		if err := removeFile(prev); err != nil {
 			return err
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return err
 	}
+	if err := guard.save(prev); err != nil {
+		return err
+	}
+	guard.changed(prev)
 	return os.Link(path, prev)
 }
 
@@ -317,108 +398,164 @@ func ownRegular(st os.FileInfo) bool {
 func Run(ctx context.Context, args []string, out, errOut io.Writer, refresh func(context.Context, string) error) int {
 	o, err := parse(args, out, errOut)
 	if err == nil {
+		o.RunService = serviceCommand
+		o.refreshUI = refresh
 		err = o.apply(ctx)
 	}
 	if err != nil {
 		fmt.Fprintln(errOut, "install:", err)
 		return 1
 	}
-	if o.Global && !o.Undo && !o.NoOverwrite {
-		if err := refresh(ctx, o.Executable); err != nil {
-			fmt.Fprintln(errOut, "notice: could not restart the dashboard:", err)
+	return 0
+}
+
+// Only after a successful replacement, while the install lock is still held.
+func (o Options) refreshDashboard(ctx context.Context) {
+	if o.refreshUI != nil {
+		if err := o.refreshUI(ctx, o.Executable); err != nil {
+			fmt.Fprintln(o.Err, "notice: could not restart the dashboard:", err)
 		}
 	}
-	return 0
 }
 
 func (o Options) apply(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if o.Undo {
-		return o.Statuslines(ctx)
+	if o.Global || o.Undo {
+		return o.global(ctx)
 	}
-	if o.Global {
-		if err := parentDir(o.Executable, true); err != nil {
-			return err
+	if !o.NoAgentsMD {
+		args := []string{"write", o.Target}
+		if len(o.Harness) > 0 {
+			args = append(args, "--harness", strings.Join(o.Harness, ","))
 		}
-		for _, path := range []string{o.Home, filepath.Dir(o.Executable)} {
-			st, err := os.Lstat(path)
-			if err != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
-				return fmt.Errorf("untrusted installation directory %q", path)
-			}
+		if o.Import {
+			args = append(args, "--import-agents-md")
 		}
-		if err := o.binary(); err != nil {
-			return err
+		if Instructions(args, o.Out, o.Err) != 0 {
+			fmt.Fprintln(o.Err, "notice: could not write the Talos instructions; continuing with project setup")
 		}
-		if o.Claude {
-			o.PreviousAgents = o.previousAgents()
-		}
-		if err := o.bundle(ctx); err != nil {
-			return err
-		}
-		if err := o.Pointers(); err != nil {
-			return err
-		}
-		registered := false
-		if o.Claude {
-			var err error
-			if registered, err = o.ClaudeAdapter(ctx); err != nil {
-				return err
-			}
-		}
-		if err := o.Statuslines(ctx); err != nil {
-			return err
-		}
-		fmt.Fprintln(o.Out, "Talos executable:", o.Executable)
-		fmt.Fprintln(o.Out, "Playbooks:", filepath.Join(o.Home, "skills"))
-		setup := filepath.Join(o.Home, "skills/setup/SKILL.md")
-		switch {
-		case registered:
-			fmt.Fprintln(o.Out, "Claude Code: run /talos:setup in your project, then /talos:pipeline.")
-		case o.Claude:
-			fmt.Fprintln(o.Out, "Claude Code: the talos plugin is not registered, so /talos:* commands are missing (see the plugin notice above). Until then, ask it to read", setup, "and follow it.")
-		}
-		fmt.Fprintln(o.Out, "In another harness, ask it to read", setup, "and follow it.")
-		if ShellScripts(o.Home) {
-			statusNotice(o.Out, "notice: the shell scripts in %s are still there and work as before, with their own role files in %s. Timers, aliases and login services that call them do not use native Talos until you change them to %s. Permission rules of your own that name the scripts do not cover that program.", filepath.Join(o.Home, "scripts"), filepath.Join(o.Home, "agents"), shellQuote(o.Executable))
-		}
-	} else {
-		if !o.NoAgentsMD {
-			args := []string{"write", o.Target}
-			if len(o.Harness) > 0 {
-				args = append(args, "--harness", strings.Join(o.Harness, ","))
-			}
-			if o.Import {
-				args = append(args, "--import-agents-md")
-			}
-			if Instructions(args, o.Out, o.Err) != 0 {
-				fmt.Fprintln(o.Err, "notice: could not write the Talos instructions; continuing with project setup")
-			}
-		}
-		if err := writeFile(filepath.Join(o.Target, "talos.pipeline.schema.json"), talos.SettingsSchema(), 0644, true); err != nil {
-			return err
-		}
-		if _, err := os.Stat(filepath.Join(o.Target, "talos.pipeline.json")); errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintln(o.Out, "Configure talos.pipeline.json using", filepath.Join(o.Home, "talos.pipeline.json.example"))
-		}
+	}
+	if err := writeFile(filepath.Join(o.Target, "talos.pipeline.schema.json"), talos.SettingsSchema(), 0644, true); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(o.Target, "talos.pipeline.json")); errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(o.Out, "Configure talos.pipeline.json using", filepath.Join(o.Home, "talos.pipeline.json.example"))
 	}
 	if err := o.Dependencies(ctx); err != nil {
 		return err
 	}
-	dir := o.Target
-	if o.Global {
-		dir = o.Home
+	o.legacyConfigNotice(o.Target)
+	fmt.Fprintln(o.Out, "From the project, run talos config --show to check inherited settings, then talos env before talos run. For a new hosted project, run talos bootstrap-labels first.")
+	return nil
+}
+
+// trustedHome checks the Talos home and its bin directory before anything is
+// written to them: real directories of this user that nobody else can write.
+func (o Options) trustedHome() error {
+	for _, path := range []string{o.Home, filepath.Dir(o.Executable)} {
+		st, err := os.Lstat(path)
+		if err != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+			return fmt.Errorf("untrusted installation directory %q", path)
+		}
 	}
+	return nil
+}
+
+// installGlobal is a global install of a fresh or native home, and the staging
+// step of an upgrade, which publishes the program itself (program false).
+func (o Options) shellScriptsNotice() {
+	statusNotice(o.Out, "notice: the shell scripts in %s are still there and work as before, with their own role files in %s. Timers, aliases and login services that call them do not use native Talos until you change them to %s. Permission rules of your own that name the scripts do not cover that program.", filepath.Join(o.Home, "scripts"), filepath.Join(o.Home, "agents"), shellQuote(o.Executable))
+}
+
+func (o Options) installGlobal(ctx context.Context, program bool) error {
+	if err := parentDir(o.Executable, true); err != nil {
+		return err
+	}
+	if err := o.trustedHome(); err != nil {
+		return err
+	}
+	if program {
+		if err := o.binary(); err != nil {
+			return err
+		}
+	}
+	if o.Claude {
+		o.PreviousAgents = o.previousAgents()
+	}
+	if err := o.bundle(ctx); err != nil {
+		return err
+	}
+	if err := o.Pointers(); err != nil {
+		return err
+	}
+	registered := false
+	if o.Claude {
+		var err error
+		if registered, err = o.ClaudeAdapter(ctx); err != nil {
+			return err
+		}
+	}
+	if err := o.Statuslines(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(o.Out, "Talos executable:", o.Executable)
+	fmt.Fprintln(o.Out, "Playbooks:", filepath.Join(o.Home, "skills"))
+	setup := filepath.Join(o.Home, "skills/setup/SKILL.md")
+	switch {
+	case registered:
+		fmt.Fprintln(o.Out, "Claude Code: run /talos:setup in your project, then /talos:pipeline.")
+	case o.Claude:
+		fmt.Fprintln(o.Out, "Claude Code: the talos plugin is not registered, so /talos:* commands are missing (see the plugin notice above). Until then, ask it to read", setup, "and follow it.")
+	}
+	fmt.Fprintln(o.Out, "In another harness, ask it to read", setup, "and follow it.")
+	// During an upgrade (program false) the service step that follows may
+	// remove the scripts; the upgrade says this itself if they stay.
+	if program && ShellScripts(o.Home) {
+		o.shellScriptsNotice()
+	}
+	if err := o.Dependencies(ctx); err != nil {
+		return err
+	}
+	o.legacyConfigNotice(o.Home)
+	o.modelHint(setup)
+	return nil
+}
+
+// Look only at the user's JSON file, not project settings or environment
+// overrides. An unreadable config must not interrupt an install or upgrade.
+func (o Options) modelHint(setup string) {
+	raw, _, err := readStatusFile(filepath.Join(o.Home, "talos.pipeline.json"))
+	if err != nil {
+		return
+	}
+	var cfg struct {
+		Agents struct {
+			Model string
+			Roles map[string]struct{ Model string }
+		}
+	}
+	if raw != nil && json.Unmarshal(raw, &cfg) != nil {
+		return
+	}
+	if cfg.Agents.Model != "" {
+		return
+	}
+	for _, role := range cfg.Agents.Roles {
+		if role.Model != "" {
+			return
+		}
+	}
+	fmt.Fprintln(o.Out, "Models: no model set in a user-level Talos config. To choose models, use /talos:setup if the Claude Code plugin is registered, or ask your agent to follow", setup)
+}
+
+func (o Options) legacyConfigNotice(dir string) {
 	for _, ext := range []string{"yml", "yaml"} {
 		if name := filepath.Join(dir, "talos.pipeline."+ext); isRegular(name) {
 			fmt.Fprintf(o.Err, "notice: convert %q to talos.pipeline.json and remove the legacy file before running Talos.\n", name)
 		}
 	}
-	if !o.Global {
-		fmt.Fprintln(o.Out, "From the project, run talos config --show to check inherited settings, then talos env before talos run. For a new hosted project, run talos bootstrap-labels first.")
-	}
-	return nil
 }
 
 func isRegular(path string) bool {

@@ -27,7 +27,6 @@ _spec = importlib.util.spec_from_file_location('go_ui_parity', Path(__file__).re
 parity = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(parity)
 
-ORACLE = parity.ROOT / 'scripts/talos_runs.py'
 NEVER = ('marker-', 'run-control', '"pid"', 'ok:', 'failed:', 'f' * 40)
 TITLES = ['Cache product images', 'Split checkout form', 'Import old customers', 'Update setup guide', 'Export orders as CSV']
 
@@ -153,8 +152,10 @@ def fill(box, now):
 
 def check(binary):
     with tempfile.TemporaryDirectory(prefix='talos-history-') as scratch:
-        box = Path(scratch).resolve() / 'native'
-        with parity.serve(box, binary) as url:
+        root = Path(scratch).resolve()
+        box = root / 'native'
+        oracle = parity.release(root)
+        with parity.serve(box, binary, oracle) as url:
             fill(box, int(time.time()))
             home, origin = box / 'talos-home', urllib.parse.urljoin(url, '/').rstrip('/')
             env = dict(HOME=str(box / 'home'), TALOS_HOME=str(home), PATH='/usr/bin:/bin', LC_ALL='C')
@@ -180,7 +181,8 @@ def check(binary):
                                                     for flag, word in (('--status', 'status'), ('--logs', 'logs'))]
                 for flag, word, args in forms:
                     new = subprocess.run([str(binary), 'run', flag, *args], cwd=box / 'widget', env=env, capture_output=True, timeout=20)
-                    old = subprocess.run([sys.executable, '-I', '-B', str(ORACLE), word, *args], cwd=box / 'widget', env=env, capture_output=True, timeout=20)
+                    old = subprocess.run([sys.executable, '-I', '-B', str(oracle / 'scripts/talos_runs.py'), word, *args],
+                                         cwd=box / 'widget', env=env, capture_output=True, timeout=20)
                     assert (new.returncode, new.stdout) == (old.returncode, old.stdout), (flag, args, new.stdout[:200], old.stdout[:200])
                     if args != [run_id(9999)]:
                         assert new.stderr == old.stderr, (flag, args, new.stderr, old.stderr)
@@ -245,8 +247,10 @@ def ask_page(opener, address):
 def attend(binary, folder):
     folder.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='talos-history-') as scratch:
-        box = Path(scratch).resolve() / 'native'
-        with parity.serve(box, binary) as url:
+        root = Path(scratch).resolve()
+        box = root / 'native'
+        oracle = parity.release(root)
+        with parity.serve(box, binary, oracle) as url:
             fill(box, int(time.time()))
             parity.put(folder / 'bookmarks', json.dumps(dict(native=url, root=str(box))))
             parity.put(folder / 'up', '')

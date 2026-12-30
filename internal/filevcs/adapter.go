@@ -197,7 +197,7 @@ func wordSet(words string) map[string]bool {
 
 func (a *Adapter) do(ctx context.Context, verb string, args []string, stdin []byte) ([]byte, error) {
 	if verb == "" {
-		return nil, fail(1, "Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]")
+		return nil, fail(1, "Usage: talos vcs [--dry-run] <verb> [args...]")
 	}
 	c := newCall(verb, args, stdin)
 	if v, _ := a.lookup("TALOS_RESULT_READONLY"); v == "1" && !readVerbs[verb] {

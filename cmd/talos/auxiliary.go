@@ -15,9 +15,12 @@ import (
 
 const auxiliaryUsage = `
 Setup and integrations:
-  talos install [--global | DIR] [--harness LIST] [--force | --no-overwrite]
+  talos install [--global [--dry-run] | DIR] [--harness LIST] [--force | --no-overwrite]
     [--no-agent-skills] [--no-oracles] [--no-agents-md] [--import-agents-md]
-    [--local-plugin] [--keep-marketplace] [--no-statusline] [--statusline-undo] [--with-browser]
+    [--local-plugin] [--keep-marketplace] [--no-statusline] [--with-browser]
+  talos install --statusline-undo [--harness LIST]
+  talos install --rollback [--dry-run]
+    Restore the upgrade backup, or the previous native program if there is no backup.
   talos instructions print | write DIR [--harness LIST] [--import-agents-md]
   talos statusline wire [SETTINGS [EXECUTABLE]] | undo [SETTINGS] | chain [claude|cursor|antigravity]
   talos bootstrap-labels [OWNER/REPO] | bootstrap-board [OWNER [PROJECT]]

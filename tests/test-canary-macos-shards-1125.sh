@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-canary-macos-shards-1125.sh -- keep the macOS canary above the shard
-# counts that timed out. test-canary.sh checks completeness for any count.
+# counts that timed out, running every shard once, and base-currency to the
+# count check alone (#970).
 set -u
 . "$(dirname "$0")/helpers.sh"
 
@@ -33,6 +34,22 @@ assert_contains "$mac" 'run: bash tests/run-tests.sh --no-cache --quiet --timing
 
 assert_eq "timeout-minutes: 30" "$(trimmed "$mac" timeout-minutes)" \
   "AC2 the canary's macos job keeps timeout-minutes: 30"
+
+# The whole suite: shards 1/n..n/n, each once, on macos-latest, none cut short
+# by another's failure.
+got="$(trimmed "$mac" shard | grep -oE '[0-9]+/[0-9]+' | LC_ALL=C sort)"
+n="$(printf '%s\n' "$got" | wc -l | tr -d ' ')"
+want="$(i=1; while [ "$i" -le "$n" ]; do echo "$i/$n"; i=$((i + 1)); done | LC_ALL=C sort)"
+assert_eq "$want" "$got" "AC4 the macos job runs every shard 1/n..n/n once"
+assert_eq "runs-on: macos-latest" "$(trimmed "$mac" runs-on)" "AC4 the macos job runs on macos-latest"
+assert_eq "fail-fast: false" "$(trimmed "$mac" fail-fast)" "AC4 the macos job sets fail-fast: false"
+
+# base-currency checks the count against origin/main and runs no suite.
+base="$(job_block "$CANARY" base-currency)"
+runs="$(grep -F 'run-tests.sh' <<<"$base")"
+assert_eq "1" "$(printf '%s\n' "$runs" | grep -c .)" "AC5 base-currency runs run-tests.sh once"
+assert_contains "$runs" "--count-only --base-ref origin/main" "AC5 base-currency runs the count check against origin/main"
+assert_not_contains "$runs" "--shard" "AC5 base-currency runs no shard of the suite"
 
 assert_eq "shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']" "$(trimmed "$(job_block "$TESTS_YML" shard)" shard)" \
   "AC3 tests.yml runs its 8 shards"

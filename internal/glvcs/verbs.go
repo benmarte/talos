@@ -43,7 +43,7 @@ var readOnlyVerbs = []string{
 // package does not do. Nothing falls through to a success.
 func (c *call) run() error {
 	if c.verb == "" {
-		return c.fail(1, "Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]")
+		return c.fail(1, "Usage: talos vcs [--dry-run] <verb> [args...]")
 	}
 	if c.env("TALOS_RESULT_READONLY") == "1" && !contains(readOnlyVerbs, c.verb) {
 		return c.fail(2, "pipeline-vcs: reason=result-readonly")
@@ -419,7 +419,7 @@ func (c *call) assign(kind, n string) {
 	}
 	hint := ""
 	if verb == "assign-issue" {
-		hint = "; Talos routes only assigned issues, so #" + n + " will not route until it is assigned (or run: talos.sh claim " + n + ")"
+		hint = "; Talos routes only assigned issues, so #" + n + " will not route until it is assigned (or run: talos claim " + n + ")"
 	}
 	names, _, err := c.assignees(kind, n)
 	if err != nil {
@@ -2964,7 +2964,7 @@ func (c *call) prChecksRequired() error {
 		seconds, err := strconv.Atoi(c.arg(i))
 		if !isDigits(c.arg(i)) || len(c.arg(i)) > 4 || err != nil || seconds > 3600 {
 			c.warn("pipeline-vcs: pr-checks-required: --wait needs <seconds>, digits, at most 3600")
-			return c.fail(2, "Usage: pipeline-vcs.sh pr-checks-required <n> [--wait <seconds>]")
+			return c.fail(2, "Usage: talos vcs pr-checks-required <n> [--wait <seconds>]")
 		}
 	}
 	c.args = args

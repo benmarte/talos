@@ -8,7 +8,7 @@ Talos turns the issues you queue into merged pull requests. Label an issue `pipe
 
 Talos is an agnostic **issue-to-PR orchestrator**. Label an issue `pipeline:ready` and Talos walks it through validator, spec, developer, docs, review, security, QA and a squash merge, with your own test commands as the gate. It keeps nothing resident: the state lives in labels and comments on the issue and PR, plus a local events log.
 
-It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, the deterministic orchestrator, once. Code decides the next step, runs the gates and calls the model only for the stage work itself; the session acts only when the driver stops on something that needs judgment. `execution.orchestrator: llm` opts back into the loop where the session dispatches each stage as a subagent.
+It is code-driven by default: `/talos:pipeline` starts `talos run`, the deterministic orchestrator, once. Code decides the next step, runs the gates and calls the model only for the stage work itself; the session acts only when the driver stops on something that needs judgment. `execution.orchestrator: llm` opts back into the loop where the session dispatches each stage as a subagent.
 
 - **Trackers:** GitHub (the `gh` CLI or a token), GitLab, Azure DevOps, or a local `plan.md` checklist.
 - **Harnesses:** Claude Code natively; pi, Codex CLI, Gemini CLI, Antigravity, or any agentic CLI (including a local llama.cpp model) as the stage runner.
@@ -28,10 +28,10 @@ It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, t
 
 ## What's new in v0.30.0
 
-Read the [upgrade and rollback instructions](docs/reference.md#upgrading-from-v0290) before updating. Stop active runs, finish pending merges and back up the Talos home first.
+Before updating, stop active runs, finish pending merges and back up your Talos home. For a v0.29.0 install, preview the [upgrade](docs/upgrade.md) with `bash install.sh --global --dry-run` and read the [rollback precautions](docs/reference.md#rehearsing-an-upgrade-and-rollback).
 
 - **Merge policy changed: set `merge.auto: false` if a person must merge.** Talos no longer reads GitHub's **Allow auto-merge** repository setting as a hand-off signal, and never requires or changes it. With `merge.auto: true`, a PR that passed every Talos gate and that GitHub's own rules allow merges directly or from the Talos queue, even when that setting is off. A PR that an earlier version handed off only because the setting was off is merged at its next run. `merge.auto: false` keeps a human hand-off: every gate still runs, the PR is labelled `pipeline:approved` and you merge it ([Human merge](docs/reference.md#human-merge)).
-- **A native program.** `install.sh` builds `talos` from the checkout (Go required) and keeps the previous program for `install.sh --rollback` ([Install](docs/reference.md#install)). A build from source names itself a development build with its commit (`talos version`: `Talos Go development build <commit12>`); that is by design, and only release builds print a version number.
+- **A native program.** `install.sh` builds `talos` from the checkout (Go required) and keeps the previous native program for `bash install.sh --rollback` ([Install](docs/reference.md#install)). A build from source names itself a development build with its commit (`talos version`: `Talos Go development build <commit12>`); that is by design, and only release builds print a version number.
 - **No `gh`, `glab`, `az` or `curl` needed.** GitHub, GitLab and Azure DevOps use their REST APIs with a token ([providers](docs/reference.md#providers-and-prerequisites)).
 - **QA.** `qa-run` always runs its tests, and a developer that stops on its PR asks the owner before the PR moves on.
 - **Dashboard.** The fleet directory is on by default and, on macOS, `talos ui --install-service` runs a stable copy of the program.
@@ -48,36 +48,34 @@ For specs that touch risky ground, list the areas in `pipeline.risk_areas` (for 
 
 ## Install
 
-Claude Code plugin (installs the required [agent-skills](https://github.com/addyosmani/agent-skills) plugin as a dependency):
-
-```
-/plugin marketplace add benmarte/talos
-/plugin install talos@talos
-```
-
-Any harness, or to share one copy across repos:
+Install the native program first, including for Claude Code. To build it from source:
 
 ```bash
 git clone https://github.com/benmarte/talos
 bash talos/install.sh --global     # installs to ~/.talos (re-run after git pull)
+export PATH="${TALOS_HOME:-$HOME/.talos}/bin:$PATH"
 ```
 
-`install.sh` builds native Talos from the checkout (it needs Go, the version in `go.mod` or newer) and runs its installer, which puts the program at `~/.talos/bin/talos`. Your settings and the scripts of an earlier install stay as they were. Running jobs keep the program they started with, and `install.sh --rollback` brings back the version the last update replaced ([details](docs/reference.md#install)).
+`install.sh` builds Talos with Go (the version in `go.mod` or newer). The global install puts the program at `~/.talos/bin/talos` by default. Add that directory to your shell's `PATH` for future sessions.
 
-Re-running `install.sh` also brings agent-skills to upstream's latest: the Claude plugin with `--global`, the repo's `.claude/skills` copies with a per-repo run (`--no-agent-skills` opts out; [what is overwritten](docs/reference.md#install)).
+**Upgrading from v0.29.0?** The installer backs up the files it changes, migrates recognized services and launch commands, removes unchanged scripts it can safely retire and reports anything left for you. It leaves your project settings and history in place. Use `talos install --rollback` to [restore the upgrade backup](docs/upgrade.md#rollback). To go back one native update instead, use `bash install.sh --rollback` ([details](docs/reference.md#install)).
 
-With `--global`, the re-run also refreshes the `talos` plugin itself: Claude Code runs a versioned copy of the plugin taken at install or update time, not the checkout, so `install.sh` updates that copy (`claude plugin update talos@talos`) after installing it. Restart open Claude Code sessions (or run `/reload-plugins`) to load it.
+Re-running `install.sh` also brings [agent-skills](https://github.com/addyosmani/agent-skills) to upstream's latest: the Claude plugin with `--global`, the repo's `.claude/skills` copies with a per-repo run (`--no-agent-skills` opts out; [what is overwritten](docs/reference.md#install)).
+
+With the Claude adapter, `--global` also installs and updates the `talos` plugin. To register the published plugin manually in Claude Code, run `/plugin marketplace add benmarte/talos`, then `/plugin install talos@talos`. Restart open sessions or run `/reload-plugins` after an update. See [plugin sources](docs/reference.md#developing-talos) if you use a development build.
 
 `install.sh` also ships the latest [TanStack Oracles](https://github.com/TanStack/oracles) skills: the package's `skills/` and `docs/` go to `<repo>/.claude/oracles/` (`--global`: `~/.talos/oracles/`), with pointer skills in `.claude/skills/` (`--global`: the Claude config's `skills/`) that read the repo's `node_modules` copy first and the vendored one otherwise. Your repo's `@tanstack/oracles` dependency is never added or upgraded. The developer and reviewer use the skills only in repos that depend on Oracles; `oracles-explore` and `oracles-setup` are operator-run. `--no-oracles` opts out; `TALOS_ORACLES_SOURCE=<dir>` replaces the npm fetch ([details](docs/reference.md#install)).
 
-Installing from source needs `bash`, `git` and Go (the `go.mod` version or newer). Native Talos, its dashboard and the default installer need no Python. The pipeline needs no tracker CLI: Talos calls the GitHub, GitLab and Azure DevOps APIs with a token, and `gh`, `glab` or `az` is only a login fallback. Some optional integrations still use one, such as `gh` with the `project` scope for a Projects v2 board. `python3` is needed only by the legacy Bash path (the shell scripts in `~/.talos/scripts`, such as `talos.sh`, and `TALOS_INSTALLER=bash`, which runs this checkout's shell installer rather than the v0.29.0 release), the external qualification harness in `qualification/` and this repository's own development tools; your project may need it for its own build or tests. Details: [Install and setup](docs/reference.md#install-and-setup). Upgrading: [from v0.29.0](docs/reference.md#upgrading-from-v0290), [from v0.28.0](docs/reference.md#upgrading-from-v0280), [from v0.27.0](docs/reference.md#upgrading-from-v0270), [from v0.26.0](docs/reference.md#upgrading-from-v0260), [from v0.25.0](docs/reference.md#upgrading-from-v0250), [from v0.24.0](docs/reference.md#upgrading-from-v0240), [from v0.23.0](docs/reference.md#upgrading-from-v0230), [from v0.22.2](docs/reference.md#upgrading-from-v0222), [from v0.22.1](docs/reference.md#upgrading-from-v0221), [from v0.22.0](docs/reference.md#upgrading-from-v0220), [from v0.21](docs/reference.md#upgrading-from-v021), [from v0.20](docs/reference.md#upgrading-from-v020), [from v0.19](docs/reference.md#upgrading-from-v019), [from v0.18](docs/reference.md#upgrading-from-v018).
+Installing from source needs `bash`, `git` and Go (the `go.mod` version or newer). Native Talos, its dashboard and the default installer need no Python. The pipeline needs no tracker CLI: Talos calls the GitHub, GitLab and Azure DevOps APIs with a token, and `gh`, `glab` or `az` is only a login fallback. Some optional features have their own requirements, such as a `gh` login for GitHub App setup. The external qualification harness, development tools and any retained v0.29.0 scripts can still need Python, as can your own tests. Details: [Install and setup](docs/reference.md#install-and-setup). Upgrading: [from v0.29.0](docs/reference.md#upgrading-from-v0290), [from v0.28.0](docs/reference.md#upgrading-from-v0280), [from v0.27.0](docs/reference.md#upgrading-from-v0270), [from v0.26.0](docs/reference.md#upgrading-from-v0260), [from v0.25.0](docs/reference.md#upgrading-from-v0250), [from v0.24.0](docs/reference.md#upgrading-from-v0240), [from v0.23.0](docs/reference.md#upgrading-from-v0230), [from v0.22.2](docs/reference.md#upgrading-from-v0222), [from v0.22.1](docs/reference.md#upgrading-from-v0221), [from v0.22.0](docs/reference.md#upgrading-from-v0220), [from v0.21](docs/reference.md#upgrading-from-v021), [from v0.20](docs/reference.md#upgrading-from-v020), [from v0.19](docs/reference.md#upgrading-from-v019), [from v0.18](docs/reference.md#upgrading-from-v018).
 
 ## Quickstart
 
 ```bash
-bash talos/install.sh /path/to/repo           # per-repo setup; then copy talos.pipeline.json.example (or run /talos:setup)
-talos bootstrap-labels                        # from inside the repo (needs install.sh --global): creates the pipeline:* labels
-gh issue edit 42 --add-label pipeline:ready   # queue an issue
+bash talos/install.sh /path/to/repo    # per-repo setup
+cd /path/to/repo
+# Copy talos.pipeline.json.example into talos.pipeline.json or run /talos:setup.
+talos bootstrap-labels                 # create the pipeline:* labels
+talos vcs label-issue 42 --add pipeline:ready
 ```
 
 Then, in Claude Code, inside the repo:
@@ -89,7 +87,7 @@ Then, in Claude Code, inside the repo:
 
 Without Claude Code: `talos run` (the same driver `/talos:pipeline` starts; `talos` is the installed program, `~/.talos/bin/talos`), or tell any agentic CLI `Read ~/.talos/skills/pipeline/SKILL.md and follow it`. A minimal config is `{ "base_branch": "main", "verify": ["npm test"] }`; every key is in the [config reference](docs/reference.md#config-key-reference). `talos run` also works from a Claude Code cloud session (claude.ai/code) on a GitHub repository, without the project board: [Running in a Claude Code cloud session](docs/reference.md#running-in-a-claude-code-cloud-session).
 
-To work several issues at once, give each driver its own checkout: mark each one with `touch <checkout>/.talos-lane-home` and start `talos run --lane auto` once per lane. Each driver claims a free checkout, and when none is marked free it creates a lane worktree on demand (up to `run.max_lanes`, default 4) and removes it again when the run is done. The merge queue lands their PRs one at a time. See [Multi-lane repos](docs/reference.md#multi-lane-repos). `talos_throughput.py report` measures completed engineering per hour, so lane counts can be compared ([Throughput trial](docs/reference.md#throughput-trial)). If several test suites at once overload the machine, `admission.verify_slots` (off by default) limits how many run at a time: [Limiting concurrent test runs](docs/reference.md#limiting-concurrent-test-runs).
+To work several issues at once, give each driver its own checkout: mark each one with `touch <checkout>/.talos-lane-home` and start `talos run --lane auto` once per lane. Each driver claims a free checkout, and when none is marked free it creates a lane worktree on demand (up to `run.max_lanes`, default 4) and removes it again when the run is done. The merge queue lands their PRs one at a time. See [Multi-lane repos](docs/reference.md#multi-lane-repos). `talos throughput report` measures completed engineering per hour, so lane counts can be compared ([Throughput trial](docs/reference.md#throughput-trial)). If several test suites at once overload the machine, `admission.verify_slots` (off by default) limits how many run at a time: [Limiting concurrent test runs](docs/reference.md#limiting-concurrent-test-runs).
 
 ## Repo guides: REVIEW.md and VERIFY.md
 
@@ -97,7 +95,7 @@ Two optional files on your base branch tell the stages what you know about the r
 
 ## Status line
 
-`install.sh --global` wires Claude Code's status line to `scripts/talos-status.sh` (an existing one is chained, shown above the Talos line, and `--statusline-undo` restores it), which reads the local events log (no network call, no model tokens):
+`install.sh --global` wires Claude Code's status line to `talos status --line` (an existing one is chained, shown above the Talos line, and `--statusline-undo` restores it), which reads the local events log (no network call, no model tokens):
 
 ```
 talos #7 stage: qa ●●●●◐○ 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗
@@ -105,7 +103,7 @@ talos #7 stage: qa ●●●●◐○ 3.41M · cache read 48.20M · profile: loc
 
 One dot per stage (validator, pm, developer, review, qa, merge): done, running, pending, then the tokens spent on the issue so far, then its cache reads, which are not part of that total (the part is absent when no run recorded them). The running (else first pending) stage is labelled `stage: <name>`, and `profile: <name>` names the profile this checkout resolves as plain text, so it shows with the links off too: `TALOS_PROFILE`, else the user file's `projects.<slug>.agents.profile`, else the repo file's `agents.profile`, else the user file's `agents.profile` (each layer replaces the one below; no profile resolved means no segment). The line ends with clickable [OSC 8](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) `dashboard ↗` (this project's page on the [served dashboard](#project-map)) and `board ↗` links, built offline. When no dashboard is running, the draw starts one — a detached `talos ui --no-open` that stays up until you stop it, one start at a time — and says `dashboard: starting` (or `dashboard ↗ starting`, already a link to the saved address, when one exists); the next draw links it, and the server keeps the port and token it bound, so that URL survives a restart. After `talos ui --stop` or the Fleet view's **Turn off dashboard** button the draw starts nothing and says `dashboard: stopped (talos ui)` until a plain `talos ui` starts it again. When a pinned `dashboard.port` ([Pinning the port](docs/reference.md#pinning-the-port)) is held by something else, the draw starts nothing and says `dashboard: port <N> busy` (#1296). `dashboard.autostart: false` turns the start off and leaves the plain `dashboard: talos ui` hint. `board` needs the optional `board.url` on GitHub (Azure DevOps and GitLab derive it), and `TALOS_STATUSLINE_LINKS=0` turns the links off and starts nothing. In a repo with a Talos config and no active issue it prints `talos idle` plus the links. `install.sh --global --harness antigravity,cursor,pi` wires the same line for Antigravity CLI, Cursor CLI and pi (an existing line is chained; `--statusline-undo --harness antigravity,cursor,pi` restores them, and `--statusline-undo` alone undoes Claude); for Codex, Gemini CLI, OpenCode and `generic` the installer prints a tmux `status-right` line and the manual command, and never edits `~/.tmux.conf`. After a cleared session or an LLM switch, run `/talos:pipeline` (or `talos run`) again: the work is resumed from GitHub labels, the PR and the events log, with no extra file to maintain. See [Hooks, events, spend and the status line](docs/reference.md#hooks-events-spend-and-the-status-line).
 
-A repository driven by hand from a Claude Code session (stage agents dispatched as subagents, no `talos run`) gets its tokens into the status line, the map and `cost` through the plugin's `SubagentStop` hook, or by running `pipeline-events.sh import-usage` over the session's transcripts; the map shows `not recorded`, never 0, when nothing was recorded (see [the events log](docs/reference.md#the-events-log)).
+A repository driven by hand from a Claude Code session (stage agents dispatched as subagents, no `talos run`) gets its tokens into the status line, the map and `cost` through the plugin's `SubagentStop` hook, or by running `talos events import-usage` over the session's transcripts; the map shows `not recorded`, never 0, when nothing was recorded (see [the events log](docs/reference.md#the-events-log)).
 
 `talos map` renders a one-page [project map](docs/reference.md#project-map) of the queue (the [Buzz plugin](docs/reference.md#buzz-plugin) shows every project and its map inside Buzz), `talos evidence prune` removes the QA evidence of finished PRs from the [`talos-evidence` branch](docs/reference.md#evidence-storage) in one commit, and `agents.claude_api_credits: true` lets claude stages on a Max or Team plan start on its [monthly API credits](docs/reference.md#monthly-api-credits).
 
@@ -166,7 +164,7 @@ Details are in [docs/reference.md](docs/reference.md#project-map).
 
    Every line should say `ok`: the public address meets the login page, the remote port refuses a request without a login, no write is accepted, the dashboard serves a page in time, the tunnel's rules are strict, and the tunnel is connected. `talos doctor` runs the same check.
 
-The address answers only while this machine is on and awake (on macOS, also logged in). `talos tunnel remove` undoes the setup and lists what is left to delete in Cloudflare. Details: [Remote access](docs/reference.md#remote-access-dashboardremote) and [`talos tunnel`](docs/reference.md#talossh-tunnel).
+The address answers only while this machine is on and awake (on macOS, also logged in). `talos tunnel remove` undoes the setup and lists what is left to delete in Cloudflare. Details: [Remote access](docs/reference.md#remote-access-dashboardremote) and [`talos tunnel`](docs/reference.md#talos-tunnel).
 
 ## Buzz plugin
 
@@ -180,7 +178,7 @@ If you use [Buzz](https://github.com/block/buzz-app), the Talos plugin shows the
 2. In Buzz, open **Settings → Plugins → Manage plugins → Load from folder**. Press ⌘⇧G, paste `~/.talos/buzz-plugin` and choose the folder.
 3. Approve the access review. It lists two things:
    - reading files (the Talos maps in `~/.talos/maps`);
-   - one process, `talos`, which runs `~/.talos/scripts/talos-buzz.sh`. That script can only redraw, refresh or forget a project's map, open a page of your local dashboard (starting `talos ui` when none runs), or open a link that map shows; it can't start a run.
+   - one process, `~/.talos/bin/talos buzz`. That verb can only redraw, refresh or forget a project's map, open a page of your local dashboard (starting `talos ui` when none runs), or open a link that map shows; it can't start a run.
 4. Open **Talos** in the sidebar.
 
 A project appears after Talos draws its map once: run `talos map` in the repo, or start a Talos run there.
@@ -189,7 +187,7 @@ A project appears after Talos draws its map once: run `talos map` in the repo, o
 
 - **Fleet view:** the page opens on the saved Fleet view. It is saved again whenever Talos draws a map.
 - **Cards:** when there is no usable `fleet.html`, you see one card per project instead: projects that need you come first, with the top three items (each opens its issue), then running projects.
-- **Project view:** click a project's **Dashboard** link on the Fleet view, or its card, to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with Talos's own `gh`, `az` or `glab` login. The page updates by itself when the read finishes. **Open in browser** opens the same map on the served dashboard in your browser.
+- **Project view:** click a project's **Dashboard** link on the Fleet view, or its card, to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with the project's configured provider credentials. The page updates by itself when the read finishes. **Open in browser** opens the same map on the served dashboard in your browser.
 - **Links:** on a project's map and the cards, issue and PR links open GitHub, Azure DevOps or GitLab; on the Fleet view they do nothing. Links to other Talos pages (Settings and the like) open the dashboard in your browser, and so does picking a profile from a project map's **Profile:** menu: the switch happens on the served dashboard. The range and group chips switch panels inside Buzz.
 - **Theme:** the plugin follows Buzz's light or dark theme.
 
@@ -231,9 +229,9 @@ An unknown profile name stops the run instead of silently using another one. Whe
 - [Browser and unverifiable criteria](docs/reference.md#browser-and-unverifiable-criteria): visual checks are optional. A prose criterion QA cannot check is listed under "Needs a human" instead of failing (`qa.unverifiable`), and `qa.browser: playwright` gives the Claude runner's developer, QA and designer stages a headless browser (`install.sh --with-browser` pre-installs Chromium).
 - [Evidence storage](docs/reference.md#evidence-storage): QA's e2e screenshots and videos (`verify.e2e_artifacts`) live on the `talos-evidence` branch of your repository on every provider; how it grows and how to clean it up.
 - [Critical browser journeys](docs/reference.md#verify-once-qa-trusts-ci): list your critical flows' spec paths in the repo's `tests.e2e_journeys`, and other user-facing changes add no permanent browser spec; QA's recorded walkthrough proves them.
-- [Test budget](docs/reference.md#verify-once-qa-trusts-ci): on by default with the repo's `tests.budget.*` rules — a 3x test/prod line limit once a PR adds more than 100 test lines (`free_test_lines`) and no ticket-named test files; ticket-named functions and new-browser-specs-only-for-journeys stay opt-in. `talos run` sends an over-budget PR back to the developer once, then blocks it, with no LLM call; the developer checks the same limit locally with `pipeline-criteria.sh test-budget --branch` before opening the PR; `tests.budget.override_label` plus a `tests-justified: <reason>` comment skips it.
+- [Test budget](docs/reference.md#verify-once-qa-trusts-ci): on by default with the repo's `tests.budget.*` rules — a 3x test/prod line limit once a PR adds more than 100 test lines (`free_test_lines`) and no ticket-named test files; ticket-named functions and new-browser-specs-only-for-journeys stay opt-in. `talos run` sends an over-budget PR back to the developer once, then blocks it, with no LLM call; the developer checks the same limit locally with `talos criteria test-budget --branch` before opening the PR; `tests.budget.override_label` plus a `tests-justified: <reason>` comment skips it.
 - [Test-suite audit](docs/reference.md#commands-to-run-by-hand): `talos test-audit` reports the bloat your own suite has grown — the test/prod line totals, every test file and test function named after a ticket, and the file in the same directory each one folds into (or a proposed new one) — and `--file-issues` files the folds as unlabeled cleanup issues, so nothing starts a run you did not ask for. The reviewer's `test-footprint` check reads one PR's diff; this reads the whole tree.
-- [Where runs lose time](docs/reference.md#where-runs-lose-time): `talos retro` reports, from the records Talos already keeps, merged PRs and fix rounds, each review gate's blocks and first-pass rate, stop reasons, tokens and duration per stage and model, and blocking findings by cause (from the developer's `FINDING` markers), with the issues behind each figure; the report itself uses no model, no network and no writes. Once a filed proposal's change has merged and 10 more merges have landed, the same command also says whether its figure got better or worse and files a revert proposal for worse ([Comparing a landed proposal](docs/reference.md#comparing-a-landed-proposal)); `retro.every_merges: N` has `talos run` do it every N merges. With the repo's `retro.propose: true`, `talos.sh retro --propose` asks a model for at most three improvement proposals from that report, drops any whose cause, figure or cited issues do not check out in code, and files the rest as unlabeled issues for you to approve or close ([Retro proposals](docs/reference.md#retro-proposals)); `--dry-run` files nothing.
+- [Where runs lose time](docs/reference.md#where-runs-lose-time): `talos retro` reports, from the records Talos already keeps, merged PRs and fix rounds, each review gate's blocks and first-pass rate, stop reasons, tokens and duration per stage and model, and blocking findings by cause (from the developer's `FINDING` markers), with the issues behind each figure; the report itself uses no model, no network and no writes. Once a filed proposal's change has merged and 10 more merges have landed, the same command also says whether its figure got better or worse and files a revert proposal for worse ([Comparing a landed proposal](docs/reference.md#comparing-a-landed-proposal)); `retro.every_merges: N` has `talos run` do it every N merges. With the repo's `retro.propose: true`, `talos retro --propose` asks a model for at most three improvement proposals from that report, drops any whose cause, figure or cited issues do not check out in code, and files the rest as unlabeled issues for you to approve or close ([Retro proposals](docs/reference.md#retro-proposals)); `--dry-run` files nothing.
 - [The bench suite](docs/reference.md#the-bench-suite): `talos bench --suite <file>` replays a suite's tasks at pinned commits under each configuration in throwaway worktrees and prints one comparison table, so a profile, prompt or routing change is measured on the same task; it is on demand only and touches neither the queue nor the events log.
 - [Scorers](docs/reference.md#scorers): an independent LLM judge grades a completed stage against a `scorers/<slug>/` rubric, advisory only (`talos score <issue> [--role R] [--scorer S]`); a scored run logs one `scorer` event and `cost --summary` prints the mean score per stage profile.
 - [CHANGELOG.md](CHANGELOG.md): one line per change.

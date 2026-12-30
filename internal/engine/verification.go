@@ -216,8 +216,7 @@ func (e *Engine) Verify(ctx context.Context, o VerifyOptions, stdout, stderr io.
 	})
 	fmt.Fprintf(stderr, "talos:verify issue=%s worktree=%s\n", o.Issue, o.Worktree)
 	if why := criteria.VerifyRefusal(o.Role, o.All, len(o.Command) != 0); why != "" {
-		why = strings.ReplaceAll(why, "pipeline-verify.sh", "talos verify")
-		fmt.Fprintln(stderr, strings.ReplaceAll(why, "pipeline-verify:", "talos verify:"))
+		fmt.Fprintln(stderr, why)
 		return 2
 	}
 	if o.Role != "" {

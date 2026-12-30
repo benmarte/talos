@@ -217,7 +217,7 @@ func (g *gating) budget(ctx context.Context) error {
 // refuse is the block of a round the attempt ledger did not take.
 func (g *gating) refuse(ctx context.Context, verb, text string) error {
 	g.blockLabels(ctx, g.a.Issue, g.a.PR)
-	reason, by := "record-failed", "scripts/pipeline-vcs.sh:"+verb+" exited non-zero (interpreted)"
+	reason, by := "record-failed", "talos vcs "+verb+" exited non-zero (interpreted)"
 	for _, key := range []string{"max_total_dispatches", "max_fix_attempts", "max_conflict_rounds"} {
 		if strings.Contains(text, key) {
 			reason, by = strings.ReplaceAll(key, "_", "-"), "talos.pipeline.json:limits."+key+" (explicit)"

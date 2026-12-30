@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"os"
 	"os/exec"
@@ -19,12 +18,14 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/benmarte/talos/internal/install"
 )
 
 const (
-	uiLabel       = "dev.talos.ui"
-	uiUnit        = "talos-ui.service"
-	uiServicePath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	uiLabel       = install.DashboardLabel
+	uiUnit        = install.DashboardUnit
+	uiServicePath = install.ServicePath
 	// uiCopy is the dashboard's own program on macOS, beside the CLI in
 	// TALOS_HOME/bin: one path that only `ui --install-service` changes.
 	uiCopy     = "talos-ui"
@@ -192,53 +193,10 @@ func (s uiService) run(ctx context.Context, args ...string) error {
 	return err
 }
 
+// The text lives in internal/install, which the upgrade from v0.29.0 also
+// writes, so both produce and recognize the same unit.
 func (s uiService) contents(exe string) []byte {
-	log := filepath.Join(s.home, "logs/ui.log")
-	fleetKey, fleetLine := "", ""
-	if s.fleet != "" {
-		fleetKey = "<key>TALOS_FLEET_DIR</key><string>" + html.EscapeString(s.fleet) + "</string>"
-	}
-	if s.domain != "" {
-		return fmt.Appendf(nil, `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>Label</key><string>%s</string>
-<key>ProgramArguments</key><array><string>%s</string><string>ui</string><string>--no-open</string><string>--service</string></array>
-<key>WorkingDirectory</key><string>/</string>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>TALOS_HOME</key><string>%s</string>%s</dict>
-<key>RunAtLoad</key><true/>
-<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-<key>Umask</key><integer>63</integer>
-<key>StandardOutPath</key><string>%s</string>
-<key>StandardErrorPath</key><string>%s</string>
-</dict></plist>
-`, uiLabel, html.EscapeString(exe), uiServicePath, html.EscapeString(s.home), fleetKey, html.EscapeString(log), html.EscapeString(log))
-	}
-	quote := func(value string) string { return strconv.Quote(strings.ReplaceAll(value, "%", "%%")) }
-	if s.fleet != "" {
-		fleetLine = "Environment=" + quote("TALOS_FLEET_DIR="+s.fleet) + "\n"
-	}
-	command := quote(exe)
-	if strings.Contains(exe, "$") {
-		command = ":" + command // Disable systemd environment expansion for this command.
-	}
-	log = strings.ReplaceAll(log, "%", "%%")
-	return fmt.Appendf(nil, `[Unit]
-Description=Talos dashboard (talos ui)
-
-[Service]
-Type=simple
-WorkingDirectory=/
-Environment="PATH=%s"
-Environment=%s
-%sExecStart=%s ui --no-open --service
-Restart=on-failure
-UMask=0077
-StandardOutput=append:%s
-StandardError=append:%s
-
-[Install]
-WantedBy=default.target
-`, uiServicePath, quote("TALOS_HOME="+s.home), fleetLine, command, log, log)
+	return install.DashboardService(s.domain != "", exe, s.home, s.fleet)
 }
 
 // A matching filename or label isn't ownership. Permit a moved/upgraded

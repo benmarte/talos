@@ -279,61 +279,98 @@ func (h statusHook) removeWrapper() error {
 	return os.Remove(h.legacy)
 }
 
-func (h statusHook) update() error {
-	raw, mode, err := readStatusFile(h.settings)
-	if err != nil {
-		return err
-	}
-	doc, sl := statusJSON{}, statusJSON{}
-	var ok bool
-	if raw != nil {
-		if doc, ok = parseStatusObject(raw); !ok {
-			return fmt.Errorf("%s is not an unambiguous JSON object, left unchanged", h.settings)
-		}
-	}
+// statusState is what update read and checked before writing anything.
+type statusState struct {
+	doc, sl   statusJSON
+	mode      os.FileMode
+	cmd, kind string
+	backup    []byte
+	original  string // user command the chain will run
+	own       string // Talos command a legacy wrapper saved instead
+}
+
+// inspect checks the settings, wrapper and saved command before a write.
+// Migration also uses this plan to decide what still depends on the scripts.
+func (h statusHook) inspect(doc statusJSON, mode os.FileMode) (statusState, error) {
+	var s statusState
+	sl := statusJSON{}
 	old := doc["statusLine"]
 	if old != nil {
 		sl, _ = parseStatusObject(old)
 	}
 	cmd := hookCommand(sl)
 	if old != nil && cmd == "" {
-		return fmt.Errorf("%s has a statusLine without a usable command, left unchanged", h.settings)
+		return s, fmt.Errorf("%s has a statusLine without a usable command, left unchanged", h.settings)
 	}
 	kind := h.classify(cmd)
 	if kind == "reserved" {
-		return errors.New("not the Talos wrapper for this installation; left unchanged")
+		return s, errors.New("not the Talos wrapper for this installation; left unchanged")
 	}
 	if kind == "legacy" || kind == "foreign" && !h.Undo {
 		wrapper, _, err := readStatusFile(h.legacy)
 		if err != nil {
-			return err
+			return s, err
 		}
 		if wrapper != nil && !bytes.HasPrefix(wrapper, []byte(legacyWrapper)) {
-			return fmt.Errorf("%s is not a Talos wrapper; left unchanged", h.legacy)
+			return s, fmt.Errorf("%s is not a Talos wrapper; left unchanged", h.legacy)
 		}
 	}
-	var backup []byte
+	s = statusState{doc: doc, sl: sl, mode: mode, cmd: cmd, kind: kind}
 	if kind == "chain" || kind == "legacy" || kind == "foreign" && !h.Undo {
-		var perm os.FileMode
-		backup, perm, err = readStatusFile(h.backup)
+		backup, perm, err := readStatusFile(h.backup)
 		if err != nil {
-			return err
+			return s, err
 		}
 		if backup != nil && perm&0077 != 0 {
-			return fmt.Errorf("%s must be private", h.backup)
+			return s, fmt.Errorf("%s must be private", h.backup)
 		}
 		if id, _ := h.chained(cmd); kind == "chain" && backup != nil && id != digest(backup) {
-			return fmt.Errorf("backup %s has changed; left unchanged", h.backup)
+			return s, fmt.Errorf("backup %s has changed; left unchanged", h.backup)
+		}
+		s.backup = backup
+		if !h.Undo && kind != "foreign" {
+			s.original = h.original(backup)
+			if kind == "legacy" && s.original == "" {
+				s.own = h.ownCommand(backup)
+			}
+			if s.original == "" && s.own == "" {
+				return s, fmt.Errorf("backup %s is missing or not usable; left unchanged", h.backup)
+			}
 		}
 	}
+	return s, nil
+}
+
+func (h statusHook) update() error {
+	raw, mode, err := readStatusFile(h.settings)
+	if err != nil {
+		return err
+	}
+	doc := statusJSON{}
+	if raw != nil {
+		var ok bool
+		if doc, ok = parseStatusObject(raw); !ok {
+			return fmt.Errorf("%s is not an unambiguous JSON object, left unchanged", h.settings)
+		}
+	}
+	s, err := h.inspect(doc, mode)
+	if err != nil {
+		return err
+	}
+	return h.apply(s)
+}
+
+func (h statusHook) apply(s statusState) error {
+	var err error
+	kind := s.kind
 	if h.Undo {
 		if kind == "none" || kind == "foreign" {
 			statusNotice(h.Out, "%s: nothing to undo", h.settings)
 			return nil
 		}
-		err = h.restore(doc, mode, cmd, backup)
+		err = h.restore(s.doc, s.mode, s.cmd, s.backup)
 	} else {
-		err = h.wire(doc, mode, sl, kind, cmd, backup)
+		err = h.wire(s)
 	}
 	if err != nil {
 		return err
@@ -368,9 +405,10 @@ func (h statusHook) restore(doc statusJSON, mode os.FileMode, cmd string, backup
 	return nil
 }
 
-func (h statusHook) wire(doc statusJSON, mode os.FileMode, sl statusJSON, kind, cmd string, backup []byte) error {
+func (h statusHook) wire(s statusState) error {
+	doc, sl, mode, cmd, kind, backup := s.doc, s.sl, s.mode, s.cmd, s.kind, s.backup
 	old := doc["statusLine"]
-	next, own := h.direct(), ""
+	next, own := h.direct(), s.own
 	switch kind {
 	case "foreign":
 		if backup != nil && !bytes.Equal(backup, old) {
@@ -378,16 +416,9 @@ func (h statusHook) wire(doc statusJSON, mode os.FileMode, sl statusJSON, kind, 
 		}
 		next = h.chain(digest(old))
 	case "chain", "legacy":
-		if kind == "legacy" {
-			own = h.ownCommand(backup)
+		if s.original != "" {
+			next = h.chain(digest(backup))
 		}
-		if own != "" {
-			break
-		}
-		if h.original(backup) == "" {
-			return fmt.Errorf("backup %s is missing or not usable; left unchanged", h.backup)
-		}
-		next = h.chain(digest(backup))
 	}
 	if cmd == next && (h.slot != "antigravity" || string(sl["stack_with_default"]) == "true") {
 		statusNotice(h.Out, "skip (already wired): %s statusLine", h.settings)

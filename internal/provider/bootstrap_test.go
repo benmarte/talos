@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/benmarte/talos/internal/release029"
 )
 
 type labelHost func(*http.Request) (int, string)
@@ -57,11 +59,10 @@ func echo(l label) string {
 	return string(data)
 }
 
+// The labels are the public contract of v0.29.0, whose list lived in its
+// pipeline-contract.sh: bootstrap-labels must create exactly those.
 func TestPipelineLabelsMatchContract(t *testing.T) {
-	data, err := os.ReadFile("../../scripts/pipeline-contract.sh")
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("the public contract script is not in this tree")
-	}
+	data, err := os.ReadFile(filepath.Join(release029.Scripts(t), "pipeline-contract.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}

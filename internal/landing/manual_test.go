@@ -96,6 +96,10 @@ func TestManualRejectsUnverifiedEffects(t *testing.T) {
 		{"no trusted author", func(w *world) { w.fail("current-user", 3, "", "") }},
 		{"bad thread", func(w *world) { w.set("read-comments", `{}`) }},
 		{"closing uncertain", func(w *world) { w.fail("pr-closes-issue", 2, "closes", "") }},
+		{"closed but unlinked", func(w *world) {
+			w.set("view-issue", `{"state":"closed","labels":[]}`)
+			w.set("pr-closes-issue", "part-of")
+		}},
 		{"invalid batch", func(w *world) { w.set("batch-members", "10\n10") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

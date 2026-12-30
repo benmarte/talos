@@ -137,7 +137,7 @@ func (c *call) assigneeWanted(verb string) (string, bool) {
 }
 
 func unrouted(n string) string {
-	return fmt.Sprintf("; Talos routes only assigned issues, so #%s will not route until it is assigned (or run: talos.sh claim %s)", n, n)
+	return fmt.Sprintf("; Talos routes only assigned issues, so #%s will not route until it is assigned (or run: talos claim %s)", n, n)
 }
 
 func holds(names []string, want string) bool {
@@ -2340,7 +2340,7 @@ func (c *call) waitFlag() bool {
 		seconds, err := strconv.Atoi(value)
 		if !numeric(value) || len(value) > 4 || err != nil || seconds > 3600 {
 			c.say("pipeline-vcs: pr-checks-required: --wait needs <seconds>, digits, at most 3600")
-			c.say("Usage: pipeline-vcs.sh pr-checks-required <n> [--wait <seconds>]")
+			c.say("Usage: talos vcs pr-checks-required <n> [--wait <seconds>]")
 			return false
 		}
 	}

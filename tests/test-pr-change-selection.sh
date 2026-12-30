@@ -162,10 +162,11 @@ assert_exit_code 1 "$rc" "AC5 unsafe names cannot inject a job output"
 assert_eq "" "$out" "AC5 no partial plan on failure"
 
 # ── AC6: every other --for rule is unchanged ─────────────────────────────────
-expected6="$( (cd "$TALOS_ROOT/tests" && { ls test-next*.sh 2>/dev/null; grep -lF -- 'pipeline-next.py' test-*.sh; }) | LC_ALL=C sort -u)"
-out="$(bash "$REAL_RUN_TESTS" --for scripts/pipeline-next.py --strict --list 2>/dev/null)"; rc=$?
-assert_exit_code 0 "$rc" "AC6 --for scripts/pipeline-next.py --strict --list exits 0"
-assert_eq "$expected6" "$out" "AC6 --for scripts/pipeline-next.py --strict --list selects the convention and referencing files"
+expected6="$( (cd "$TALOS_ROOT/tests" && grep -lF -- 'internal/config/defaults.tsv' test-*.sh) | LC_ALL=C sort -u)"
+case "$expected6" in *test-docs-config-table.sh*) ;; *) fail "AC6 test-docs-config-table.sh names internal/config/defaults.tsv" ;; esac
+out="$(bash "$REAL_RUN_TESTS" --for internal/config/defaults.tsv --strict --list 2>/dev/null)"; rc=$?
+assert_exit_code 0 "$rc" "AC6 --for internal/config/defaults.tsv --strict --list exits 0"
+assert_eq "$expected6" "$out" "AC6 --for internal/config/defaults.tsv --strict --list selects the tests that name it"
 list_for --for tests/helpers.sh
 assert_eq "$all_count" "$(count_lines "$out")" "AC6 tests/helpers.sh still runs the full suite"
 list_for --for agents/developer.md

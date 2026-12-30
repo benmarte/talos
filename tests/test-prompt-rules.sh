@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # The first-line verdict contract (#518): every verdict-word role profile states
-# that its final message starts with the verdict word. `talos.sh run` derives a
-# stage's verdict from that line, so the contract is script-enforced. (The QA /
+# that its final message starts with the verdict word. `talos run` derives a
+# stage's verdict from that line, so the contract is code-enforced. (The QA /
 # reviewer / security "targeted tests only" prose pins of #257 were dropped as
 # prose-only, #556.)
 set -u
 . "$(dirname "$0")/helpers.sh"
 
 # ── #518 AC1: the verdict-first final message in every verdict-word profile ───
-# `talos.sh run` derives a stage's verdict with `_run_verdict` (scripts/talos.sh):
+# `talos run` derives a stage's verdict (internal/engine) from
 # the first line whose first word is `<WORD>:`, WORD on that role's own verdict
 # list. A profile that says only "verdict + key findings" lets a weak local model
 # answer with labels/comments narration and no parseable line -- the dogfood

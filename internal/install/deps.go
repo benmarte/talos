@@ -151,6 +151,9 @@ func sharedDir(dir string) error {
 	if err := sharedDir(filepath.Dir(dir)); err != nil {
 		return err
 	}
+	if err := guard.save(dir); err != nil {
+		return err
+	}
 	if err := os.Mkdir(dir, 0777); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}

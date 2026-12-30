@@ -62,9 +62,9 @@ func (e *Engine) Guards(ctx context.Context) []string {
 func VerifyRefusal(role string, all, hasCommand bool) string {
 	switch {
 	case all && hasCommand:
-		return "pipeline-verify: --all runs the verify: list and takes no -- <cmd>"
+		return "talos verify: --all runs the verify: list and takes no -- <cmd>"
 	case role == "qa" && !all && !hasCommand:
-		return "pipeline-verify: the qa stage needs a command: pipeline-verify.sh ... -- bash tests/run-tests.sh --changed origin/<base> --strict (--all runs the full verify: list)"
+		return "talos verify: the qa stage needs a command: talos verify ... -- bash tests/run-tests.sh --changed origin/<base> --strict (--all runs the full verify: list)"
 	}
 	return ""
 }
@@ -476,7 +476,7 @@ func CleanupIssue(g FoldGroup) (title, body string) {
 		lead = "Fold each file into the feature file you pick for it, one test per behaviour:"
 		tests = "\n"
 	}
-	body = "The test-suite audit (`talos.sh test-audit`) " + intro + "\n\n" + lead + "\n" +
+	body = "The test-suite audit (`talos test-audit`) " + intro + "\n\n" + lead + "\n" +
 		"- " + strings.Join(g.Files, "\n- ") + "\n" + tests +
 		"- [ ] AC1 (prose: every folded case still runs, under a behaviour name that carries no ticket number)\n" +
 		"- [ ] AC2 (prose: each folded case still fails when its behaviour is broken -- one positive control per case, listed in the PR)\n" +

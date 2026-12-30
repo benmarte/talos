@@ -175,7 +175,7 @@ def edge(side, port, signer):
 
 
 @contextlib.contextmanager
-def side(name, root, binary, signer):
+def side(name, root, binary, oracle, signer):
     native, writes, remote = SIDES[name]
     box = root / name
     program = (binary if writes else read_only(binary, box)) if native else None
@@ -184,7 +184,7 @@ def side(name, root, binary, signer):
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             settings = dict(signer.settings, port=probe.getsockname()[1])
-    with parity.serve(box, program, settings) as url:
+    with parity.serve(box, program, oracle, settings) as url:
         live = add_run(box)
         try:
             if remote:
@@ -223,8 +223,9 @@ def serve(binary, folder):
     try:
         with tempfile.TemporaryDirectory(prefix='talos-ui-view-') as scratch, contextlib.ExitStack() as stack:
             root = Path(scratch).resolve()
+            oracle = parity.release(root)
             signer = Signer(root)
-            links = {name: stack.enter_context(side(name, root, binary, signer)) for name in SIDES}
+            links = {name: stack.enter_context(side(name, root, binary, oracle, signer)) for name in SIDES}
             parity.put(folder / 'bookmarks', json.dumps(dict(links, root=str(root))))
             attend(folder, root)
             for name in SIDES:

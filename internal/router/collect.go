@@ -645,7 +645,7 @@ func (r *Reads) Collect(ctx context.Context, o CollectOptions) (*State, error) {
 		}
 	}
 	if len(talos) == 0 {
-		return nil, &CollectError{Message: "no Talos label list (pipeline-contract.sh missing or empty)"}
+		return nil, &CollectError{Message: "no Talos label list (CollectOptions.TalosLabels is empty)"}
 	}
 	var prefixes []string
 	for _, x := range o.BranchPrefixes {
@@ -654,7 +654,7 @@ func (r *Reads) Collect(ctx context.Context, o CollectOptions) (*State, error) {
 		}
 	}
 	if len(prefixes) == 0 {
-		return nil, &CollectError{Message: "no branch prefix list (pipeline-contract.sh missing or empty)"}
+		return nil, &CollectError{Message: "no branch prefix list (CollectOptions.BranchPrefixes has no valid prefix)"}
 	}
 	branch := regexp.MustCompile(`\A(?:` + strings.Join(prefixes, "|") + `)/issue-([0-9]{1,9})(?:-|\z)`)
 

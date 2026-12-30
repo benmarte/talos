@@ -1805,7 +1805,7 @@ func (h Handoff) entry(r *handRecord) []string {
 
 func (h Handoff) render(records []handRecord) string {
 	out := []string{"# Talos run status", "",
-		"What each `talos.sh run` of this repository last did, as of " + clockText(time.Now().Unix()) + ".",
+		"What each `talos run` of this repository last did, as of " + clockText(time.Now().Unix()) + ".",
 		"It approves nothing: a resumed run reads the real state again. To check which runs are still alive:", "",
 		"    " + h.command([]string{"--handoff"})}
 	var running, away, ended []handRecord

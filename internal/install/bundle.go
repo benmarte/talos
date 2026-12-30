@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,36 +19,20 @@ import (
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Only shipped playbooks go through this translation. Issue text, user role
-// overrides and configured commands are never rewritten.
-func nativePlaybook(text, program string) string {
-	if i := strings.Index(text, "**Script location:**"); i >= 0 {
-		if j := strings.Index(text[i:], "**Refs.**"); j >= 0 {
-			text = text[:i] + text[i+j:]
-		} else if j := strings.Index(text[i:], "\n---\n"); j >= 0 {
-			text = text[:i] + text[i+j:]
-		}
-	}
-	if i := strings.Index(text, "Wire only when `<scripts>`"); i >= 0 {
-		if j := strings.Index(text[i:], "\n\n"); j >= 0 {
-			text = text[:i] + "Wire only the installed Talos executable, never a copy from a repository." + text[i+j:]
-		}
-	}
+// repoProgram is how the shipped skills name the installed program.
+const repoProgram = `"${TALOS_HOME:-$HOME/.talos}/bin/talos"`
+
+// The embedded prompt renderer resolves these command placeholders when
+// dispatching a stage. Copies distributed to plugins must work on their own.
+func installedPrompt(text, program string) string {
 	run := shellQuote(program)
-	pairs := []string{
-		"`scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`)", "Use the installed Talos executable below",
-		"`scripts/` is the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`)", "Use the installed Talos executable below",
-		`bash "<scripts>/talos-statusline.sh"`, run + " statusline", ` "<scripts>"`, "",
-		`bash <scripts>/talos-statusline.sh`, run + " statusline", `bash <talos-checkout>/install.sh`, run + " install",
-		"with `<scripts>` the directory resolved at the top, made absolute", "use the installed executable",
-		"scripts/pipeline-defaults.sh", run + " config --show",
-	}
-	for _, entry := range [][2]string{{"talos", ""}, {"install", " install"}, {"pipeline-agent", " agents"}, {"pipeline-config", " config"}, {"pipeline-status", " board"}, {"talos-statusline", " statusline"}, {"bootstrap-board", " bootstrap-board"}, {"bootstrap-labels", " bootstrap-labels"}, {"pipeline-draft-check", " draft-check"}, {"pipeline-criteria", " criteria"}, {"pipeline-vcs", " vcs"}, {"pipeline-notify", " notify"}, {"pipeline-verify", " verify"}, {"pipeline-hooks", " hooks"}, {"pipeline-mergebase", " mergebase"}, {"pipeline-worktree", " worktree"}, {"pipeline-instructions", " instructions"}, {"pipeline-events", " events"}} {
-		for _, prefix := range []string{"bash scripts/", "bash ", "scripts/", ""} {
-			pairs = append(pairs, prefix+entry[0]+".sh", run+entry[1])
-		}
-	}
-	return strings.NewReplacer(pairs...).Replace(text)
+	return strings.NewReplacer(
+		"bash <Talos scripts dir>/pipeline-vcs.sh", run+" vcs",
+		"bash {{SCRIPTS_DIR}}/pipeline-vcs.sh", run+" vcs",
+		"bash {{SCRIPTS_DIR}}/pipeline-verify.sh", run+" verify",
+		"pipeline-vcs.sh", run+" vcs",
+		"pipeline-verify.sh", run+" verify",
+	).Replace(text)
 }
 
 // ShellScripts reports whether home still holds the shell scripts of v0.29.0 or
@@ -63,10 +48,29 @@ func regularFile(path string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
+// legacyRoles holds the role files of v0.29.0, byte for byte, under
+// legacy029/agents. The scripts that release left in a home were written and
+// permitted for these texts; the repository's own profiles name the native
+// program, which those scripts' rules refuse.
+//
+//go:embed legacy029/agents/*.md
+var legacyRoles embed.FS
+
+// legacyRole is v0.29.0's text of a role file ("agents/<role>.md"), or false
+// for a role that release did not have.
+func legacyRole(name string) ([]byte, bool, error) {
+	data, err := fs.ReadFile(legacyRoles, "legacy029/"+name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	return data, err == nil, err
+}
+
 // shellRole leaves a role file to the scripts that read it. Their permission
 // rules allow the scripts and not the native program, so a stage given the
 // native text could carry out none of its commands. Only a copy that an earlier
-// native install put there is replaced, by the text the scripts shipped with.
+// native install put there is replaced, by the text the scripts shipped with
+// (shipped, v0.29.0's).
 func (o Options) shellRole(name string, shipped, native []byte, last string) error {
 	file := filepath.Join(o.Home, name)
 	data, st, err := readInstruction(file)
@@ -124,21 +128,51 @@ func (o Options) render(name string, data []byte) (string, []byte, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		data = bytes.ReplaceAll(data, []byte("talos.sh map"), []byte("talos map"))
 		data = bytes.ReplaceAll(data, []byte(`"__TALOS_HOME__"`), home)
 	case "hooks/hooks.json":
-		original, _ := json.Marshal(`"${CLAUDE_PLUGIN_ROOT}/scripts/talos-usage-hook.sh"`)
 		cmd, _ := json.Marshal(shellQuote(o.Executable) + " usage-hook")
-		if bytes.Count(data, original) != 1 {
+		var original []byte
+		for _, command := range usageHookCommands {
+			quoted := jsonText(command)
+			switch n := bytes.Count(data, quoted); {
+			case n > 1 || n == 1 && original != nil:
+				return "", nil, errors.New("invalid usage hook manifest")
+			case n == 1:
+				original = quoted
+			}
+		}
+		if original == nil {
 			return "", nil, errors.New("invalid usage hook manifest")
 		}
 		data = bytes.Replace(data, original, cmd, 1)
 	default:
 		if strings.HasPrefix(name, "skills/") || strings.HasPrefix(name, "agents/") {
-			data = []byte(nativePlaybook(string(data), o.Executable))
+			data = bytes.ReplaceAll(data, []byte(repoProgram), []byte(shellQuote(o.Executable)))
+		} else if strings.HasPrefix(name, "templates/prompts/") {
+			data = []byte(installedPrompt(string(data), o.Executable))
 		}
 	}
 	return name, data, nil
+}
+
+// usageHookCommands are the SubagentStop commands a plugin's hooks.json may
+// hold: the repository's, which runs the program installed in TALOS_HOME so a
+// plugin loaded straight from a checkout records usage too, and v0.29.0's,
+// which ran a script that is gone. The installed plugin runs this install's
+// program directly instead.
+var usageHookCommands = [...]string{
+	`p="${TALOS_HOME:-$HOME/.talos}/bin/talos"; [ "${TALOS_USAGE_HOOK:-1}" = 0 ] || { [ -f "$p" ] && [ -x "$p" ] && "$p" usage-hook > /dev/null; }; exit 0`,
+	`"${CLAUDE_PLUGIN_ROOT}/scripts/talos-usage-hook.sh"`,
+}
+
+// jsonText is s as a JSON string the way hooks.json writes it, with < > and &
+// left as they are.
+func jsonText(s string) []byte {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 func digest(data []byte) string { v := sha256.Sum256(data); return hex.EncodeToString(v[:]) }
@@ -231,7 +265,7 @@ func (o Options) bundle(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			shipped := data
+			sourceData := data
 			name, data, err = o.render(name, data)
 			if err != nil {
 				return err
@@ -248,8 +282,24 @@ func (o Options) bundle(ctx context.Context) error {
 			if pluginOnly {
 				return nil
 			}
+			if shell && strings.HasPrefix(name, "templates/prompts/") {
+				// The plugin above always uses native commands. A deferred
+				// shell migration still needs its own renderer's placeholders.
+				return put(name, sourceData)
+			}
 			if shell && strings.HasPrefix(name, "agents/") {
-				return o.shellRole(name, shipped, data, previous[name])
+				legacy, ok, err := legacyRole(name)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					// v0.29.0's scripts never dispatch a role it did not
+					// have, and the native program reads its profiles from
+					// the plugin while they remain: home/agents keeps
+					// whatever it holds until the scripts are gone.
+					return nil
+				}
+				return o.shellRole(name, legacy, data, previous[name])
 			}
 			return put(name, data)
 		})
@@ -283,7 +333,7 @@ func (o Options) bundle(ctx context.Context) error {
 		if err != nil || digest(raw) != hash {
 			continue
 		}
-		if err := os.Remove(path); err != nil {
+		if err := removeFile(path); err != nil {
 			return fmt.Errorf("obsolete asset %s: %w", name, err)
 		}
 	}

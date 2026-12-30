@@ -16,6 +16,7 @@ import (
 	"github.com/benmarte/talos"
 	"github.com/benmarte/talos/internal/dashboard"
 	"github.com/benmarte/talos/internal/install"
+	"github.com/benmarte/talos/internal/release029"
 )
 
 // A home without a user file is complete: neither installer writes one. The
@@ -153,7 +154,9 @@ func TestAgentsProfileBesideTheShellScripts(t *testing.T) {
 
 // The scripts of v0.29.0 that stay in the home after a native install give an
 // agent the same words and the same permissions as before it: nothing asks for
-// a program that their rules do not allow.
+// a program that their rules do not allow. The native install over v0.29.0 is
+// the upgrade, which keeps the scripts whole only while something still calls
+// them, here an alias in the user's .bashrc.
 func TestShellScriptsAfterANativeInstall(t *testing.T) {
 	root := t.TempDir()
 	home, project, bin := filepath.Join(root, "home"), filepath.Join(root, "project"), filepath.Join(root, "bin")
@@ -164,7 +167,14 @@ func TestShellScriptsAfterANativeInstall(t *testing.T) {
 	}
 	talosHome := filepath.Join(home, ".talos")
 	for _, name := range []string{"scripts", "agents", "templates"} {
-		if err := os.CopyFS(filepath.Join(talosHome, name), os.DirFS(filepath.Join("../..", name))); err != nil {
+		// The scripts and role files as the release installed them (the
+		// repository no longer has the scripts); the templates as this
+		// checkout ships them, since every install publishes its own.
+		src := filepath.Join(release029.Tree(t), name)
+		if name == "templates" {
+			src = filepath.Join("../..", name)
+		}
+		if err := os.CopyFS(filepath.Join(talosHome, name), os.DirFS(src)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -177,6 +187,9 @@ func TestShellScriptsAfterANativeInstall(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte("alias tp='bash ~/.talos/scripts/talos.sh'\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	env := []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + filepath.Join(root, "tmp"), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file"}
 	run := func(name string, args ...string) {
@@ -265,10 +278,16 @@ func TestShellScriptsAfterANativeInstall(t *testing.T) {
 	if err != nil || len(names) == 0 {
 		t.Fatal(names, err)
 	}
+	// The reinstall puts v0.29.0's own role text back where an earlier build
+	// left its native text, so the baseline stays the one taken before any
+	// native install: the same words, the same permissions, the same files.
 	for _, name := range names {
 		raw, err := os.ReadFile(filepath.Join(talosHome, "share/plugin", name))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if name != "agents/scorer.md" && (!strings.Contains(string(raw), "bin/talos") || strings.Contains(string(raw), "pipeline-vcs.sh")) {
+			t.Fatalf("the native %s does not name the program", name)
 		}
 		promptFile(t, talosHome, name, string(raw))
 	}

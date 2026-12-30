@@ -7,6 +7,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/benmarte/talos/internal/provider"
 )
 
 // Status is the user-facing board adapter. A preview must never claim the
@@ -21,10 +23,13 @@ func (b *Board) Status(ctx context.Context, issue int, status string, dry, state
 	if stateOnly && b.host != "azure" {
 		return nil
 	}
+	if b.host == "azure" {
+		ctx = provider.WithNotices(ctx, func(line string) { fmt.Fprintln(diag, line) })
+	}
 	var result azureResult
 	if stateOnly || dry && b.active && b.host == "azure" {
-		if key, _ := azureStatus(status); key != "" {
-			if err := b.azureMove(ctx, issue, status, &result, true, dry); err != nil {
+		if azureStatus(status) != "" {
+			if err := b.azureMove(ctx, issue, status, &result, true, dry); err != nil && !errors.Is(err, errNoColumn) {
 				return err
 			}
 		}
@@ -48,7 +53,7 @@ func (b *Board) Status(ctx context.Context, issue int, status string, dry, state
 		return nil
 	}
 	if b.host == "azure" && b.active {
-		key, _ := azureStatus(status)
+		key := azureStatus(status)
 		if mapped, _ := b.cfg.Text("board.azure_states." + key); key == "" || key == "blocked" && mapped == "" {
 			fmt.Fprintf(diag, "#%d → %s (no ADO state mapping; leaving work-item state unchanged)\n", issue, status)
 			return nil
@@ -57,6 +62,10 @@ func (b *Board) Status(ctx context.Context, issue int, status string, dry, state
 	if !dry {
 		err := b.move(ctx, issue, status, &result)
 		if err != nil {
+			if errors.Is(err, errNoColumn) {
+				fmt.Fprintf(diag, "#%d → %s (no ADO state mapping; leaving work-item state unchanged)\n", issue, status)
+				return nil
+			}
 			if errors.Is(err, errNoOption) {
 				fmt.Fprintf(out, "talos:board-unverified project=%d\n", b.project)
 				fmt.Fprintln(diag, err)
@@ -110,5 +119,5 @@ func (b *Board) Status(ctx context.Context, issue int, status string, dry, state
 	return nil
 }
 
-var errNoOption = errors.New("board: status option missing; item left on project")
+var errNoOption = errors.New("board: status option missing")
 var githubPart = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)

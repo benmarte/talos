@@ -197,9 +197,19 @@ func TestSecureEdgeKeysBelongToTheUserFile(t *testing.T) {
 
 func TestDefaultsTableIsTheReferenceTable(t *testing.T) {
 	// The digest of the heredoc body in scripts/pipeline-defaults.sh at v0.29.0.
+	// defaults.tsv is that body with one row changed: docs.paths names the table
+	// file, since the script is gone.
 	const reference = "2b32e497a24535bdc4ab1ba88fb8000ea5eb01da6c46ce150989713c6cc4672f"
-	if got := sha256Hex(DefaultsTSV); got != reference {
-		t.Errorf("table digest = %s, want %s", got, reference)
+	const docsRow = "docs.paths\tlist\tREADME.md\\ndocs/*\\ninternal/config/defaults.tsv\t-\t-\tany\n"
+	const releaseRow = "docs.paths\tlist\tREADME.md\\ndocs/*\\nscripts/pipeline-defaults.sh\t-\t-\tany\n"
+	if strings.Count(DefaultsTSV, docsRow) != 1 {
+		t.Fatalf("defaults.tsv has no single row %q", docsRow)
+	}
+	if got := sha256Hex(strings.Replace(DefaultsTSV, docsRow, releaseRow, 1)); got != reference {
+		t.Errorf("table digest with the release's docs.paths row = %s, want %s", got, reference)
+	}
+	if text, ok := DefaultText("docs.paths"); !ok || text != "README.md\ndocs/*\ninternal/config/defaults.tsv" {
+		t.Errorf("docs.paths defaults to %q, %t", text, ok)
 	}
 	lines := strings.Split(strings.TrimSuffix(DefaultsTSV, "\n"), "\n")
 	if len(lines) != 219 || len(Keys()) != 219+2 {
@@ -631,6 +641,22 @@ func TestUserSecretsFileMustBePrivate(t *testing.T) {
 }
 
 // ── Show ────────────────────────────────────────────────────────────────────
+
+// $schema points an editor at talos.pipeline.schema.json. It is an opt-in, not
+// a key: never listed and never warned about, while a real unknown key beside
+// it still is.
+func TestSchemaOptInIsNoKey(t *testing.T) {
+	s := newSandbox(t)
+	s.project(`{"$schema": "./talos.pipeline.schema.json", "limits": {"bogus": 1}}`)
+	c := s.load()
+	if text := shownText(t, c, "", false) + shownText(t, c, "", true); strings.Contains(text, "$schema") {
+		t.Errorf("the listing holds $schema:\n%s", text)
+	}
+	warnings := warningsOf(c)
+	if strings.Contains(warnings, "$schema") || !strings.Contains(warnings, "limits.bogus") {
+		t.Errorf("warnings = %q, want limits.bogus and no $schema", warnings)
+	}
+}
 
 func TestShowFormat(t *testing.T) {
 	s := newSandbox(t)

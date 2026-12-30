@@ -82,6 +82,9 @@ func (p *oraclePackage) check() error {
 			return errors.New("has no skills/ and docs/")
 		}
 	}
+	// From here on files describes exactly what will be installed.
+	delete(p.files, "package.json")
+	p.files["VERSION"] = oracleFile{[]byte(p.version + "\n"), 0644}
 	return nil
 }
 
@@ -207,68 +210,56 @@ func (o Options) fetchOracles(ctx context.Context) (*oraclePackage, error) {
 	return p, nil
 }
 
-// vendor replaces the package's parts of tree. Talos rewrites them on every
-// install, and VERSION records that it did; any other file there is left alone.
+var oracleParts = [...]string{"VERSION", "skills", "docs", "LICENSE"}
+
+// vendor replaces only the package's parts of tree. VERSION marks a tree
+// Talos wrote; unrelated files beside the managed parts are left alone.
 func (p *oraclePackage) vendor(tree string, force bool) error {
-	if st, err := os.Lstat(tree); err == nil && st.Mode()&os.ModeSymlink != 0 {
+	st, err := os.Lstat(tree)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if st != nil && st.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is a symlink; nothing was written through it", tree)
 	}
 	if err := usableDir(tree); err != nil {
 		return err
 	}
-	exists := func(part string) bool { _, err := os.Lstat(filepath.Join(tree, part)); return err == nil }
-	if (exists("skills") || exists("docs")) && !exists("VERSION") && !force {
-		return fmt.Errorf("%s holds skills/ or docs/ but no VERSION, so Talos did not write it (pass --force to replace them)", tree)
+	if st != nil {
+		exists := func(part string) bool { _, err := os.Lstat(filepath.Join(tree, part)); return err == nil }
+		if (exists("skills") || exists("docs")) && !exists("VERSION") && !force {
+			return fmt.Errorf("%s holds skills/ or docs/ but no VERSION, so Talos did not write it (pass --force to replace them)", tree)
+		}
+		if p.installed(tree) {
+			return nil
+		}
 	}
-	if err := sharedDir(tree); err != nil {
+	if err := p.saveDestinations(tree); err != nil {
 		return err
 	}
-	stage, err := os.MkdirTemp(tree, ".install-oracles.*")
+	if err := sharedDir(filepath.Dir(tree)); err != nil {
+		return err
+	}
+	stage, err := newOracleStage(tree)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
-	p.files["VERSION"] = oracleFile{[]byte(p.version + "\n"), 0644}
-	for name, file := range p.files {
-		if name == "package.json" {
-			continue
-		}
-		dest := filepath.Join(stage, "new", filepath.FromSlash(name))
-		if err := sharedDir(filepath.Dir(dest)); err != nil {
-			return err
-		}
-		if err := writeFile(dest, file.data, file.mode, false); err != nil {
-			return err
+	next := filepath.Join(stage, "new")
+	if err = p.stage(next); err == nil {
+		if st == nil {
+			err = os.Rename(next, tree)
+		} else {
+			var undoErr error
+			err, undoErr = replaceOracleParts(tree, stage)
+			if undoErr != nil {
+				return errors.Join(err, fmt.Errorf("could not undo the Oracles swap; recover the previous files from %s: %w", stage, undoErr))
+			}
 		}
 	}
-	if err := os.Mkdir(filepath.Join(stage, "old"), 0700); err != nil {
-		return err
+	if err == nil {
+		guard.changed(tree)
 	}
-	for _, part := range []string{"VERSION", "skills", "docs", "LICENSE"} {
-		if err := replacePart(tree, stage, part); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// replacePart moves the previous copy aside, so that a failure can put it back.
-// Renaming moves a link itself, never what it points at.
-func replacePart(tree, stage, part string) error {
-	dest, old, next := filepath.Join(tree, part), filepath.Join(stage, "old", part), filepath.Join(stage, "new", part)
-	err := os.Rename(dest, old)
-	had := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	err = os.Rename(next, dest)
-	if errors.Is(err, os.ErrNotExist) && part == "LICENSE" {
-		return nil
-	}
-	if err != nil && had {
-		err = errors.Join(err, os.Rename(old, dest))
-	}
-	return err
+	return errors.Join(err, removeOracleStage(stage))
 }
 
 // oracleFrontmatter returns the name: and description: lines byte for byte,
@@ -381,13 +372,13 @@ func (o Options) oracles(ctx context.Context, tree, skills, fallback string) {
 		return
 	}
 	if skills == "" {
-		statusNotice(o.Out, "oracles: %s (%s) into %s/; no pointer skills (Claude Code adapter skipped)", p.version, oraclesPackage, tree)
+		statusNotice(o.Out, "oracles: %s (%s) in %s/; no pointer skills (Claude Code adapter skipped)", p.version, oraclesPackage, tree)
 		return
 	}
 	if err = usableDir(skills); err == nil {
 		err = p.pointers(o, skills, fallback)
 	}
 	if err != nil {
-		statusNotice(o.Out, "oracles: %s (%s) into %s/; notice: %v", p.version, oraclesPackage, tree, err)
+		statusNotice(o.Out, "oracles: %s (%s) in %s/; notice: %v", p.version, oraclesPackage, tree, err)
 	}
 }

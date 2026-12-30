@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	schema "github.com/benmarte/talos/internal/config"
 )
 
 // Client is the provider client. An error that carries an exit status
@@ -273,28 +275,25 @@ func Roles() []string { return append([]string(nil), roles...) }
 
 const restampSuffix = " — re-stamp"
 
-// defaults is the part of the config schema table (pipeline-defaults.sh) that
-// prompts read.
-var defaults = map[string]string{
-	"vcs.provider":                    "github",
-	"verify.qa_mode":                  "local",
-	"verify.targeted":                 "true",
-	"verify.ci_scope":                 "full",
-	"verify.ci_covers":                "true",
-	"verify.guide":                    "VERIFY.md",
-	"review.guide":                    "REVIEW.md",
-	"verify.ci_wait_s":                "900",
-	"verify.timeout_ms":               "600000",
-	"pipeline.consolidate_roles":      "false",
-	"execution.isolation":             "worktree",
-	"roles.designer":                  "false",
-	"roles.pm_skip_when_spec_present": "true",
-	"design.approval":                 "none",
-	"comments.enabled":                "true",
-	"comments.header":                 "**Agent:** {role} (talos)",
-	"comments.templates_dir":          "templates/comments",
-	"agents.runner":                   "claude",
-	"markers.verify_authors":          "true",
+// defaulted lists the keys whose schema-table default (internal/config) a
+// prompt falls back to when the config gives no text. Every other key falls
+// back to nothing, as in v0.29.0's prompts.
+var defaulted = map[string]bool{
+	"vcs.provider": true, "verify.qa_mode": true, "verify.targeted": true, "verify.ci_scope": true,
+	"verify.ci_covers": true, "verify.guide": true, "review.guide": true, "verify.ci_wait_s": true,
+	"verify.timeout_ms": true, "pipeline.consolidate_roles": true, "execution.isolation": true,
+	"roles.designer": true, "roles.pm_skip_when_spec_present": true, "design.approval": true,
+	"comments.enabled": true, "comments.header": true, "comments.templates_dir": true,
+	"agents.runner": true, "markers.verify_authors": true,
+}
+
+// tableDefault is key's schema-table default, for a key in defaulted.
+func tableDefault(key string) string {
+	if !defaulted[key] {
+		return ""
+	}
+	text, _ := schema.DefaultText(key)
+	return text
 }
 
 // configText is a config value as the shell reads it: a list is one item per
@@ -365,7 +364,7 @@ func (j *job) cfg(key string) string {
 			return text
 		}
 	}
-	return defaults[key]
+	return tableDefault(key)
 }
 
 // verifyCommands is `cfg verify`: the flat list, or verify.commands.

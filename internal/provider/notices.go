@@ -34,6 +34,13 @@ func WithNotices(ctx context.Context, notify func(string)) context.Context {
 	return context.WithValue(ctx, noticesKey{}, notify)
 }
 
+// NoticeSink returns the installed diagnostic callback, or nil if the caller
+// is not collecting notices. Board moves use the same sink as provider verbs.
+func NoticeSink(ctx context.Context) func(string) {
+	notify, _ := ctx.Value(noticesKey{}).(func(string))
+	return notify
+}
+
 // WithDesignReview selects the view-issue --spec projection: "1" includes
 // design review, "owner" also includes owner evidence, and "0" requests the
 // plain spec. Other verbs keep the caller's original environment.
@@ -42,7 +49,7 @@ func WithDesignReview(ctx context.Context, mode string) context.Context {
 }
 
 func dispatch(ctx context.Context, a adapter, verb string, args []string, stdin []byte) ([]byte, error) {
-	notify, _ := ctx.Value(noticesKey{}).(func(string))
+	notify := NoticeSink(ctx)
 	var merging bool
 	if verb == "merge-pr" {
 		_, merging = landing.SnapshotFrom(ctx)
