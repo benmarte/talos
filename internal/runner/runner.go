@@ -472,6 +472,9 @@ type Request struct {
 	// Driven is true under `talos run`. The stage then waits for a provider
 	// instead of failing on it, and takes provider slots.
 	Driven bool
+	// BeforeLaunch commits a pending admission once, after acquiring a
+	// provider slot. A refusal prevents the runner process from starting.
+	BeforeLaunch func(context.Context) error
 	// Detached stages never change their provider, profile or billing pool.
 	Detached bool
 	// Parallel restricts the stage to a read-only judge next to others.
@@ -1218,7 +1221,17 @@ func (s *stage) launch(a *launched, c Connection, g *writeGuard, stdout, stderr 
 			cmd.Files = append(cmd.Files, slot.File())
 		}
 	}
-	if _, err := lookPath(inv.argv[0], s.dir, env); err == nil {
+	if _, err := lookPath(inv.argv[0], s.dir, env); err != nil && s.req.BeforeLaunch != nil {
+		fail(1, "%v", err)
+		return
+	} else if err == nil {
+		if commit := s.req.BeforeLaunch; commit != nil {
+			if err := commit(s.ctx); err != nil {
+				fail(1, "admission: %v", err)
+				return
+			}
+			s.req.BeforeLaunch = nil
+		}
 		s.observe(Event{Kind: EventLaunch, Attempt: a.Attempt})
 		// A retry observer can run a post-stage hook between attempts.
 		if a.Index > 1 {

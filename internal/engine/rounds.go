@@ -1330,7 +1330,9 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 	if err != nil {
 		return loopError("state-unavailable")
 	}
-	if d.ParallelCI && (w == nil || w.Gate != "qa-pending") {
+	// Owner QA has a single authorization. Wait for CI before spending it,
+	// even when ordinary QA overlaps CI and may return ci-pending.
+	if d.ParallelCI && !run.OwnerRetry && (w == nil || w.Gate != "qa-pending") {
 		return bookkeeping.Step{}
 	}
 	f.stage(ctx, "ci", req.Issue, req.PR)

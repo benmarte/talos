@@ -1,10 +1,47 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestPendingAdmissionWaitsForProvider1778(t *testing.T) {
+	h := newHarness(t)
+	h.runner.Providers = Providers{Dir: t.TempDir(), Slots: map[string]int{"claude": 1}}
+	req := drive1738(h)
+	commits := 0
+	commit := func(context.Context) error {
+		if extra, err := h.runner.Providers.Acquire("bare:claude"); !errors.Is(err, ErrProviderFull) {
+			if extra != nil {
+				extra.Release()
+			}
+			t.Fatalf("admission ran without owning the provider slot: %v", err)
+		}
+		commits++
+		return nil
+	}
+	req.BeforeLaunch = commit
+	slot, err := h.runner.Providers.Acquire("bare:claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := h.run(req)
+	slot.Release()
+	if wait.Wait == nil || wait.Wait.Reason != "provider-slot" || commits != 0 || len(h.calls("claude")) != 0 {
+		t.Fatalf("charged while waiting: %+v commits=%d", wait, commits)
+	}
+	req.BeforeLaunch = func(context.Context) error { return errors.New("head changed") }
+	if refused := h.run(req); refused.ExitCode == 0 || len(h.calls("claude")) != 0 {
+		t.Fatalf("runner launched despite refused admission: %+v", refused)
+	}
+	req.BeforeLaunch = commit
+	if resumed := h.run(req); resumed.ExitCode != 0 || commits != 1 || len(h.calls("claude")) != 1 {
+		t.Fatalf("resume: %+v commits=%d", resumed, commits)
+	}
+}
 
 func downMarks1738(h *harness) DownMarks {
 	return DownMarks{Path: filepath.Join(h.dir, ".talos", "providers.json")}

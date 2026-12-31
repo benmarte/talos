@@ -63,7 +63,7 @@ func TestOwnerRetryDraftWaitsForCI1778(t *testing.T) {
 	}
 	req := prompt.Request{Role: "qa", PR: 12, Issue: 9}
 	run := bookkeeping.StageRun{Role: "qa", PR: 12, Issue: 9, Head: head, OwnerRetry: true}
-	d := Decisions{Draft: true, ReadyGate: "off"}
+	d := Decisions{Draft: true, ReadyGate: "off", ParallelCI: true}
 	for _, local := range []Decisions{{Draft: true, ReadyGate: "qa-local"}, {Draft: true, QueueCI: "candidate"}} {
 		localRun := run
 		if s := f.beforeQA(ctx, local, &req, &localRun); s.Kind != "" || !localRun.QABeforeCI || ready != 0 || checks.count("pr-checks-required") != 0 {

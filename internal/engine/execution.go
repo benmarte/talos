@@ -868,14 +868,19 @@ func (e *Engine) launchStage(ctx context.Context, x Execution, plan stagePlan, l
 			}
 		}
 	}
+	var dispatchErr error
 	if lead && req.Role == router.StageQA {
 		if dispatch, ok := ctx.Value(qaRetryLaunchKey{}).(func(context.Context) error); ok {
-			if err := dispatch(ctx); err != nil {
-				return x, &prompt.Stop{Reason: "qa-retry-dispatch", Code: 1, Err: err}
+			ask.BeforeLaunch = func(ctx context.Context) error {
+				dispatchErr = dispatch(ctx)
+				return dispatchErr
 			}
 		}
 	}
 	x.Result, err = r.Run(ctx, ask)
+	if dispatchErr != nil {
+		return x, &prompt.Stop{Reason: "qa-retry-dispatch", Code: 1, Err: dispatchErr}
+	}
 	if waitDir != "" {
 		_, x.slotState = runner.WaitStatus(waitDir)
 	}
