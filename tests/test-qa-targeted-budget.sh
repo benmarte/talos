@@ -8,7 +8,7 @@ make_sandbox
 
 RT="$TALOS_ROOT/tests/run-tests.sh"
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
-F1="test-blocked-template-resume.sh"
+F1="test-pr-change-selection.sh"
 F2="test-run-tests-failed-summary.sh"
 
 # weight_of <basename> -- the timings.txt weight, floor 1, default 8 (as

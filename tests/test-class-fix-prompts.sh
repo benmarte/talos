@@ -15,7 +15,7 @@ assert_contains "$PM" 'search for every other site of it' "AC1 pm searches for e
 assert_contains "$PM" 'cover each one or name why it is out of scope' "AC1 pm covers each site or names why it is out of scope"
 
 assert_contains "$VAL" 'a `Same defect elsewhere:` line' "AC2 validator verdict carries a Same defect elsewhere line"
-assert_contains "$VAL" 'every provider block of `scripts/pipeline-vcs.sh`' "AC2 validator searches every provider block"
+assert_contains "$VAL" 'every provider package: `internal/ghvcs`, `internal/glvcs`, `internal/azvcs` and `internal/filevcs`' "AC2 validator searches every provider package"
 
 assert_contains "$REV" 'its text starts `incomplete fix:`' "AC3 reviewer tags the finding incomplete fix"
 assert_contains "$REV" 'is `Important` even in a file the PR does not change yet' "AC3 reviewer makes a sibling with the same defect Important, not Outside this PR"

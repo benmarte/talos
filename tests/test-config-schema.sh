@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-config-schema.sh -- the generated JSON Schema for talos.pipeline.json:
 # the checked-in copy, its drift check, its validator and the loader's $schema
-# opt-in. The defaults table is the only source; the schema is generated.
+# opt-in. The defaults table (internal/config/defaults.tsv) is the only source;
+# the schema is generated.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox
@@ -48,17 +49,7 @@ assert_eq "1" "$rc" "AC2 --validate rejects a wrong-typed value"
 assert_contains "$out" "limits.max_fix_attempts" \
   "AC2 the wrong-type problem names limits.max_fix_attempts"
 
-# ── AC3: $schema is an opt-in, not a config key ──────────────────────────────
-cat > talos.pipeline.json <<'EOF'
-{"$schema": "./talos.pipeline.schema.json", "limits": {"bogus": 1}}
-EOF
-err_file="$SANDBOX/config.err"
-show="$(bash "$TALOS_ROOT/scripts/pipeline-config.sh" --show 2>"$err_file")"
-assert_not_contains "$show" '$schema' "AC3 --show prints no \$schema line"
-dump_err="$(bash "$TALOS_ROOT/scripts/pipeline-config.sh" --dump 2>&1 1>/dev/null)"
-assert_not_contains "$dump_err" "unknown config key '\$schema'" \
-  "AC3 the \$schema opt-in produces no unknown-key warning"
-assert_contains "$dump_err" "limits.bogus" \
-  "AC3 a genuinely unknown key beside \$schema still warns"
+# AC3, the loader's $schema opt-in (no key, no warning), is the native
+# loader's: internal/config TestSchemaOptInIsNoKey.
 
 finish

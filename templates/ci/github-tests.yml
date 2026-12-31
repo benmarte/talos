@@ -73,7 +73,7 @@
 #   base branch, never on a PR. If merge.required_checks names a job that
 #   this template no longer runs on PRs (macOS), REMOVE IT -- or the merge
 #   gate will wait forever: Talos's QA CI-wait loop
-#   (`pipeline-vcs.sh pr-checks-required`) will wait for a check that never
+#   (`talos vcs pr-checks-required`) will wait for a check that never
 #   appears on the PR until verify.ci_wait_s elapses, then fail closed, on
 #   every single PR. Only name checks that actually run on PR pushes under
 #   this template -- "test (ubuntu-latest)" is safe, "test (macos-latest)"

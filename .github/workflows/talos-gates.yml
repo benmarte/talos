@@ -1,5 +1,5 @@
 # talos-gates (#1589): a commit status that says whether a PR to main holds every
-# Talos stage approval at its head. scripts/pipeline-gates.sh gives the answer
+# Talos stage approval at its head. `talos gates` gives the answer
 # (`check-approval-sha --require-roles --stale-list`, plus `blocked` for
 # pipeline:blocked); this job posts it as the `talos-gates` status on the PR's
 # head sha. Once the owner adds `talos-gates` to the required checks of the main
@@ -7,9 +7,9 @@
 # Require the commit-status context `talos-gates`, not this job's check run
 # (`talos-gates judge`), which a fork PR leaves skipped.
 #
-# Safety: pull_request_target runs this file and scripts/ as they are on the
-# default branch, never the PR's copy, so a PR cannot change the gate that judges
-# it, and no PR code runs with this job's token. The PR head is fetched as objects
+# Safety: pull_request_target runs this file, and the talos program built from
+# the default branch, never the PR's copy, so a PR cannot change the gate that
+# judges it, and no PR code runs with this job's token. The PR head is fetched as objects
 # only (the base-merge rule diffs it against origin/main with local git); it is
 # never checked out. The token can read and post statuses, nothing else.
 #
@@ -76,11 +76,16 @@ jobs:
           git fetch --no-tags origin
           "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
           "+refs/pull/${PR}/head:refs/remotes/pull/${PR}/head"
+      # The runner image's Go reads the `go` line of go.mod; an older one fetches
+      # that toolchain, verified by the Go checksum database. The module has no
+      # dependencies, so nothing else is downloaded.
+      - name: Build talos from the default branch
+        run: CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/talos" ./cmd/talos
       - name: Judge the stage approvals and post the talos-gates status
         env:
           PR: ${{ github.event.pull_request.number }}
         run: |
-          line="$(bash scripts/pipeline-gates.sh "$PR" --head "$HEAD_SHA" | tail -n 1)" || true
+          line="$("$RUNNER_TEMP/talos" gates "$PR" --head "$HEAD_SHA" | tail -n 1)" || true
           echo "${line:-talos-gates: no answer}"
           if [ "$line" = "talos-gates: ok" ]; then
             state=success desc="every stage approval is current"

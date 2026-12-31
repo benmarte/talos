@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-docs-config-table.sh -- the config key tables in docs/reference.md are
-# generated from scripts/pipeline-defaults.sh by tests/gen-config-table.py, so
+# generated from internal/config/defaults.tsv by tests/gen-config-table.py, so
 # they cannot drift from the defaults. This replaces the old prose-pinning doc
 # tests: one generated block, one comparison.
 #
@@ -12,7 +12,7 @@ GEN="$TALOS_ROOT/tests/gen-config-table.py"
 REF="$TALOS_ROOT/docs/reference.md"
 
 python3 -I "$GEN" --check "$REF" 2>/dev/null
-assert_eq "0" "$?" "docs/reference.md config tables match scripts/pipeline-defaults.sh (python3 tests/gen-config-table.py --write docs/reference.md)"
+assert_eq "0" "$?" "docs/reference.md config tables match internal/config/defaults.tsv (python3 tests/gen-config-table.py --write docs/reference.md)"
 
 # The check is not vacuous: a table with one default changed is reported.
 mk="$(mktemp -d "${TMPDIR:-/tmp}/talos-cfgtbl.XXXXXX")" || exit 1
@@ -26,11 +26,11 @@ fi
 
 # Every table key appears exactly once in the generated output.
 n_rows="$(python3 -I "$GEN" | grep -c '^| `')"
-n_keys="$(python3 -I - "$TALOS_ROOT/scripts/pipeline-defaults.sh" <<'TALOS_PYcnt4Rw8Qz2Lm'
-import re, sys
+n_keys="$(python3 -I - "$TALOS_ROOT/internal/config/defaults.tsv" <<'TALOS_PYcnt4Rw8Qz2Lm'
+import sys
 src = open(sys.argv[1]).read()
-m = re.search(r"<<'(TALOS_\w+)' \|\| true\n(.*?)\n\1\n", src, re.S)
-print(len(m.group(2).split("\n")))
+assert src.endswith("\n")
+print(len(src[:-1].split("\n")))
 TALOS_PYcnt4Rw8Qz2Lm
 )"
 assert_eq "$n_keys" "$n_rows" "the generated tables list every defaults row"
@@ -44,8 +44,8 @@ import re
 import sys
 
 src = open(sys.argv[1]).read()
-m = re.search(r"<<'(TALOS_\w+)' \|\| true\n(.*?)\n\1\n", src, re.S)
-table = [r.split("\t")[0].split(".") for r in m.group(2).split("\n")]
+assert src.endswith("\n")
+table = [r.split("\t")[0].split(".") for r in src[:-1].split("\n")]
 
 def known(path):
     if len(path) >= 4 and path[:2] == ["agents", "profiles"]:
@@ -67,7 +67,7 @@ for f in sys.argv[2:]:
     walk(json.load(open(f)), [])
 print("\n".join(bad))
 TALOS_PYkey6Jd2Nw9Ps
-bad_keys="$(python3 -I -c "$KEYS_PY" "$TALOS_ROOT/scripts/pipeline-defaults.sh" "$TALOS_ROOT/talos.pipeline.json" "$TALOS_ROOT/talos.pipeline.json.example")"
+bad_keys="$(python3 -I -c "$KEYS_PY" "$TALOS_ROOT/internal/config/defaults.tsv" "$TALOS_ROOT/talos.pipeline.json" "$TALOS_ROOT/talos.pipeline.json.example")"
 assert_eq "" "$bad_keys" "every key in talos.pipeline.json and the example is a defaults-table key"
 
 finish

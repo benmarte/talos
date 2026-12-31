@@ -6,7 +6,7 @@
   "host": {
     "files": true,
     "processes": [
-      { "id": "talos", "program": "bash", "args": ["__TALOS_HOME__/scripts/talos-buzz.sh"] }
+      { "id": "talos", "program": "talos", "args": ["buzz"] }
     ]
   }
 }

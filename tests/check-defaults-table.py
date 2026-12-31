@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that the config defaults table is well formed.
 
-  python3 -I tests/check-defaults-table.py [scripts/pipeline-defaults.sh]
+  python3 -I tests/check-defaults-table.py [internal/config/defaults.tsv]
 
 Exits 0 when every row has six fields, a unique key and a valid type, derived,
 env-override, scope and default column; otherwise prints one line per problem,
@@ -13,19 +13,19 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_FILE = os.path.join(ROOT, "scripts", "pipeline-defaults.sh")
+DEFAULT_FILE = os.path.join(ROOT, "internal", "config", "defaults.tsv")
 # "map" is a structural row: its value is a mapping of ordinary config keys, so
 # it has no default and no env override (#1209, the projects.* layer row).
 TYPES = ("str", "path", "int", "float", "bool", "enum", "list", "map", "secret")
 
 
 def problems(src):
-    m = re.search(r"<<'(TALOS_\w+)' \|\| true\n(.*?)\n\1\n", src, re.S)
-    if not m:
+    # One row per line, every line ended by a newline; no blank lines.
+    if not src.endswith("\n") or src == "\n":
         return ["no defaults table found"]
     bad = []
     seen = set()
-    for line in m.group(2).split("\n"):
+    for line in src[:-1].split("\n"):
         r = line.split("\t")
         key = r[0]
         if len(r) != 6:

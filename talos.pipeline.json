@@ -39,6 +39,9 @@
   },
   "verify": {
     "commands": [
+      "go vet ./... && go test -timeout 9m -count=1 . ./internal/... ./qualification/...",
+      "go test -timeout 9m -count=1 -run '^TestDriver' ./cmd/talos/",
+      "go test -timeout 9m -count=1 -skip '^TestDriver' ./cmd/talos/",
       "bash tests/run-tests.sh --quiet --shard 1/4",
       "bash tests/run-tests.sh --quiet --shard 2/4",
       "bash tests/run-tests.sh --quiet --shard 3/4",
@@ -48,6 +51,9 @@
     "ci_scope": "changed",
     "timeout_ms": 600000,
     "dev_tests": [
+      "go vet ./... && go test -timeout 9m . ./internal/... ./qualification/...",
+      "go test -timeout 9m -run '^TestDriver' ./cmd/talos/",
+      "go test -timeout 9m -skip '^TestDriver' ./cmd/talos/",
       "bash tests/run-tests.sh --changed origin/main --strict --quiet"
     ]
   },

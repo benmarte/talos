@@ -404,7 +404,7 @@ run_r() { bash "$FDR/tests/run-tests.sh" --list "$@" 2>/dev/null; }
 assert_eq $'test-read-data.sh\ntest-shell.sh' "$(run_r --for scripts/talos-read-data.sh)" "R: non-pipeline shell script selects by name and reference"
 assert_eq $'test-module.sh\ntest-project-view.sh\ntest-read-data.sh\ntest-view.sh' "$(run_r --for scripts/talos_read_data.py)" "R: Python selects by name, module and importer"
 assert_eq "$(run_r)" "$(run_r --for scripts/talos_read_data.py scripts/unknown.py)" "R: unmapped Python keeps full fallback"
-assert_eq "$(run_r)" "$(run_r --for scripts/talos.sh)" "R: central dispatcher retains full coverage"
+assert_eq "$(run_r)" "$(run_r --for scripts/unknown.sh)" "R: unmapped shell script keeps full fallback"
 assert_eq "test-shell.sh" "$(run_r --strict --for scripts/unknown.sh tests/test-shell.sh)" "R: strict unmapped script keeps only mapped siblings"
 git -C "$FDR" mv scripts/talos-read-data.sh scripts/new.md
 commit_fixture "$FDR" rename

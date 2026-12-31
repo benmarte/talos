@@ -6,9 +6,9 @@
 # its own approval, so one role's approval erased the other role's block (PR
 # #307: security's CLEAR wiped the reviewer's CHANGES block a minute later).
 # This static guard pins the fix: no role profile carries a `--remove
-# pipeline:blocked` step. The orchestrator's clear (`talos.sh gate fix-round`)
-# and the blocked-work report (`talos.sh sweep`) are run by test-talos-gate.sh
-# and test-talos-postmerge.sh.
+# pipeline:blocked` step. The orchestrator's clear (`talos gate fix-round`)
+# and the blocked-work report (`talos sweep`) are the native driver's, with
+# their own Go tests.
 set -u
 . "$(dirname "$0")/helpers.sh"
 

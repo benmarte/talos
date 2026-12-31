@@ -824,7 +824,7 @@
           "default": [
             "README.md",
             "docs/*",
-            "scripts/pipeline-defaults.sh"
+            "internal/config/defaults.tsv"
           ],
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         }

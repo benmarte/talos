@@ -1,8 +1,9 @@
 # Every version of agents/<role>.md Talos has shipped, one `<role> <hash>` line
 # each: the first 12 hex digits of its git blob hash. install.sh --global treats
 # an unmarked <claude-dir>/agents/<role>.md listed here as its own copy (#1656).
-# Append, never remove. After changing a role profile, add the line that
-# tests/test-install-claude-agents-owner.sh prints for it.
+# Append, never remove. After changing a role profile, add its line
+# (`git hash-object agents/<role>.md`, first 12 digits); the Go test
+# TestShippedHashesCoverEveryProfile fails until you do.
 validator 0c9ca23cb8e7
 validator 14b09a91dc2d
 validator 2fd017720c05
@@ -321,6 +322,7 @@ docs e3a97f7c7c8a
 docs ea3cb7c2e3c6
 docs eae3bf20bdd4
 docs ff5f391bf3e6
+docs 7aab5bc0078e
 planner 3a205e12642a
 planner 52470f698651
 planner 6dc05e811fd1
@@ -356,3 +358,28 @@ reviewer 6ad0faa6c819
 security faf6c59826ee
 adversarial 93491b88d3ad
 developer c136a4bc7923
+qa b24609d4aab4
+developer 40db1c15d857
+qa 8c70d0ac3ea2
+qa d3cd347963f5
+developer ed9906e49bc5
+qa 08b29f4664fb
+reviewer 5d6dd472581c
+developer 3d7dcfd7e78b
+adversarial cc2ecd952bb1
+designer 4d2285f6da69
+developer b93f4e1ca832
+docs d77aefb46bf3
+planner d747b1f716ea
+pm 66336f5ba26c
+qa 4556f01d97b6
+reviewer b8ab23993910
+security 494ae4646858
+validator 415f214749bf
+developer 5d44d4422fd6
+validator 03cabe11f556
+qa 60779b8de749
+developer c55556a575ca
+qa 2d5f99d457e2
+developer e094528b9050
+qa 308e8fce9082

@@ -135,14 +135,10 @@ assert_eq "bad.sh:1 bad.sh:2 bad.sh:3 bad.sh:4 bad.sh:5 sub/bad.py:1 sub/stub:2"
   "$(bare_calls "$FIX" | tr '\n' ' ' | sed 's/ $//')" "AC4 the scan reports every planted bare call and nothing else"
 assert_eq "" "$(bare_calls "$TALOS_ROOT/tests")" "AC4 no file under tests/ other than helpers.sh calls a bare timeout or gtimeout"
 
-# ── AC5: the fd-3 isolation test passes without timeout/gtimeout ────────────
-# inner_fails <log>: an inner run's failures, relabelled so their AC ids are not
-# read as this file's.
-inner_fails() { grep -A1 '^FAIL' "$1" | head -20 | sed 's/^FAIL  /inner failure: /'; }
-env PATH="$MINBIN" "$BASH" "$TALOS_ROOT/tests/test-check-table-fd3-isolation.sh" > "$SANDBOX/ac5.out" 2>&1; rc=$?
-assert_eq_ctx "0" "$rc" "AC5 test-check-table-fd3-isolation.sh passes without timeout/gtimeout" "$(inner_fails "$SANDBOX/ac5.out")"
-# Positive control: the fallback hands fd 3 to the command. A timer that closed
-# it would let that file pass without testing fd 3 at all.
+# ── AC5: without timeout/gtimeout the fallback keeps the caller's fd 3 ──────
+# (test-check-table-fd3-isolation.sh, which also ran here, was retired with the
+# shell driver; this checks the fallback itself.) A timer that closed fd 3
+# would make a command that reads it fail.
 printf 'on fd three\n' > "$SANDBOX/fd3.txt"
 out="$(min_bounded 5 sh -c 'cat <&3' 3< "$SANDBOX/fd3.txt" 2>&1)"
 assert_eq "on fd three" "$out" "AC5 without timeout/gtimeout the command still reads the caller's fd 3"

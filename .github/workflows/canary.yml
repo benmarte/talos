@@ -82,21 +82,216 @@ jobs:
       - name: Run test shard
         run: bash tests/run-tests.sh --no-cache --quiet --timings --shard ${{ matrix.shard }}
 
-  # Roadmap 3.3: a real gh/REST run against a dedicated sandbox repo, so
-  # schema drift in GitHub's responses or gh CLI output fails here instead of
-  # in production. Every test in tests/ stubs gh/curl/glab/az -- this is the
-  # one job that doesn't.
-  real-api:
-    # Secrets aren't readable in a job-level `if`, so this only gates on the
-    # (non-secret) repo variable; tests/canary/run.sh's own guard covers the
-    # token and prints a skip notice + exits 0 when either is missing.
-    if: ${{ vars.TALOS_CANARY_REPO != '' }}
-    runs-on: ubuntu-latest
+  # Native Talos on macOS, nightly like the shell suite above: the PR path runs
+  # the Go checks on ubuntu only.
+  macos-go:
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the v0.29.0 release (the oracle of the Go tests)
+        run: git fetch --no-tags --depth=1 origin "+refs/tags/v0.29.0:refs/tags/v0.29.0"
+      - name: Go toolchain
+        run: go version
+      - name: Go tests
+        run: go test -timeout 25m -count=1 ./...
+
+  # Roadmap 3.3: a real gh/REST run against a dedicated sandbox repo, so
+  # schema drift in GitHub's responses or gh CLI output fails here instead of
+  # in production. Every Go test stubs gh/curl -- this is the one job that
+  # doesn't. It builds the native binary and drives the verbs the pipeline
+  # uses (`talos vcs ...`, `talos bootstrap-labels`) for each provider:
+  #   create-issue -> label-issue -> view-issue --spec -> branch+commit+push ->
+  #   create-pr -> post-approval qa (verifies its own stamp, #549) ->
+  #   pr-mergeable -> check-pr-files -> cleanup
+  # No `talos vcs` verb closes a PR or searches issues/PRs by title and age, so
+  # cleanup and the stale sweep call `gh` directly, as the shell canary did.
+  real-api:
+    # Secrets aren't readable in a job-level `if`, so this only gates on the
+    # (non-secret) repo variable; the step's own guard covers the token and
+    # prints a skip notice + exits 0 when either is missing.
+    if: ${{ vars.TALOS_CANARY_REPO != '' }}
+    runs-on: ubuntu-latest
+    # The shell canary set no limit; a hung call must not hold the sandbox (and
+    # the queued next run) for GitHub's 6-hour default.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build talos
+        run: go build -o "$RUNNER_TEMP/talos" ./cmd/talos
       - name: Run canary
+        shell: bash
         env:
           TALOS_CANARY_REPO: ${{ vars.TALOS_CANARY_REPO }}
           GH_TOKEN: ${{ secrets.TALOS_CANARY_TOKEN }}
           TALOS_GITHUB_TOKEN: ${{ secrets.TALOS_CANARY_TOKEN }}
-        run: bash tests/canary/run.sh
+        run: |
+          set -u
+          TALOS="$RUNNER_TEMP/talos"
+          # Every issue/PR title starts with this; the stale sweep closes only
+          # titles that start with it (the search is a free-text pre-filter).
+          PREFIX="canary-"
+          RUN_ID="${PREFIX}$(date -u +%Y%m%d%H%M%S)-$$"
+          TOKEN="${GH_TOKEN:-${TALOS_GITHUB_TOKEN:-}}"
+
+          # The job-level `if` covers the variable only; this covers both.
+          if [ -z "${TALOS_CANARY_REPO:-}" ] || [ -z "$TOKEN" ]; then
+            echo "talos:canary-skipped reason=missing-repo-or-token"
+            exit 0
+          fi
+          # The repo name goes into a JSON file below: refuse anything but owner/repo.
+          if ! [[ "$TALOS_CANARY_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "canary: TALOS_CANARY_REPO is not OWNER/REPO" >&2
+            exit 1
+          fi
+          export GH_TOKEN="$TOKEN"
+          export GITHUB_TOKEN="$TOKEN"
+
+          # A scratch HOME, so the git identity and credential helper below never
+          # touch the runner user's own configuration.
+          WORKDIR="$(mktemp -d "$RUNNER_TEMP/talos-canary.XXXXXX")" || exit 1
+          export HOME="$WORKDIR/home"
+          mkdir -p "$HOME"
+          CLONE_URL="https://github.com/${TALOS_CANARY_REPO}.git"
+          # Clone and push through the token via gh's git credential helper, which
+          # reads GH_TOKEN only when git asks. Not url.insteadOf: that puts the
+          # token in `git config` argv, visible in `ps` and often in step logs.
+          gh auth setup-git >/dev/null 2>&1 || true
+          git config --global user.email "talos-canary@users.noreply.github.com"
+          git config --global user.name "talos-canary-bot"
+          git config --global init.defaultBranch main
+
+          FAILED=0
+          CUR_ISSUE=""; CUR_PR=""; CUR_BRANCH=""; CUR_REPO_DIR=""; CUR_CFG=""
+
+          # step <name> <cmd...>: run, print PASS/FAIL, set FAILED on failure.
+          step() {
+            local name="$1"; shift
+            if "$@" >/dev/null; then
+              printf 'PASS %s\n' "$name"
+              return 0
+            fi
+            printf 'FAIL %s\n' "$name"
+            FAILED=1
+            return 1
+          }
+
+          # Close whatever CUR_* names, best-effort, then clear it: idempotent,
+          # so the EXIT trap after a clean provider pass is a no-op.
+          cleanup() {
+            local dir="$CUR_REPO_DIR" pr="$CUR_PR" issue="$CUR_ISSUE" branch="$CUR_BRANCH" cfg="$CUR_CFG"
+            CUR_REPO_DIR=""; CUR_PR=""; CUR_ISSUE=""; CUR_BRANCH=""; CUR_CFG=""
+            [ -z "$dir" ] && return 0
+            (
+              cd "$dir" 2>/dev/null || exit 0
+              if [ -n "$pr" ]; then
+                gh pr close "$pr" --repo "$TALOS_CANARY_REPO" --delete-branch >/dev/null 2>&1 || true
+              elif [ -n "$branch" ]; then
+                git push --quiet origin --delete "$branch" >/dev/null 2>&1 || true
+              fi
+              if [ -n "$issue" ] && [ -n "$cfg" ]; then
+                PIPELINE_CONFIG="$cfg" "$TALOS" vcs close-issue "$issue" \
+                  "canary: automated cleanup ($RUN_ID)" >/dev/null 2>&1 || true
+              fi
+            )
+          }
+          trap cleanup EXIT
+
+          # Best-effort: close canary-* issues and PRs an aborted run left more
+          # than a day old. The title must start with PREFIX and, when the
+          # token's login resolves, the author must be that login.
+          # shellcheck disable=SC2329 # run through step below
+          sweep_stale() {
+            local cutoff login kind n
+            cutoff="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || return 0
+            login="$(gh api user --jq .login 2>/dev/null)" || login=""
+            for kind in issue pr; do
+              gh "$kind" list --repo "$TALOS_CANARY_REPO" --search "canary- in:title" --state open \
+                --json number,title,createdAt,author --limit 100 \
+                --jq ".[] | select((.title | startswith(\"$PREFIX\")) and .createdAt < \"$cutoff\" and (\"$login\" == \"\" or .author.login == \"$login\")) | .number" \
+                2>/dev/null | while IFS= read -r n; do
+                  [ -z "$n" ] && continue
+                  if [ "$kind" = pr ]; then
+                    gh pr close "$n" --repo "$TALOS_CANARY_REPO" --delete-branch >/dev/null 2>&1
+                  else
+                    gh issue close "$n" --repo "$TALOS_CANARY_REPO" >/dev/null 2>&1
+                  fi
+                done
+            done
+            return 0
+          }
+          step "sweep-stale-leftovers" sweep_stale
+
+          # A fresh sandbox has none of the pipeline:*/qa:* labels applied below.
+          # Idempotent: an already-bootstrapped repo has its labels edited in place.
+          step "bootstrap-labels" "$TALOS" bootstrap-labels "$TALOS_CANARY_REPO" || exit 1
+
+          run_provider() {
+            local PROVIDER="$1" REPO_DIR="$WORKDIR/$1"
+            if ! git clone --quiet "$CLONE_URL" "$REPO_DIR" 2>/dev/null; then
+              printf 'FAIL clone[%s]\n' "$PROVIDER"; FAILED=1; return 1
+            fi
+            CUR_REPO_DIR="$REPO_DIR"
+            cd "$REPO_DIR" || { printf 'FAIL clone[%s] (cd failed)\n' "$PROVIDER"; FAILED=1; return 1; }
+            printf 'PASS clone[%s]\n' "$PROVIDER"
+
+            local BASE_BRANCH CFG
+            BASE_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+            CFG="$WORKDIR/$PROVIDER.config.json"
+            printf '{"vcs":{"provider":"%s","repo":"%s"},"base_branch":"%s","merge":{"method":"squash"}}\n' \
+              "$PROVIDER" "$TALOS_CANARY_REPO" "$BASE_BRANCH" > "$CFG"
+            CUR_CFG="$CFG"
+            export PIPELINE_CONFIG="$CFG"
+
+            local TITLE="$RUN_ID $PROVIDER: canary smoke test" ISSUE_URL ISSUE_N
+            printf '%s\n\ncanary run %s (%s)\n' "$TITLE" "$RUN_ID" "$PROVIDER" > issue-body.md
+            ISSUE_URL="$("$TALOS" vcs create-issue "$TITLE" issue-body.md)"
+            ISSUE_N="$(printf '%s' "$ISSUE_URL" | grep -oE '[0-9]+$')"
+            if [ -z "$ISSUE_N" ]; then
+              printf 'FAIL create-issue[%s]\n' "$PROVIDER"; FAILED=1; return 1
+            fi
+            printf 'PASS create-issue[%s] issue=#%s\n' "$PROVIDER" "$ISSUE_N"
+            CUR_ISSUE="$ISSUE_N"
+
+            step "label-issue[$PROVIDER]" "$TALOS" vcs label-issue "$ISSUE_N" --add pipeline:ready || return 1
+            step "view-issue-spec[$PROVIDER]" "$TALOS" vcs view-issue "$ISSUE_N" --spec || return 1
+
+            local BRANCH="canary/$RUN_ID-$PROVIDER"
+            if ! git checkout -b "$BRANCH" >/dev/null 2>&1; then
+              printf 'FAIL create-branch[%s]\n' "$PROVIDER"; FAILED=1; return 1
+            fi
+            CUR_BRANCH="$BRANCH"
+            printf 'canary run %s (%s) at %s\n' "$RUN_ID" "$PROVIDER" "$(date -u +%FT%TZ)" >> CANARY.md
+            git add CANARY.md
+            if ! git commit --quiet -m "chore: canary run $RUN_ID ($PROVIDER)" \
+                || ! git push --quiet origin "$BRANCH" 2>/dev/null; then
+              printf 'FAIL create-branch[%s] (commit/push failed)\n' "$PROVIDER"; FAILED=1; return 1
+            fi
+            printf 'PASS create-branch[%s] branch=%s\n' "$PROVIDER" "$BRANCH"
+
+            local PR_TITLE="$RUN_ID $PROVIDER: trivial canary change" PR_URL PR_N
+            printf 'Closes #%s\n\ncanary run %s (%s)\n' "$ISSUE_N" "$RUN_ID" "$PROVIDER" > pr-body.md
+            PR_URL="$("$TALOS" vcs create-pr "$BRANCH" "$PR_TITLE" pr-body.md)"
+            PR_N="$(printf '%s' "$PR_URL" | grep -oE '[0-9]+$')"
+            if [ -z "$PR_N" ]; then
+              printf 'FAIL create-pr[%s]\n' "$PROVIDER"; FAILED=1; return 1
+            fi
+            printf 'PASS create-pr[%s] pr=#%s\n' "$PROVIDER" "$PR_N"
+            CUR_PR="$PR_N"
+
+            step "post-approval[$PROVIDER]"  "$TALOS" vcs post-approval "$PR_N" qa || return 1
+            step "pr-mergeable[$PROVIDER]"   "$TALOS" vcs pr-mergeable "$PR_N" || return 1
+            step "check-pr-files[$PROVIDER]" "$TALOS" vcs check-pr-files "$PR_N" || return 1
+
+            cleanup
+            return 0
+          }
+
+          for PROVIDER in github github-api; do
+            run_provider "$PROVIDER" || exit 1
+          done
+          exit "$FAILED"
