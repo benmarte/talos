@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(review): when `talos vcs post-approval` refuses a Coverage line, it now names the bad field (`head`, `row`, `behavior`, `callers`, `boundary` or `edges`), a short reason and a valid example, without echoing the reviewer's text, and says it is malformed evidence, not an environment fault. A comma or semicolon list in a field is still refused, now with that reason.
 
 ## [0.30.0] - 2026-12-29
 - fix(qa): retry busy Docker cleanup once after green end-to-end tests. An environment-only failure can now send the same commit back to QA instead of asking the developer for an empty fix.

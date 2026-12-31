@@ -477,12 +477,18 @@ func TestPostApprovalCoverageRefusals(t *testing.T) {
 			if err != nil {
 				msg = err.Error()
 			}
-			// AC3: every refusal is malformed evidence with a bounded correction path.
-			for _, want := range []string{"Coverage " + tc.field + ":", tc.reason, "not an environment or sign-in fault", "BLOCKED: coverage: " + tc.field, "post-approval"} {
+			for _, want := range []string{"Coverage " + tc.field + ":", tc.reason} {
 				if !strings.Contains(msg, want) {
 					t.Errorf("%s: message lacks %q: %s", tc.id, want, msg)
 				}
 			}
+			t.Run("AC3 malformed evidence with a bounded correction path", func(t *testing.T) {
+				for _, want := range []string{"not an environment or sign-in fault", "run post-approval again", "BLOCKED: coverage: " + tc.field} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("message lacks %q: %s", want, msg)
+					}
+				}
+			})
 			for _, bad := range tc.hidden {
 				if strings.Contains(msg, bad) {
 					t.Errorf("%s: message echoes %q: %s", tc.id, bad, msg)
