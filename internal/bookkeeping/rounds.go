@@ -40,6 +40,9 @@ type GateAsk struct {
 	Fresh bool
 	// Head is the pull request's head the round starts from.
 	Head string
+
+	// retryPath commits a QA retry after the ledger admits it, before unblocking.
+	retryPath string
 }
 
 // GateAnswer is the gate's verdict: redispatch (the round is counted and the
@@ -152,8 +155,19 @@ func (g *gating) run(ctx context.Context) error {
 		}
 	}
 	// Only here is pipeline:blocked cleared, right before the round.
+	if a.retryPath != "" {
+		if err := g.k.writeState(a.retryPath, "talos-qa-retry.*", []byte(a.Head+"\n")); err != nil {
+			return stop("state-unavailable pr=" + num(a.PR) + " detail=qa-retry-unwritten")
+		}
+		if !g.vcs(ctx, "label-pr", num(a.PR), "--remove", approvalLabel("qa")).ok() {
+			return stop("label-failed")
+		}
+	}
 	if a.PR > 0 {
 		if !g.vcs(ctx, "label-pr", num(a.PR), "--remove", LabelBlocked).ok() {
+			if a.retryPath != "" {
+				return stop("label-failed")
+			}
 			g.warn("unblock-failed")
 		}
 		if g.answered && !g.vcs(ctx, "label-pr", num(a.PR), "--remove", LabelNeedsOwner).ok() {
@@ -161,6 +175,9 @@ func (g *gating) run(ctx context.Context) error {
 		}
 	}
 	if !g.vcs(ctx, "label-issue", num(a.Issue), "--remove", LabelBlocked).ok() {
+		if a.retryPath != "" {
+			return stop("label-failed")
+		}
 		g.warn("unblock-failed")
 	}
 	card, err := g.moveBoard(ctx, a.Issue, "In progress")
@@ -540,7 +557,8 @@ func (g *gating) sameArea(ctx context.Context) error {
 // holds the issue's pull request (#1766). Its states: "owed" before the
 // question is on the provider (also while comments are off), "asked" after
 // it, "taken" once a developer round from the owner's reply is counted. It
-// goes only when Done accepts that round's result, so neither a lost label,
+// goes only when Done accepts that round's result or a fresh verdict from
+// the owner's explicit QA retry, so neither a lost label,
 // a failed write, a failed dispatch nor a resumed run lets the PR past it.
 const ownerOwed = "talos-owner-question"
 
@@ -554,7 +572,8 @@ func developerQuestionLead(pr int) string {
 func developerQuestionText(pr, issue int) string {
 	return developerQuestionLead(pr) + ". The developer stopped on this PR without finishing it; its reason is in " +
 		"its blocked comment on issue #" + num(issue) + ".\n\nReply on this PR with the decision; the next run sends " +
-		"the developer on from your reply. Removing pipeline:blocked alone does not move this PR on.\n"
+		"the developer on from your reply. To request fresh QA instead, reply `re-run QA`. " +
+		"Removing pipeline:blocked alone does not move this PR on.\n"
 }
 
 type ownerState struct {
@@ -607,7 +626,7 @@ func readOwed(path string) (st ownerState, ok bool, err error) {
 // request pr of issue (#1766): HoldQuestion or "". It is what every path that
 // can merge, enqueue or route past the PR asks besides the foreground's
 // OwnerHold: it posts nothing, labels nothing and never changes the state file,
-// so only Done accepting the developer round from a trusted reply clears it.
+// so the hold survives until a trusted reply's round or QA retry finishes.
 // pr 0 is a PR not known yet: any hold of the issue holds it. A hold of another
 // issue that names pr holds it too. The issue's own state file that cannot be
 // read holds it with an error; so does a state directory that cannot be listed.
@@ -645,10 +664,9 @@ func QuestionHold(stateDir string, pr, issue int) (string, error) {
 	return "", nil
 }
 
-func (k *Keeper) ownerDone(issue int) {
-	if path, ok := k.stateFile(ownerOwed, issue); ok {
-		_ = os.Remove(path)
-	}
+func (k *Keeper) ownerDone(issue int) bool {
+	path, ok := k.stateFile(ownerOwed, issue)
+	return ok && os.Remove(path) == nil
 }
 
 // questionPR is the pull request a developer stopped on: its own, else the
@@ -724,9 +742,8 @@ const (
 
 // OwnerHold is the hold of a developer question, checked before any other
 // stage, the ready step or the merge of the issue's pull request pr. held is
-// empty when nothing holds it, else HoldQuestion or HoldCommentsOff. Held, the Step is a developer round (from the
-// owner's reply, or the one already taken from it and kept), a stop, or empty:
-// wait for the owner.
+// empty when nothing holds it, else HoldQuestion or HoldCommentsOff. A held
+// Step is a developer round, an explicit QA retry, a stop or an owner wait.
 func (k *Keeper) OwnerHold(ctx context.Context, pr, issue int) (s Step, held string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -765,9 +782,9 @@ func (k *Keeper) OwnerHold(ctx context.Context, pr, issue int) (s Step, held str
 			return c.step(Step{Kind: StepRound, Round: r}, err), HoldQuestion
 		}
 	}
-	r, err := c.developerAnswer(ctx, pr, issue)
-	if err != nil || r != nil {
-		return c.step(Step{Kind: StepRound, Round: r}, err), HoldQuestion
+	s, err = c.parkedRound(ctx, pr, issue, true, true, true)
+	if err != nil || s.Kind != "" {
+		return c.step(s, err), HoldQuestion
 	}
 	// No trusted reply yet. Asking again changes nothing on a question that is
 	// up and unanswered but its label, which an unblock may have taken.
@@ -777,36 +794,20 @@ func (k *Keeper) OwnerHold(ctx context.Context, pr, issue int) (s Step, held str
 	return c.step(Step{}, nil), HoldQuestion
 }
 
-// developerAnswer is the developer round from the owner's trusted reply to the
-// newest question on the pull request, when that question is the developer's
-// and has one. nil for none: a question with no reply, another role's, or none.
-func (c *call) developerAnswer(ctx context.Context, pr, issue int) (*Round, error) {
-	t, err := c.trusted(ctx)
-	if err != nil {
-		return nil, err
+// finishOwnerRetryQA ends the hold only on a fresh QA verdict. Removing the
+// old pass label alone is not enough: the gate can recover it from a marker.
+func (c *call) finishOwnerRetryQA(ctx context.Context, issue, pr int) error {
+	st, held, err := c.k.owed(issue)
+	if err != nil || !held || st.state != "asked" || st.pr != pr {
+		return stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=owner-question-state")
 	}
-	thread, err := c.ask(ctx, "read-comments", num(pr))
-	if err != nil {
-		return nil, err
+	if !c.vcs(ctx, "label-pr", num(pr), "--remove", LabelNeedsOwner).ok() {
+		return stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=owner-label")
 	}
-	list, ok := decodeComments(thread.out)
-	if !thread.ok() || !ok {
-		return nil, stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=comments-unreadable")
+	if !c.k.ownerDone(issue) {
+		return stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=owner-question-state")
 	}
-	bodies := trustedBodies(list, t)
-	asked := newestQuestion(bodies)
-	if asked < 0 || !strings.HasPrefix(bodies[asked], developerQuestionLead(pr)+".") {
-		return nil, nil
-	}
-	p, err := readParked(list, t, c.k.cfg("comments.header"), true)
-	if err != nil || p.Role != "developer" {
-		return nil, err
-	}
-	if !t.on {
-		c.note("owner-question", "PR #"+num(pr)+": the reply's author cannot be verified (markers.verify_authors is false, or no identity and no markers.trusted_authors); the PR stays held")
-		return nil, nil
-	}
-	return &Round{Issue: issue, PR: pr, Stage: "developer", Summary: p.Summary, Leased: true, Answered: true}, nil
+	return nil
 }
 
 // ownerUnverified: a decision is taken only from a reply whose author was
@@ -905,6 +906,9 @@ const (
 
 	// StepChecks: QA only waits for a required check. Wait, then QA again.
 	StepChecks Kind = "checks"
+
+	// StepRetryQA: lease the issue, call StartRetryQA, then dispatch fresh QA.
+	StepRetryQA Kind = "retry-qa"
 )
 
 // Step is what follows.
@@ -939,6 +943,9 @@ type Round struct {
 
 	// Stage is the role the attempt is counted for.
 	Stage string
+
+	// RetrySource identifies a direct QA retry, not a developer round.
+	RetrySource string
 
 	// Conflict marks the merge-base round of a conflicting pull request.
 	Conflict bool
@@ -1566,41 +1573,71 @@ func (k *Keeper) ParkedRound(ctx context.Context, pr, issue int, answered, lease
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	c := k.runCall(issue)
-	r, rerun, err := c.parkedRound(ctx, pr, issue, answered, leased)
-	if err == nil && r == nil && !rerun {
-		return c.step(Step{}, nil), false
-	}
-	if rerun {
-		return c.step(Step{}, err), true
-	}
-	return c.step(Step{Kind: StepRound, Round: r}, err), true
+	s, err := c.parkedRound(ctx, pr, issue, answered, leased, false)
+	return c.step(s, err), err != nil || s.Kind != ""
 }
 
-func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased bool) (r *Round, rerun bool, err error) {
+// A durable developer hold accepts only the latest question on this PR,
+// never the answer to another role's question or a stale label.
+func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased, held bool) (Step, error) {
 	if !c.k.commentsOn() {
-		return nil, false, nil
+		return Step{}, nil
 	}
 	t, err := c.trusted(ctx)
 	if err != nil {
-		return nil, false, err
+		return Step{}, err
 	}
 	thread, err := c.ask(ctx, "read-comments", num(pr))
 	if err != nil {
-		return nil, false, err
+		return Step{}, err
 	}
 	list, ok := decodeComments(thread.out)
 	if !thread.ok() || !ok {
 		if answered {
-			return nil, false, stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=comments-unreadable")
+			return Step{}, stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=comments-unreadable")
 		}
-		return nil, false, nil
+		return Step{}, nil
 	}
-	p, err := readParked(list, t, c.k.cfg("comments.header"), answered)
-	if err != nil || p.Role == "" {
-		return nil, false, err
+	header := c.k.cfg("comments.header")
+	p, err := readParked(list, t, header, answered)
+	if err != nil || p.Role == "" || held && p.Role != "developer" {
+		return Step{}, err
 	}
-	if p.Role == "developer" && !t.on {
-		return nil, false, ownerUnverified(pr, issue)
+	if p.Role == "developer" {
+		bodies := trustedBodies(list, t)
+		asked := newestQuestion(bodies)
+		if asked < 0 || !strings.HasPrefix(bodies[asked], developerQuestionLead(pr)+".") {
+			return Step{}, nil
+		}
+		if !t.on {
+			if held {
+				c.note("owner-question", "PR #"+num(pr)+": the reply's author cannot be verified (markers.verify_authors is false, or no identity and no markers.trusted_authors); the PR stays held")
+				return Step{}, nil
+			}
+			return Step{}, ownerUnverified(pr, issue)
+		}
+		if p.Rerun {
+			if openReviewFindings(list, t, header) {
+				return Step{}, stop("qa-retry-blocked pr=" + num(pr) + " issue=" + num(issue) + " detail=open-review-findings")
+			}
+			head, err := c.head(ctx, pr, false)
+			if err != nil {
+				return Step{}, err
+			}
+			s, err := c.retryQA(ctx, issue, pr, head, "owner")
+			if err != nil {
+				return Step{}, err
+			}
+			// Hand-posted questions predate the durable guard. Give them the
+			// same protection before any label can change or dispatch fail.
+			want := ownerState{"asked", pr}
+			st, exists, err := c.k.owed(issue)
+			if err != nil || exists && st != want || !exists && !c.k.owe(issue, want) {
+				return Step{}, stop("state-unavailable pr=" + num(pr) + " issue=" + num(issue) + " detail=owner-question-state")
+			}
+			s.Round.Leased = leased
+			return s, nil
+		}
 	}
 	if p.Rerun {
 		for _, label := range []string{LabelBlocked, LabelNeedsOwner} {
@@ -1612,9 +1649,10 @@ func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased 
 			c.warn("label-failed")
 		}
 		c.release(ctx, issue)
-		return nil, true, nil
+		return Step{Kind: StepNext}, nil
 	}
-	return &Round{Issue: issue, PR: pr, Stage: p.Role, Summary: p.Summary, Leased: leased, Answered: p.Role == "qa" || p.Role == "developer"}, false, nil
+	r := &Round{Issue: issue, PR: pr, Stage: p.Role, Summary: p.Summary, Leased: leased, Answered: p.Role == "qa" || p.Role == "developer"}
+	return Step{Kind: StepRound, Round: r}, nil
 }
 
 // ── from the final message to a verdict ─────────────────────────────────────
@@ -1682,6 +1720,15 @@ type StageRun struct {
 	// QARun are the per-criterion lines `qa-run` left for the driver.
 	QARun []byte
 
+	// QARunFailed retains a nonzero driver command even without an AC line.
+	QARunFailed bool
+
+	// QAFix marks a developer round addressing QA alone.
+	QAFix bool
+
+	// OwnerRetry keeps the developer question held through a fresh QA verdict.
+	OwnerRetry bool
+
 	// Red is Round.Red of the round this developer ran in.
 	Red string
 
@@ -1723,6 +1770,8 @@ type Outcome struct {
 
 	// NonConverging says that a new head failed with the same finding.
 	NonConverging bool
+
+	environmentFix bool
 
 	// Fix is the correction Done completes.
 	Fix *SpecFix
@@ -1884,6 +1933,16 @@ func (c *call) resolve(ctx context.Context, run *StageRun, o *Outcome) error {
 		c.warn("environment-retry", detail...)
 		o.Retry = true
 		return nil
+	}
+	if run.Role == "developer" && run.Shape == "fix-round" && run.QAFix && run.Fix == nil &&
+		run.Red == "" && run.PR > 0 && blocked() && !explicit && noCodeChange(run.Message) {
+		ok, err := c.environmentFix(ctx, run)
+		if err != nil {
+			return err
+		}
+		if ok {
+			o.Verdict, o.PR, o.environmentFix = "PR_OPENED", run.PR, true
+		}
 	}
 	if run.Fix != nil {
 		if err := c.correction(ctx, run, o); err != nil {
@@ -2177,6 +2236,14 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 		DurationS: run.DurationS, Model: run.Model, Dispatch: run.ID, Driver: true,
 		FixRound: run.Shape == "fix-round", Fix: o.Fix, StampRecord: run.StampRecord, Resume: run.Resume,
 	}
+	// The same ready head is about to run QA again. Converting it to a
+	// draft would park it behind the very CI gate it just passed.
+	if retryableQA(&run, &o) {
+		d.Draft = false
+	}
+	if run.OwnerRetry && run.Role == "qa" && !o.CIPending && (o.Verdict == "PASS" || o.Verdict == "FAIL") {
+		d.ownerRetryHead = run.Head
+	}
 	if run.Dispatch != nil && d.Dispatch == "" {
 		d.Dispatch = run.Dispatch.ID
 	}
@@ -2247,6 +2314,20 @@ func (c *call) settle(ctx context.Context, run *StageRun, o *Outcome, r Result) 
 		}
 	}
 	c.outcomes(ctx, run, o)
+	if r.OK && r.Next == "continue" && o.environmentFix {
+		return c.retryQA(ctx, issue, pr, run.HeadBefore, "developer")
+	}
+	if r.OK && r.Next == "fix-round stage=qa" && retryableQA(run, o) {
+		if err := c.specUsable(ctx, pr, issue); err != nil {
+			return Step{}, err
+		}
+		if o.Effect != "qa-failure" {
+			if err := c.qaComment(ctx, pr, issue, o.Message); err != nil {
+				return Step{}, err
+			}
+		}
+		return c.retryQA(ctx, issue, pr, run.Head, "qa")
+	}
 	if o.NonConverging {
 		return Step{}, end("reason=non-converging role=" + role + " pr=" + num(pr) + " issue=" + num(issue))
 	}

@@ -50,6 +50,22 @@ reviewer)
     test "$(git show "$head:greeting.txt")" = hello
     printf '{"version":1,"role":"reviewer","dispatch":"%s","head":"%s","verdict":"APPROVED","summary":"Greeting matches issue 7","evidence":["Coverage %s | behavior=greeting.txt:1 prints hello | callers=greeting.txt:1 plain text | boundary=greeting.txt:1 no input | edges=greeting.txt:1 newline terminated"]}\n' "$TALOS_DISPATCH_ID" "$head" "$head"
     ;;
+qa)
+    test "$TALOS_PR" = 19
+    head=$TALOS_DISPATCH_SHA
+    test "$head" = "$(cat "$HOME/pr-19.head")"
+    test "$(git show "$head:greeting.txt")" = hello
+    if test -f "$HOME/qa-first"; then
+        test "$TALOS_DISPATCH_ID" != "$(cat "$HOME/qa-first")"
+        verdict=PASS
+        summary='Greeting verified'
+    else
+        echo "$TALOS_DISPATCH_ID" > "$HOME/qa-first"
+        verdict=FAIL
+        summary='environment: lane cleanup busy'
+    fi
+    printf '{"version":1,"role":"qa","dispatch":"%s","head":"%s","verdict":"%s","summary":"%s","evidence":["AC1 PASS greeting.txt contains hello"]}\n' "$TALOS_DISPATCH_ID" "$head" "$verdict" "$summary"
+    ;;
 *) exit 1 ;;
 esac
 `
@@ -86,12 +102,28 @@ fi
 printf '{"result":"{\\"version\\":1,\\"role\\":\\"%s\\",\\"dispatch\\":\\"%s\\",\\"head\\":\\"%s\\",\\"verdict\\":\\"%s\\",\\"summary\\":\\"Greeting matches issue 7\\",\\"evidence\\":[\\"Coverage %s | behavior=greeting.txt:1 prints hello | callers=greeting.txt:1 plain text | boundary=greeting.txt:1 no input | edges=greeting.txt:1 newline terminated\\"]}"}\n' "$TALOS_ROLE" "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "$verdict" "$TALOS_DISPATCH_SHA"
 `
 
-func TestOfflineForegroundIssueToMerge(t *testing.T)       { offlineIssueToMerge(t, false, false) }
-func TestOfflineParallelReviewsSettleInOrder(t *testing.T) { offlineIssueToMerge(t, true, false) }
-func TestOfflineParallelReviewInvalidation(t *testing.T)   { offlineIssueToMerge(t, true, true) }
+type offlineScenario int
 
-func offlineIssueToMerge(t *testing.T, overlap, changeSpec bool) {
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+const (
+	offlineNormal offlineScenario = iota
+	offlineParallel
+	offlineChangedSpec
+	offlineRetryQA
+)
+
+func TestOfflineForegroundIssueToMerge(t *testing.T)       { offlineIssueToMerge(t, offlineNormal) }
+func TestOfflineParallelReviewsSettleInOrder(t *testing.T) { offlineIssueToMerge(t, offlineParallel) }
+func TestOfflineParallelReviewInvalidation(t *testing.T)   { offlineIssueToMerge(t, offlineChangedSpec) }
+func TestOfflineQARetryOnSameHead(t *testing.T)            { offlineIssueToMerge(t, offlineRetryQA) }
+
+func offlineIssueToMerge(t *testing.T, scenario offlineScenario) {
+	changeSpec := scenario == offlineChangedSpec
+	overlap := scenario == offlineParallel || changeSpec
+	limit := 25 * time.Second
+	if scenario == offlineRetryQA {
+		limit += 15 * time.Second // Two more isolated runner processes.
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	dir, env, git := processCheckout(t)
 	home := filepath.Dir(dir)
@@ -116,6 +148,9 @@ func offlineIssueToMerge(t *testing.T, overlap, changeSpec bool) {
 			t.Fatal(err)
 		}
 	}
+	if scenario == offlineRetryQA {
+		policy = strings.NewReplacer(`"developer","reviewer"`, `"developer","reviewer","qa"`, `"qa":false`, `"qa":true`).Replace(policy)
+	}
 	engineFile(t, dir, "talos.pipeline.json", policy)
 	git("commit", "-qam", "Pin offline pipeline policy")
 	origin := filepath.Join(home, "origin.git")
@@ -125,12 +160,16 @@ func offlineIssueToMerge(t *testing.T, overlap, changeSpec bool) {
 	host := &offlineGitHub{home: home, origin: origin, env: env, base: git("rev-parse", "HEAD")}
 	host.parallel = overlap
 	host.changeSpec = changeSpec
+	host.retryQA = scenario == offlineRetryQA
 	previous := http.DefaultTransport
 	http.DefaultTransport = host
 	t.Cleanup(func() { http.DefaultTransport = previous })
 
 	var out, diagnostics bytes.Buffer
 	p := runProcess{since: time.Now(), opt: RunOptions{Issue: 7, MaxIterations: 4, Stdout: &out, Stderr: &diagnostics}}
+	if host.retryQA {
+		p.opt.MaxIterations++ // QA runs after review, before the merge pass.
+	}
 	initial, reason := discoverRun(ctx, dir, env, p.warn)
 	if reason != "" {
 		t.Fatal(reason)
@@ -177,11 +216,11 @@ func offlineIssueToMerge(t *testing.T, overlap, changeSpec bool) {
 	var results []string
 	for _, row := range rows {
 		switch row.Kind() {
-		case "validator", "developer", "reviewer", "security":
+		case "validator", "developer", "reviewer", "security", "qa":
 			verdict, _ := row.Text("verdict")
 			results = append(results, row.Kind()+":"+verdict)
-			if (row.Kind() == "reviewer" || row.Kind() == "security") && row["input_sha"] != host.head {
-				t.Fatalf("unbound reviewer result: %v", row)
+			if (row.Kind() == "reviewer" || row.Kind() == "security" || row.Kind() == "qa") && row["input_sha"] != host.head {
+				t.Fatalf("unbound stage result: %v", row)
 			}
 		case "stage_effect":
 			if row.Role() != "orchestrator" || row["input_sha"] != host.head {
@@ -202,6 +241,12 @@ func offlineIssueToMerge(t *testing.T, overlap, changeSpec bool) {
 	want := []string{"validator:CONFIRMED", "developer:PR_OPENED", "reviewer:started", "reviewer:applied", "reviewer:APPROVED", "merged"}
 	if overlap {
 		want = append(want[:len(want)-1], "security:started", "security:applied", "security:CLEAR", "merged")
+	}
+	if scenario == offlineRetryQA {
+		want = append(want[:len(want)-1], "qa:started", "qa:applied", "qa:FAIL", "qa:started", "qa:applied", "qa:PASS", "merged")
+		if !strings.Contains(out.String(), "reason=qa-environment-retry issue=7 pr=19 head="+host.head+" count=1 max=1 source=qa") {
+			t.Fatalf("missing retry reason or charge for %s:\n%s", host.head, &out)
+		}
 	}
 	if !slices.Equal(results, want) {
 		t.Fatalf("recorded results %v, want %v", results, want)

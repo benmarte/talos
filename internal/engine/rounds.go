@@ -134,7 +134,7 @@ func (f *foreground) advance(ctx context.Context, s bookkeeping.Step) bookkeepin
 		switch s.Kind {
 		case bookkeeping.StepNext, bookkeeping.StepStop, bookkeeping.StepFail:
 			return s
-		case bookkeeping.StepRound:
+		case bookkeeping.StepRound, bookkeeping.StepRetryQA:
 			r := s.Round
 			if r == nil || r.Issue != f.result.Issue || r.PR <= 0 {
 				return loopError("state-unavailable")
@@ -151,6 +151,16 @@ func (f *foreground) advance(ctx context.Context, s bookkeeping.Step) bookkeepin
 			}
 			if closed := f.checkOpen(ctx, r.Issue, r.PR); closed.Kind != "" {
 				return closed
+			}
+			if s.Kind == bookkeeping.StepRetryQA {
+				if started := f.observe(ctx, f.keeper.StartRetryQA(ctx, r)); started.Kind != bookkeeping.StepNext {
+					return started
+				}
+				f.reviews = nil
+				req := prompt.Request{Role: router.StageQA, Issue: r.Issue, PR: r.PR}
+				req.Dispatch.SHA = r.Head
+				s = f.runStage(ctx, req, r)
+				continue
 			}
 			s = f.openMappedRound(ctx, r)
 		case bookkeeping.StepReview, bookkeeping.StepDevelop:
@@ -362,6 +372,10 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 	req.Draft = d.Draft
 	run := bookkeeping.StageRun{Role: req.Role, Issue: req.Issue, PR: req.PR, Draft: d.Draft,
 		Targeted: f.opt.Issue != 0, Detached: f.detached, SlotState: "none"}
+	if req.Role == router.StageQA && round != nil && round.RetrySource != "" {
+		run.OwnerRetry = round.RetrySource == "owner"
+		round = nil // neither a batch review nor a developer fix
+	}
 	if req.Role != router.StageDocs {
 		d := deferredStage{issue: req.Issue, role: req.Role}
 		w, err := f.available(ctx, d)
@@ -394,7 +408,7 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 		req.PR = 0
 	}
 	if req.PR > 0 {
-		if req.Role != router.StageDeveloper {
+		if req.Role != router.StageDeveloper && !run.OwnerRetry {
 			if s := f.ownerHeld(ctx, req.PR, req.Issue); s.Kind != "" {
 				return s
 			}
@@ -411,6 +425,9 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 		if s.Kind != "" {
 			return s
 		}
+		if req.Dispatch.SHA != "" && req.Dispatch.SHA != head {
+			return dispatchFailed("head-moved")
+		}
 		run.Head = head
 	}
 	if round != nil {
@@ -418,6 +435,7 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 			return dispatchFailed("head-moved")
 		}
 		run.InBatch, run.Red = req.Role != router.StageDeveloper, round.Red
+		run.QAFix = round.Stage == "qa" && !round.Conflict && !round.CI && len(round.Reviewed) == 0
 	}
 	switch req.Role {
 	case router.StagePlanner:
@@ -1100,6 +1118,7 @@ func bindExecution(run *bookkeeping.StageRun, x Execution) {
 	}
 	run.Message, run.ID = x.Message, x.Dispatch.ID
 	run.QARun, run.StampRecord = x.QARun, x.StampRecord
+	run.QARunFailed = x.Request.QARunStatus != nil && *x.Request.QARunStatus != 0
 	run.Dispatch = nil
 	if x.Request.ResultContext != "" {
 		run.Dispatch = &bookkeeping.Dispatch{ID: run.ID, Head: x.Dispatch.SHA, Epoch: x.Dispatch.Epoch, Context: x.Request.ResultContext}

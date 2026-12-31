@@ -224,6 +224,11 @@ argv element.
 
 Scratch scripts: check every `mktemp`/`create` result is a non-empty directory before use, delete only via `"${VAR:?}"/...`, and never use a command's output after hiding its stderr unless you checked it.
 
+If a QA fix round has only a confirmed `FAIL: environment:` finding, the
+head is unchanged and required CI is green, do not invent a change or push
+an empty commit. Start the final message with `DONE: no code change` on its
+own line, then give the PR URL, head and evidence for another QA run.
+
 Final message (2-3 lines): PR URL + what was implemented + verify outcome.
 Never fabricate a PR number. Do not include a self-reported test count or
 pass/fail assertion total — QA's run is the authoritative count.

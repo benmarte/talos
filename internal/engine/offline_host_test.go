@@ -35,6 +35,9 @@ type offlineGitHub struct {
 	approved          bool
 	parallel, secured bool
 	changeSpec        bool
+	retryQA, qaPassed bool
+	prBlocked         bool
+	issueBlocked      bool
 	checked           bool
 	headRead          bool
 	issueRead         bool
@@ -94,6 +97,10 @@ func (h *offlineGitHub) issue() offlineObject {
 	if h.agentFile("issue-7.label") == "pipeline:confirmed" {
 		label = "pipeline:confirmed"
 	}
+	labels := []offlineObject{{"name": label}}
+	if h.issueBlocked {
+		labels = append(labels, offlineObject{"name": "pipeline:blocked"})
+	}
 	assignees := []offlineObject{}
 	if h.claimed {
 		assignees = append(assignees, offlineObject{"login": "operator"})
@@ -108,7 +115,7 @@ func (h *offlineGitHub) issue() offlineObject {
 	}
 	return offlineObject{"number": 7, "state": state, "title": "Add a greeting", "user": offlineObject{"login": "author"},
 		"body":   spec,
-		"labels": []offlineObject{{"name": label}}, "assignees": assignees,
+		"labels": labels, "assignees": assignees,
 		"html_url": "https://github.com/example/project/issues/7"}
 }
 
@@ -117,6 +124,12 @@ func (h *offlineGitHub) pull() offlineObject {
 	labels := []offlineObject{}
 	if h.approved {
 		labels = append(labels, offlineObject{"name": "review:approved"})
+	}
+	if h.prBlocked {
+		labels = append(labels, offlineObject{"name": "pipeline:blocked"})
+	}
+	if h.qaPassed {
+		labels = append(labels, offlineObject{"name": "qa:pass"})
 	}
 	if h.secured {
 		labels = append(labels, offlineObject{"name": "security:approved"})
@@ -130,6 +143,13 @@ func (h *offlineGitHub) pull() offlineObject {
 		pr["merged_at"] = time.Now().UTC().Format(time.RFC3339)
 	}
 	return pr
+}
+
+func (h *offlineGitHub) attemptCount() int {
+	if h.retryQA {
+		return 1
+	}
+	return 0
 }
 
 func (h *offlineGitHub) serve(r *http.Request) (int, any) {
@@ -206,9 +226,21 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 		note := offlineObject{"id": 100 + len(h.issueNotes) + len(h.prNotes), "user": user, "body": body.Body,
 			"created_at": time.Now().UTC().Format(time.RFC3339), "html_url": "https://github.com/example/project/" + path}
 		switch {
-		case path == "issues/7/comments" && h.merge != "" && len(h.issueNotes) == 0 && strings.Contains(body.Body, "<!-- talos:issue-closed pr=19 -->"):
+		case path == "issues/7/comments" && h.retryQA && h.prBlocked && h.issueBlocked && len(h.issueNotes) == 0 &&
+			strings.Contains(body.Body, "<!-- talos:attempt stage=qa count=1 total=1 key=qa-"+h.head+" -->"):
+			h.issueNotes = append(h.issueNotes, note)
+		case path == "issues/7/comments" && h.merge != "" && len(h.issueNotes) == h.attemptCount() && strings.Contains(body.Body, "<!-- talos:issue-closed pr=19 -->"):
 			h.issueNotes = append(h.issueNotes, note)
 		case path == "issues/19/comments" && h.head != "" && len(h.prNotes) == 0 && strings.Contains(body.Body, "<!-- talos:spec -->"):
+			h.prNotes = append(h.prNotes, note)
+		case path == "issues/19/comments" && h.retryQA && h.approved && len(h.prNotes) == 2 &&
+			h.agentFile("stages") == "validator\ndeveloper\nreviewer\nqa" &&
+			strings.Contains(body.Body, "**QA:** FAIL — FAIL: environment: lane cleanup busy") &&
+			strings.Contains(body.Body, "<!-- talos:qa-verdict sha="+h.head+" digest="):
+			h.prNotes = append(h.prNotes, note)
+		case path == "issues/19/comments" && h.retryQA && len(h.prNotes) == 3 && len(h.issueNotes) == 1 && !h.issueBlocked && !h.prBlocked &&
+			h.agentFile("stages") == "validator\ndeveloper\nreviewer\nqa\nqa" &&
+			strings.Contains(body.Body, "<!-- talos:approval sha="+h.head+" role=qa -->"):
 			h.prNotes = append(h.prNotes, note)
 		case path == "issues/19/comments" && h.parallel && h.approved && len(h.prNotes) == 2 && strings.Contains(body.Body, "<!-- talos:approval sha="+h.head+" role=security -->") && strings.Contains(body.Body, "Coverage "+h.head+" |"):
 			h.prNotes = append(h.prNotes, note)
@@ -221,7 +253,40 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 			return 0, nil
 		}
 		return 201, note
+	case "POST issues/7/labels":
+		if h.retryQA && len(h.prNotes) == 3 && !h.issueBlocked && slices.Equal(body.Labels, []string{"pipeline:blocked"}) {
+			h.issueBlocked = true
+			return 200, h.issue()["labels"]
+		}
+	case "DELETE issues/19/labels/pipeline:review", "DELETE issues/19/labels/qa:pass":
+		if h.retryQA && !h.qaPassed && len(h.prNotes) == 3 {
+			return 404, offlineObject{"message": "Label does not exist"}
+		}
+	case "DELETE issues/7/labels/pipeline:blocked":
+		if h.qaPassed && !h.issueBlocked {
+			return 404, offlineObject{"message": "Label does not exist"}
+		}
+		if h.issueBlocked && len(h.issueNotes) == 1 && len(h.prNotes) == 3 {
+			h.issueBlocked = false
+			return 200, h.issue()["labels"]
+		}
+	case "DELETE issues/19/labels/pipeline:blocked":
+		if h.qaPassed && !h.prBlocked {
+			return 404, offlineObject{"message": "Label does not exist"}
+		}
+		if h.prBlocked && len(h.issueNotes) == 1 && len(h.prNotes) == 3 {
+			h.prBlocked = false
+			return 200, h.pull()["labels"]
+		}
 	case "POST issues/19/labels":
+		if h.retryQA && len(h.prNotes) == 3 && !h.prBlocked && slices.Equal(body.Labels, []string{"pipeline:blocked"}) {
+			h.prBlocked = true
+			return 200, h.pull()["labels"]
+		}
+		if h.retryQA && len(h.prNotes) == 4 && !h.qaPassed && slices.Equal(body.Labels, []string{"qa:pass"}) {
+			h.qaPassed = true
+			return 200, h.pull()["labels"]
+		}
 		if h.parallel && h.approved && !h.secured && len(h.prNotes) == 3 && slices.Equal(body.Labels, []string{"security:approved"}) {
 			h.secured = true
 			return 200, h.pull()["labels"]
@@ -232,7 +297,7 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 		}
 		h.failure = fmt.Errorf("unexpected labels %v after %d PR notes, already approved=%t", body.Labels, len(h.prNotes), h.approved)
 	case "GET commits/" + h.head + "/check-runs":
-		if h.approved {
+		if h.approved && (!h.retryQA || h.qaPassed && !h.prBlocked && !h.issueBlocked) {
 			h.checked = true
 		}
 		return 200, offlineObject{"total_count": 1, "check_runs": []offlineObject{{"id": 15, "name": "greeting", "head_sha": h.head, "status": "completed", "conclusion": "success"}}}
@@ -243,6 +308,9 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 		wantStages := "validator\ndeveloper\nreviewer"
 		if h.parallel {
 			wantStages += "\nsecurity"
+		}
+		if h.retryQA {
+			wantStages += "\nqa\nqa"
 		}
 		if h.merge != "" || !h.issueRead || body.Method != "merge" || body.SHA != h.head || h.head == "" || h.parallel && !h.secured ||
 			h.agentFile("stages") != wantStages || h.git(ctx, "rev-parse", "refs/heads/"+offlineBranch) != body.SHA {
@@ -258,7 +326,7 @@ func (h *offlineGitHub) serve(r *http.Request) (int, any) {
 			return 204, nil
 		}
 	case "PATCH issues/7":
-		if h.merge != "" && len(h.issueNotes) == 1 && !h.closed && body.State == "closed" {
+		if h.merge != "" && len(h.issueNotes) == h.attemptCount()+1 && !h.closed && body.State == "closed" {
 			h.closed = true
 			return 200, h.issue()
 		}

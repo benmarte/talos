@@ -1593,6 +1593,7 @@ var (
 		`qa-run: verdict PASS \((?:prose only: \d+ criteria to hand-check; no tests to run|\d+ test criteria green,(?: \d+ same,)? \d+ prose to hand-check)\)(?: e2e ok)?`,
 		`qa-run: unverifiable prose policy: note \(report one you cannot check as .AC<n> prose unverified \(<why>\).; it is not a FAIL\)`,
 		`qa-run: e2e ok`,
+		`qa-run: e2e Docker teardown busy after green tests; retrying verify\.e2e once`,
 		`qa-run: e2e artifacts (?:none found in \S+|upload failed \(exit \d+\)|kept the first \d+ of \d+ files \(max_files \d+\)|skipped \d+ file\(s\) over the \d+ MB total \(max_mb\))`,
 		`qa-run: work video (?:attached \(\d+ file\(s\)\)|skipped \d+ file\(s\) over the \d+ MB cap|not attached \((?:` + videoReason + `)\))`,
 		`qa-run: targeted_commands from \S+`,

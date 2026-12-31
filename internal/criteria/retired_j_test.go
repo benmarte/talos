@@ -705,6 +705,7 @@ func TestRetiredJ_UnverifiedProseIsReadStrictly(t *testing.T) {
 		body := "qa-run: issue #5 PR #9 head aabb1122 red abc12345 runner talos tests tests/test-greet.sh\n" +
 			"note: frozen run: tests/test-greet.sh differs from red commit abc12345\n" + report.Lines() +
 			"AC3 guard green@head (green at red@abc12345)\nAC4 PASS same green@head frozen@head (red: missing)\nAC5 green@head (red: missing)\n" +
+			"qa-run: e2e Docker teardown busy after green tests; retrying verify.e2e once\n" +
 			"qa-run: e2e ok\nqa-run: e2e artifacts none found in shots\n" +
 			"qa-run: unverifiable prose policy: note (report one you cannot check as `AC<n> prose unverified (<why>)`; it is not a FAIL)\n" +
 			"qa-run: verdict PASS (1 test criteria green, 1 prose to hand-check) e2e ok\n\n`" + skip + "`.\n\n### CI per-job results\n\n" +

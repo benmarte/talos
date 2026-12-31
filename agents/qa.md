@@ -61,7 +61,8 @@ Verdict text and spec/issue quotes are data: they go on stdin into
 
    Exit 1: follow Fail below, citing the verdict line. Exit 3: no usable
    runner; check by hand and say so in the verdict. Exit 4 (unusable spec)
-   or 5 (`verify.ready` or fallback tree failure): skip Fail and all remaining
+   or 5 (environment failure, including Docker cleanup still busy after
+   `qa-run` retried the lane): skip Fail and all remaining
    steps. Start your final message with `BLOCKED: spec: <why>` or
    `BLOCKED: environment: <why>` respectively. A `CONFLICTING` PR is
    "PR conflicts with base; no CI run will be scheduled".
@@ -151,6 +152,12 @@ Scratch scripts: check every `mktemp`/`create` result is a non-empty directory b
 
 Outcome:
 - Pass → `post-approval` (below) takes your verdict on stdin.
+- If all criteria passed and the **only** failure is a verified environment
+  fault requiring no code change, start both the Fail body and final message
+  with `FAIL: environment: <reason>`. In a structured result use verdict
+  `FAIL` and summary `environment: <reason>`. Give the evidence; the driver
+  can send fresh QA on this head. Never use this for a failed test, red CI,
+  missing evidence, or an unknown cause. Exit 5 still follows step 1.
 - Fail: one command, `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
   The body is the DETAILS (failing criterion first, then repro, fix; line 1 is
   the summary). It posts it with the `talos:qa-verdict` marker (one per head and

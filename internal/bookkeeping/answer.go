@@ -891,6 +891,7 @@ var findingLine = regexp.MustCompile(`(?m)^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|F
 
 var (
 	ownerQuestion = regexp.MustCompile(`^Design decision needed: ([a-z]+) blocked PR`)
+	rerunQA       = regexp.MustCompile(`(?i)^re-?run[ \t]+qa\b`)
 	flakyLine     = regexp.MustCompile(`^AC[0-9]+ FAIL flaky`)
 	qaFailed      = regexp.MustCompile(`^\*\*QA:\*\*\s+FAIL\b`)
 )
@@ -902,8 +903,8 @@ type Parked struct {
 	// Role is the stage whose finding is taken; empty for no such finding.
 	Role string
 
-	// Rerun says that the owner answered a flaky QA question with `re-run`:
-	// no round, back to QA.
+	// Rerun requests fresh QA instead of a fix round. A developer question
+	// requires an explicit QA command; bare `re-run` is only for flaky QA.
 	Rerun bool
 
 	// Summary holds the findings, one delimited block a role, and the replies.
@@ -940,6 +941,9 @@ func readParked(list []comment, t trust, headerTemplate string, answered bool) (
 		said := replies()
 		if len(said) == 0 {
 			return Parked{}, nil
+		}
+		if rerunQA.MatchString(strings.TrimLeft(openingLine(said[len(said)-1]), "`*")) {
+			return Parked{Role: "developer", Rerun: true}, nil
 		}
 		text, err := parkedSummary([]string{"developer"}, []string{bodies[asked]}, said)
 		return Parked{Role: "developer", Summary: text}, err

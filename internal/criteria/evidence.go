@@ -844,6 +844,7 @@ var (
 		`qa-run: unverifiable prose policy: note \(report one you cannot check as .AC<n> prose unverified ` +
 			`\(<why>\).; it is not a FAIL\)`,
 		`qa-run: e2e ok`,
+		`qa-run: e2e Docker teardown busy after green tests; retrying verify\.e2e once`,
 		`qa-run: e2e artifacts (?:none found in ` + reNoSpace + `|upload failed \(exit [0-9]+\)` +
 			`|kept the first [0-9]+ of [0-9]+ files \(max_files [0-9]+\)|skipped [0-9]+ file\(s\) over the [0-9]+ MB total \(max_mb\))`,
 		`qa-run: work video (?:attached \([0-9]+ file\(s\)\)|skipped [0-9]+ file\(s\) over the [0-9]+ MB cap` +

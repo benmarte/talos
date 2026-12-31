@@ -855,6 +855,65 @@ func TestQARunEnvironmentAndFlake(t *testing.T) {
 	equal(t, "a cancelled run puts HEAD back", r.branch && r.at[r.dir] == headSHA, true)
 }
 
+func TestQARunE2ETeardown(t *testing.T) {
+	const lane = "run-browser-suite --cleanup"
+	const network = " Network lane_default  Resource is still in use\n"
+	const volume = " Volume lane_data Resource is still in use\n"
+	const green = "  8 passed (12.4s)\nno runtime errors\n"
+	busy := CommandResult{Output: []byte(green + network), ExitCode: 1}
+	for _, tc := range []struct {
+		name string
+		runs []CommandResult
+		exit int
+	}{
+		{"network clears", []CommandResult{busy, {Output: []byte(green)}}, ExitOK},
+		{"compose progress", []CommandResult{{Output: []byte(green + " Container app-1  Stopping\n Container app-1  Removed\n" + network + volume), ExitCode: 1}, {}}, ExitOK},
+		{"unrelated step", []CommandResult{{Output: []byte(green + "upload: permission denied\n" + network), ExitCode: 1}}, ExitFail},
+		{"unrelated exit after cleanup", []CommandResult{{Output: []byte(green + network + "coverage below threshold\n"), ExitCode: 1}}, ExitFail},
+		{"volume persists", []CommandResult{busy, {Output: []byte("8 passed, no runtime errors\n" + volume), ExitCode: 1}}, ExitEnvironment},
+		{"retry fails spec", []CommandResult{busy, {Output: []byte("1 failed\n" + green + network), ExitCode: 1}}, ExitFail},
+		{"retry unrelated exit", []CommandResult{busy, {Output: []byte(green), ExitCode: 2}}, ExitFail},
+		{"failed shard", []CommandResult{{Output: []byte("1 failed\n" + green + network), ExitCode: 1}}, ExitFail},
+		{"runtime error", []CommandResult{{Output: []byte("8 passed\n1 runtime error\n" + volume), ExitCode: 1}}, ExitFail},
+		{"startup", []CommandResult{{Output: []byte(network + green), ExitCode: 1}}, ExitFail},
+		{"earlier lane only", []CommandResult{{Output: []byte(green + network + green), ExitCode: 1}}, ExitFail},
+		{"no tests", []CommandResult{{Output: []byte("0 passed\n" + network), ExitCode: 1}}, ExitFail},
+		{"other resource", []CommandResult{{Output: []byte(green + "Container lane Resource is still in use\n"), ExitCode: 1}}, ExitFail},
+		{"untrusted text", []CommandResult{{Output: []byte(green + "Network $(cmd) Resource is still in use\n"), ExitCode: 1}}, ExitFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: "check", "feature.txt": "hello"})
+			e := r.engine(greetSpec, map[string]any{"verify.e2e": lane})
+			n := 0
+			e.Run = func(ctx context.Context, cmd Command) (CommandResult, error) {
+				if cmd.Kind != CommandE2E {
+					return r.run(ctx, cmd)
+				}
+				equal(t, "configured verification", cmd.Argv, []string{"bash", "-c", lane})
+				if n >= len(tc.runs) {
+					t.Fatal("unexpected e2e retry")
+				}
+				n++
+				return tc.runs[n-1], nil
+			}
+			got := qa(e, "")
+			equal(t, "attempts", n, len(tc.runs))
+			equal(t, "exit", got.ExitCode, tc.exit)
+			switch tc.exit {
+			case ExitEnvironment:
+				equal(t, "fault", ClassifyQAFailure(got.Results).Fault, QAEnvironment)
+				has(t, "reason", got.Results, "BLOCKED environment: e2e Docker teardown: Resource is still in use after one retry\n")
+			case ExitFail:
+				equal(t, "verdict", got.Verdict, "FAIL")
+				has(t, "reason", got.Stdout, "qa-run: verdict FAIL e2e exited ")
+			case ExitOK:
+				has(t, "retry", got.Stdout, "retrying verify.e2e once\n")
+				has(t, "fresh success", got.Stdout, "qa-run: e2e ok\n")
+			}
+		})
+	}
+}
+
 func TestQARunEvidenceIsBoundToTheHead(t *testing.T) {
 	impl := map[string]string{greet: "check", "feature.txt": "hello"}
 	run := func(live string, stage Stage) (QARun, []string) {

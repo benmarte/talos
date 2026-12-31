@@ -62,6 +62,8 @@ type Done struct {
 	// DocsSkip marks the stamp of a docs gate that needed no docs stage.
 	DocsSkip bool
 
+	ownerRetryHead string
+
 	// Resume says that an earlier call with these arguments may have been cut
 	// off. Comments are then looked for before they are posted.
 	Resume bool
@@ -352,6 +354,11 @@ func (c *call) done(ctx context.Context, d Done) (next, slug string, err error) 
 	if repair && s.d.PR > 0 && s.slug == "" && s.d.Verdict == "" {
 		if !c.vcs(ctx, "label-issue", num(s.d.Issue), "--remove", LabelDev).ok() {
 			return "", "", stop("label-failed")
+		}
+	}
+	if d.ownerRetryHead != "" && !stopped {
+		if err := c.completeOwnerQA(ctx, d); err != nil {
+			return "", "", err
 		}
 	}
 	// The stage's work is complete: the next `next` answers at once.

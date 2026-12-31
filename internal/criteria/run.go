@@ -1237,8 +1237,8 @@ func (q *qaRun) restoreFrozen() bool {
 	return true
 }
 
-// blockEnvironment closes a run whose environment was not fit to test: the code
-// was never judged, so there is no criterion line and no report.
+// blockEnvironment replaces any partial results when the environment prevents
+// a complete verdict, including a failed cleanup after green tests.
 func (q *qaRun) blockEnvironment() int {
 	q.restoreFrozen()
 	orig := q.orig
@@ -1773,6 +1773,18 @@ func (q *qaRun) judge(in judgement) int {
 	if e2e := q.cfg("verify.e2e"); e2e != "" && len(in.present) > 0 {
 		q.beginArtifacts()
 		res := q.exec(CommandE2E, "bash", "-c", e2e)
+		if res.ExitCode > 0 && q.ctx.Err() == nil && busyE2ETeardown(res.Output) {
+			// Replay only the configured lane, including its own cleanup. Never
+			// derive a command or Docker resource name from project output.
+			q.say("qa-run: e2e Docker teardown busy after green tests; retrying verify.e2e once")
+			q.beginArtifacts()
+			res = q.exec(CommandE2E, "bash", "-c", e2e)
+			if res.ExitCode > 0 && busyE2ETeardown(res.Output) {
+				q.readyOut = res.Output
+				q.envFail = "e2e Docker teardown: Resource is still in use after one retry"
+				return q.blockEnvironment()
+			}
+		}
 		q.collectArtifacts()
 		if res.ExitCode != 0 {
 			q.say("e2e failure output (data):")
@@ -1798,6 +1810,41 @@ func (q *qaRun) judge(in judgement) int {
 	q.say("qa-run: verdict PASS (%d test criteria green,%s %d prose to hand-check)%s",
 		table.Count(KindTest), same, table.Count(KindProse), suffix)
 	return ExitOK
+}
+
+var (
+	e2ePassed  = regexp.MustCompile(`^[1-9][0-9]* passed(?: \([0-9.hms ]+\))?(?:, no runtime errors)?$`)
+	e2eBusy    = regexp.MustCompile(`^(?:Network|Volume)\s+[a-zA-Z0-9_.-]+\s+Resource is still in use$`)
+	e2eCleanup = regexp.MustCompile(`^(?:Container|Network|Volume)\s+[a-zA-Z0-9_.-]+\s+(?:Stopping|Stopped|Removing|Removed)$`)
+	e2eRed     = regexp.MustCompile(`(?i)\b(?:fail(?:s|ed|ing|ures?)?|[a-z]*errors?|flaky|timed out|interrupted|panic|fatal|not ok)\b|[✘×✗]`)
+)
+
+// busyE2ETeardown requires a positive summary before the Compose diagnostic.
+// A failing spec anywhere in the lane vetoes retry, even across shards.
+func busyE2ETeardown(output []byte) bool {
+	green, busy := false, false
+	for len(output) > 0 {
+		var line []byte
+		line, output, _ = bytes.Cut(output, []byte("\n"))
+		line = bytes.TrimSpace(line)
+		switch {
+		case e2ePassed.Match(line):
+			green, busy = true, false
+		case e2eBusy.Match(line):
+			if !green {
+				return false
+			}
+			busy = true
+		case bytes.EqualFold(bytes.TrimSuffix(line, []byte(".")), []byte("no runtime errors")):
+			continue
+		case e2eRed.Match(line):
+			return false
+		case green && len(line) != 0 && !e2eCleanup.Match(line):
+			// An unrelated step after the tests could be the non-zero exit.
+			return false
+		}
+	}
+	return busy
 }
 
 // ── Evidence files ───────────────────────────────────────────────────────────

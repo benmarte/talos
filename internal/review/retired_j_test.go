@@ -415,6 +415,12 @@ func TestRetiredJ_UnverifiedProseUnderEachPolicy(t *testing.T) {
 	const unver = "AC2 prose unverified (no browser: Playwright is not configured)"
 	only := "AC1 red@abc12345 green@head\n" + unver
 
+	recovered := "qa-run: e2e Docker teardown busy after green tests; retrying verify.e2e once\nqa-run: e2e ok\n" + only
+	clean := newFake()
+	if _, err := newTestGate(t, clean, nil, nil).PostVerdict(ctx, VerdictRequest{PR: testPR, Issue: 5, Body: []byte(recovered)}); err == nil || len(clean.comments) != 0 {
+		t.Fatal("a recovered teardown was accepted as a product failure")
+	}
+
 	f := newFake()
 	if _, err := newTestGate(t, f, nil, nil).PostApproval(ctx, ApprovalRequest{PR: testPR, Role: "qa", Issue: 5, Body: []byte(only)}); err != nil {
 		t.Fatal(err)
