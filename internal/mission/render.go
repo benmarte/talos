@@ -144,7 +144,7 @@ func stageName(s string) string {
 }
 func tone(s string) string { return cmp.Or(stages[s][1], "cyan") }
 func (d *Deck) LanesChip() string {
-	return fmt.Sprintf(`<span class="livepill" data-piece="lanes-live"><i></i>%d / %d lanes live</span>`, len(d.lanes), d.maxLanes)
+	return fmt.Sprintf(`<span class="livepill" data-piece="lanes-live"><i></i><span>%d<span class="lane-slash">/</span>%d<span class="wide-label"> lanes live</span></span></span>`, len(d.lanes), d.maxLanes)
 }
 func (d *Deck) HeaderExtras() string {
 	return `<span data-piece="meta"><span class="meta">updated ` + d.opt.Now.Format("02 Jan 15:04") + `</span></span>` + d.LanesChip()
