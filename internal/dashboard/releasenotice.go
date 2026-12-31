@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/benmarte/talos/internal/buildinfo"
@@ -49,6 +50,9 @@ func (d *dashboard) checker() *releasecheck.Checker {
 	defer d.relMu.Unlock()
 	if d.releases == nil {
 		d.releases = &releasecheck.Checker{Home: d.runs.Home}
+		if testing.Testing() { // no test of any package asks GitHub unless it gives a fixture
+			d.releases.Enabled = func() bool { return false }
+		}
 	}
 	return d.releases
 }
