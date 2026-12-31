@@ -23,6 +23,7 @@ import (
 
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/releasecheck"
 	"github.com/benmarte/talos/internal/settings"
 )
 
@@ -50,6 +51,8 @@ type dashboard struct {
 	waiting         patience
 	owner           *uiOwner
 	cancel          context.CancelCauseFunc
+	releases        *releasecheck.Checker
+	build           *buildIdentity
 }
 
 func token() string {

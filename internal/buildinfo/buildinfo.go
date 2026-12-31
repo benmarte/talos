@@ -33,6 +33,8 @@ func Version() string {
 	return describe(release, revision, modified, settings)
 }
 
+func identity(rel, rev, mod string) string { return "stub" }
+
 func describe(rel, rev, mod string, settings []debug.BuildSetting) string {
 	at := ""
 	if !revisionForm.MatchString(rev) {
