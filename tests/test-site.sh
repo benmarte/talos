@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Checks the landing page. Claims are compared with main's README.md and
-# docs/reference.md, so fetch origin/main first. Needs git, python3 and node.
+# Compare the landing page to the release and docs on origin/main.
+# Fetch that ref first, as in pages.yml. Needs git, python3 and node.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python3 -I - <<'PY'
 import json, os, re, struct, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
+from functools import lru_cache
 from html.parser import HTMLParser
 
 REPO = "https://github.com/benmarte/talos"
@@ -18,6 +19,7 @@ def read(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
 
+@lru_cache(maxsize=None)
 def main_doc(path):
     return subprocess.check_output(["git", "show", "origin/main:" + path]).decode()
 
@@ -105,8 +107,8 @@ def slugs(markdown):
     return found
 
 def doc_link(href):
-    """(file, anchor) for a link to README.md or docs/reference.md on GitHub."""
-    m = re.match(re.escape(REPO) + r"(?:/blob/[^/]+/(README\.md|docs/reference\.md))?(?:#(.*))?$", href)
+    """(file, anchor) for a Markdown link on main or a repo README anchor."""
+    m = re.fullmatch(re.escape(REPO) + r"(?:/blob/main/([\w./-]+\.md))?(?:#(.*))?", href)
     if not m or not (m.group(1) or m.group(2)):
         return None
     return m.group(1) or "README.md", m.group(2)
@@ -128,11 +130,14 @@ def ac2():
     assert not missing, "missing local files: %s" % missing
     broken = [h for h in links if h.startswith("#") and h[1:] not in ids]
     assert not broken, "broken in-page links: %s" % broken
-    heads = {f: slugs(main_doc(f)) for f in ("README.md", "docs/reference.md")}
-    assert "nope" not in heads["README.md"] and "status-line" in heads["README.md"], "heading slugs"
-    docs = [doc_link(h) for h in links if doc_link(h)]
-    assert docs, "no links to README.md or docs/reference.md"
-    bad = [(f, a) for f, a in docs if a not in (None, "readme") and a not in heads[f]]
+    docs = {doc_link(h) for h in links if h.startswith((REPO + "/blob/", REPO + "#"))}
+    assert None not in docs, "repo docs must link to Markdown on main"
+    files = {f for f, a in docs}
+    required = {"README.md", "docs/reference.md", "docs/upgrade.md", "docs/dashboard-access.md"}
+    assert required <= files, "missing links to %s" % sorted(required - files)
+    heads = {f: slugs(main_doc(f)) for f in files}
+    assert "status-line" in heads["README.md"], "heading slugs"
+    bad = [(f, a) for f, a in docs if a is not None and (f, a) != ("README.md", "readme") and a not in heads[f]]
     assert not bad, "no such heading on main: %s" % bad
 
 def names(readme, label):
@@ -189,21 +194,101 @@ def ac3():
     assert {h: n.attrs.get("data-line") for h, n in shown.items()} == {h: v[0] for h, v in table.items()}, \
         "status-line harness claims differ from the table: %s" % sorted(shown)
     line = re.search(r"^talos #7 stage: qa .*$", section, re.M).group(0)
-    command = re.search(r"`(set -g status-right [^`]*)`", table["codex"][1]).group(1).replace("<TALOS_HOME>", "~/.talos")
+    settings = re.findall(r"`(set -g [^`]*)`", table["codex"][1])
     bars = [n for n in nodes if "status-bar" in n.attrs.get("class", "").split()]
     assert len(bars) == 1 and line in squash(bars[0].text()), "want one status-line mockup showing the real line"
     hero = [n for n in nodes if "term-line" in n.attrs.get("class", "").split()]
     assert hero and all(line in squash(n.text()) for n in hero), "the hero status line is not the real line"
     tmux = [n for n in nodes if n.attrs.get("data-fallback") == "tmux"]
     assert len(tmux) == 1, "want one tmux fallback block"
-    text = squash(tmux[0].text())
-    assert command in text and "bash ~/.talos/scripts/talos-status.sh --line" in text, "tmux and manual commands"
-    assert line not in text, "the tmux block shows the line as built in"
+    examples = [n.text().strip() for n in tmux[0].walk() if n.tag == "pre"]
+    assert settings and examples == ["\n".join(settings).replace("<TALOS_HOME>", "~/.talos"), "talos status --line"], \
+        "expected the documented tmux settings and a separate manual status command"
+    assert line not in squash(tmux[0].text()), "the tmux block shows the line as built in"
     for h, n in shown.items():
         up = n
         while up is not None and up is not tmux[0]:
             up = up.parent
         assert (up is not None) == (table[h][0] == "tmux"), "%s is listed under the wrong status-line group" % h
+
+def section(root, name):
+    matches = [n for n in root.walk() if n.attrs.get("id") == name]
+    assert len(matches) == 1, "expected one #%s" % name
+    return matches[0]
+
+def release_version():
+    # Pages fetches main without tags. Use its latest published changelog entry.
+    release = re.search(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d\d-\d\d", main_doc("CHANGELOG.md"), re.M)
+    assert release, "no published release in main's changelog"
+    return release.group(1)
+
+def release():
+    root = Tree(read("index.html")).root
+    hero, start = section(root, "hero"), section(root, "start")
+    tag = "v" + release_version()
+    links = [n for n in hero.walk() if n.tag == "a" and n.attrs.get("href", "").startswith(REPO + "/releases/tag/")]
+    assert len(links) == 1 and links[0].attrs["href"] == REPO + "/releases/tag/" + tag \
+        and tag in squash(links[0].text()).split(), "hero must show and link to %s" % tag
+
+    guide = main_doc("docs/upgrade.md")
+    previous = re.search(r"^# Upgrading from (v[\d.]+) ", guide, re.M).group(1)
+    upgrade = [n for n in start.walk() if "upgrade" in n.attrs.get("class", "").split()]
+    assert len(upgrade) == 1 and previous in upgrade[0].text(), "missing upgrade instructions for %s" % previous
+    for block in (hero, upgrade[0]):
+        assert any(n.tag == "a" and n.attrs.get("href") == REPO + "/blob/main/docs/upgrade.md"
+                   for n in block.walk()), "missing current upgrade guide link"
+    preview = "bash install.sh --global --dry-run"
+    assert preview in guide and any(n.tag == "code" and n.text() == preview for n in upgrade[0].walk()), \
+        "show the upgrade preview before changing an existing installation"
+    advice = squash(upgrade[0].text()).lower()
+    for action in ("stop active runs", "finish pending merges", "back up", "merge.auto: false"):
+        assert action in advice, "missing upgrade precaution: %s" % action
+
+def onboarding():
+    root = Tree(read("index.html")).root
+    readme = main_doc("README.md")
+    stale = re.findall(r"\b(?:talos(?:-[\w-]+)?|pipeline-[\w-]+)\.(?:sh|py)\b|\.talos/scripts/", root.text())
+    assert not stale, "obsolete shell or Python commands: %s" % stale
+
+    # Compare what the copy buttons put on the clipboard, not individual highlighted spans.
+    install = re.search(r"^## Install\n.*?```bash\n(.*?)```", readme, re.M | re.S).group(1)
+    commands = [line.split(" #", 1)[0].rstrip() for line in install.strip().splitlines()]
+    plugins = re.findall(r"`(/plugin [^`]+)`", readme)
+    assert commands and len(plugins) == 2, "native install and optional plugin commands missing from README"
+    minimum = re.search(r"^go ([\d.]+)$", main_doc("go.mod"), re.M).group(1)
+    if minimum.endswith(".0") and minimum.count(".") == 2:
+        minimum = minimum[:-2]
+    go = r"\bGo\s+" + re.escape(minimum) + r"(?:\+| or (?:newer|later))"
+    for name in ("hero", "start"):
+        block = section(root, name)
+        cards = [n for n in block.walk() if "cmd-card" in n.attrs.get("class", "").split()]
+        assert len(cards) >= 2, "missing install cards in #%s" % name
+        for card, want in zip(cards, (commands, plugins)):
+            copied = [n.text().splitlines() for n in card.walk() if n.tag == "pre"]
+            assert copied == [want], "wrong copyable commands in #%s: %s" % (name, copied)
+            assert any(n.tag == "button" and "copy" in n.attrs.get("class", "").split() for n in card.walk()), \
+                "missing copy control in #%s" % name
+        assert "optional" in cards[1].text().lower(), "Claude registration must be optional"
+        assert re.search(go, squash(block.text().partition(commands[0])[0])), \
+            "show Go %s minimum before installation in #%s" % (minimum, name)
+
+    quickstart = ["/talos:setup", "talos bootstrap-labels", "talos vcs label-issue 42 --add pipeline:ready", "talos run"]
+    steps = [squash(n.text()) for n in section(root, "start").walk() if n.tag == "code" and n.parent.tag == "li"]
+    assert steps == quickstart and all(s in readme for s in quickstart), \
+        "expected setup, label creation, explicit queueing and a native run in order"
+    resume = {squash(n.text()) for n in section(root, "resume").walk() if n.tag == "code"}
+    for example in ("talos run --list", "talos run --stop <id>", "talos run --issue 42", "TALOS_PROFILE=local talos run"):
+        assert example in resume, "missing lane command: %s" % example
+
+    prompts = [squash(n.text()) for n in section(root, "ai-install").walk() if n.tag == "pre"]
+    assert len(prompts) == 1 and re.search(go, prompts[0]), "AI setup must check the Go prerequisite"
+    prompt = prompts[0]
+    guidance = prompt.lower()
+    for text in (REPO, "bash talos/install.sh --global", "${TALOS_HOME:-$HOME/.talos}/bin", "talos version",
+                 "skills/setup/SKILL.md", "talos.pipeline.json", "ask before updating", "before applying",
+                 "do not queue an issue or start a run"):
+        assert text.lower() in guidance, "AI setup missing: %s" % text
+    assert not re.search(r"pipeline:ready|/talos:pipeline|\btalos run\b", prompt), "AI setup must not start work"
 
 def css_rules(css, inside=()):
     """(enclosing preludes, declarations) for every rule block."""
@@ -249,7 +334,7 @@ function load() {
   global.window = global; window.matchMedia = q => ({matches: q.includes('reduce') === (mode === 'reduce'), addEventListener() {}});
   global.setInterval = () => { started++; live.add(++ids); return ids; };
   global.clearInterval = id => live.delete(id); global.setTimeout = () => 0;
-  new Function(src)();
+  new Function('navigator', src)({});
   return {boxes, live, started};
 }
 const out = {started: load().started};
@@ -281,6 +366,13 @@ def ac4():
     images = [k.attrs.get("src") for s in slides for k in s.walk() if k.tag == "img"]
     assert images == ["img/%s.png" % n for n in ("dashboard-fleet", "project-map-browser", "settings-page", "buzz-fleet")], \
         "carousel slides in the HTML: %s" % images
+    dots = [n for n in section(root, "carousel").walk() if "dot" in n.attrs.get("class", "").split()]
+    assert len(dots) == len(slides) and all(n.attrs.get("aria-label") for n in dots), "one named control per slide"
+    for n in root.walk():
+        if n.tag == "img":
+            src = n.attrs["src"]
+            assert n.attrs.get("alt", "").strip(), "missing alt text for %s" % src
+            assert (int(n.attrs["width"]), int(n.attrs["height"])) == png_size(src), "wrong dimensions for %s" % src
     assert "scroll-snap-type" in css and re.search(r"overflow-x\s*:\s*auto", css), "no scroll without JS"
 
 BOXES = ("switch", "carousel")
@@ -419,11 +511,11 @@ def profile_json():
 
 def teams():
     root = Tree(read("index.html")).root
-    sec = [n for n in root.walk() if n.attrs.get("id") == "teams"]
-    assert len(sec) == 1, "no teams section"
+    sec = section(root, "teams")
     ref = main_doc("docs/reference.md")
-    codes = [squash(n.text()) for n in sec[0].walk() if n.tag == "code"]
-    for c in codes + [squash(n.text()) for n in sec[0].walk() if n.tag == "small" and n.text().startswith("talos.sh")]:
+    codes = [squash(n.text()) for n in sec.walk() if n.tag == "code" or (n.tag == "small" and n.text().startswith("talos "))]
+    assert "talos state --summary" in codes, "missing native state summary command"
+    for c in codes:
         m = re.match(r"([a-z_]+\.[a-z_]+): (\S+)$", c)
         if m:
             rows = [r for r in ref.splitlines() if r.startswith("| `%s` |" % m.group(1))]
@@ -432,9 +524,9 @@ def teams():
         if re.fullmatch(r"[a-z_]+\.[a-z_]+", c):
             assert any(r.startswith("| `%s` |" % c) for r in ref.splitlines()), "unknown config key: %s" % c
             continue
-        m = re.match(r"talos\.sh ([a-z-]+)", c)
-        assert m and ("talos.sh %s" % m.group(1)) in ref, "unknown command in the teams section: %s" % c
-    summary = [n for n in sec[0].walk() if "data-summary" in n.attrs]
+        example = re.sub(r"^talos claim \d+$", "talos claim <N>", c)
+        assert "`%s`" % example in ref, "unknown command in the teams section: %s" % c
+    summary = [n for n in sec.walk() if "data-summary" in n.attrs]
     assert len(summary) == 1, "no state summary mockup"
     lines = summary[0].text().splitlines()
     assert [l.split(":")[0] for l in lines] == ["where=in flight", "where=waiting", "where=next", "where=theirs",
@@ -506,6 +598,8 @@ def seo():
                 types.add(item.get("@type"))
                 if item.get("@type") in ("WebSite", "SoftwareApplication"):
                     assert item.get("url") == canonical, "JSON-LD url"
+                if item.get("@type") == "SoftwareApplication":
+                    assert item.get("softwareVersion") == release_version(), "JSON-LD version differs from main's release"
     assert {"WebSite", "SoftwareApplication"} <= types, "JSON-LD types: %s" % sorted(types)
 
 def analytics():
@@ -543,7 +637,7 @@ def hides(d):
 def one_cell(d):
     return re.sub(r"\s", "", d.get("grid-area", "")) == "1/1" or (d.get("grid-row") == "1" and d.get("grid-column") == "1")
 
-def ac6():
+def panel_layout():
     root = Tree(read("index.html")).root
     cls = lambda n, c: c in n.attrs.get("class", "").split()
     box = [n for n in root.walk() if n.attrs.get("id") == "switch"]
@@ -561,7 +655,7 @@ def ac6():
             if s.startswith(".js ") and decls(body).get("display") == "none"]
     assert not gone, "a .js .panel rule still sets display:none: %s" % gone
 
-def ac7():
+def panel_visibility():
     css = read("site.css")
     assert not hides({"opacity": "0"}), "the hiding detector"
     off, on = rule(css, ".js .panel"), rule(css, ".js .panel.active")
@@ -574,7 +668,7 @@ def unscoped(css):
     return [s for chain, body in css_rules(css) if re.search(layout, body)
             for s in panel_sels(chain[-1]) if not s.startswith(".js ")]
 
-def ac8():
+def panel_scope():
     assert unscoped(".panel{display:none}") and not unscoped(".js .panel{display:none}"), "the scope detector"
     bad = unscoped(read("site.css"))
     assert not bad, "panel layout rules outside .js: %s" % bad
@@ -590,13 +684,15 @@ for label, check in (("AC1 loads nothing from another origin except the Google t
                      ("AC8 list names match what the reader sees", ac8),
                      ("AC9 the stage line notes the stages main has off by default", ac9),
                      ("AC10 no box starts a timer under reduced motion", ac10),
+                     ("Current release, upgrade guide and precautions", release),
+                     ("Native install, safe AI setup and lane commands", onboarding),
                      ("SEO metadata, icons and share card", seo),
                      ("Profile example is formatted, highlighted JSON from main", profile_json),
                      ("Teams section uses commands, keys and output from main", teams),
                      ("Google tag is in head", analytics),
-                     ("AC6 switch panels share one grid cell", ac6),
-                     ("AC7 inactive switch panels are hidden from tab order and readers", ac7),
-                     ("AC8 panel stacking is scoped under .js so the no-JS page shows every panel", ac8)):
+                     ("AC6 switch panels share one grid cell", panel_layout),
+                     ("AC7 inactive switch panels are hidden from tab order and readers", panel_visibility),
+                     ("AC8 panel stacking is scoped under .js so the no-JS page shows every panel", panel_scope)):
     try:
         check()
         print("ok   " + label)

@@ -56,6 +56,7 @@
       "url": "https://benmarte.github.io/talos/",
       "description": "Talos turns a labeled issue into a reviewed, merged PR — spec, build, review, QA and merge, with your own tests as the gate. Any LLM, any harness, any tracker.",
       "applicationCategory": "DeveloperApplication",
+      "softwareVersion": "0.30.0",
       "operatingSystem": "macOS, Linux",
       "isAccessibleForFree": true,
       "sameAs": ["https://github.com/benmarte/talos"]
@@ -85,20 +86,24 @@
 <section class="hero" id="hero">
   <div class="wrap hero-grid">
     <div data-claim>
-      <div class="eyebrow">Issue-to-PR orchestrator</div>
+      <div class="release-row">
+        <a class="release" href="https://github.com/benmarte/talos/releases/tag/v0.30.0">v0.30.0 · Native Go release ↗</a>
+        <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/upgrade.md">Upgrade guide</a>
+      </div>
       <h1>One queue.<br><span class="grad">Any model,<br>any harness,<br>any tracker.</span></h1>
-      <p class="lead">Talos takes a labeled issue through spec, build, review, QA and merge, with your own tests as the gate. Swap the LLM, the CLI harness or the tracker and keep the same pipeline. Stop any time and resume where you left off, on any model: your tracker and git hold the state, not a database.</p>
+      <p class="lead">Talos takes a labeled issue through spec, build, review, QA and merge. Your tests decide what ships. Stop a lane, switch models and pick up where you left off.</p>
       <div class="install-grid">
         <div class="cmd-card">
-          <div class="cmd-label">Claude Code plugin</div>
-          <pre><span class="cmd">/plugin marketplace add benmarte/talos</span>
-<span class="cmd">/plugin install talos@talos</span></pre>
+          <div class="cmd-label">Install Talos · macOS or Linux · Go 1.24+</div>
+          <pre><span class="cmd">git clone https://github.com/benmarte/talos</span>
+<span class="cmd">bash talos/install.sh --global</span>
+<span class="cmd">export PATH="${TALOS_HOME:-$HOME/.talos}/bin:$PATH"</span></pre>
           <button class="copy" type="button" hidden>Copy</button>
         </div>
         <div class="cmd-card">
-          <div class="cmd-label">Any harness · shared install</div>
-          <pre><span class="cmd">git clone https://github.com/benmarte/talos</span>
-<span class="cmd">bash talos/install.sh --global</span></pre>
+          <div class="cmd-label">Optional · register the plugin in Claude Code</div>
+          <pre><span class="cmd">/plugin marketplace add benmarte/talos</span>
+<span class="cmd">/plugin install talos@talos</span></pre>
           <button class="copy" type="button" hidden>Copy</button>
         </div>
       </div>
@@ -112,7 +117,7 @@
       <div class="orbit" aria-hidden="true"><span></span><span></span></div>
       <div class="screen">
         <div class="screen-top"><i></i><i></i><i></i><span>talos · Fleet view</span></div>
-        <img src="img/dashboard-fleet.png" alt="Talos Fleet dashboard with KPI tiles and the live pipeline, showing example projects" width="1280" height="1635">
+        <img src="img/dashboard-fleet.png" alt="Talos Fleet dashboard with three live lanes and two issues awaiting decisions" width="1280" height="1665">
       </div>
       <div class="term-float">
         <div class="tl">Status line · every harness</div>
@@ -165,11 +170,12 @@
         <div class="panel" id="p-tracker" data-claim>
           <h3 class="panel-label">Any tracker</h3>
           <div class="chips">
-            <div class="chip" data-list="tracker" data-item="GitHub"><span class="led"></span><div>GitHub<small>gh CLI or a token</small></div></div>
+            <div class="chip" data-list="tracker" data-item="GitHub"><span class="led"></span><div>GitHub<small>issues and pull requests</small></div></div>
             <div class="chip" data-list="tracker" data-item="GitLab"><span class="led"></span><div>GitLab<small>merge requests</small></div></div>
             <div class="chip" data-list="tracker" data-item="Azure DevOps"><span class="led"></span><div>Azure DevOps<small>work items and PRs</small></div></div>
             <div class="chip" data-list="tracker" data-item="plan.md"><span class="led"></span><div>Local plan.md<small>a checklist in the repo</small></div></div>
           </div>
+          <p class="note">Talos calls the GitHub, GitLab and Azure DevOps APIs directly. Use a token or an existing CLI login. No tracker CLI is required.</p>
           <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#providers-and-prerequisites">Providers and prerequisites</a></p>
         </div>
       </div>
@@ -183,7 +189,7 @@
       <div>
         <div class="eyebrow">02 — How it works</div>
         <h2>From issue to merged PR, in code.</h2>
-        <p class="lead">Label an issue <code>pipeline:ready</code>. Talos checks that the spec maps acceptance criteria to tests before the build. You can require the project owner to approve a design before implementation.</p>
+        <p class="lead">Label an issue <code>pipeline:ready</code>. The native Go driver checks that each acceptance criterion maps to a test before the build. You can require design approval before implementation.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#the-stage-flow">The stage flow</a>
     </div>
@@ -258,7 +264,8 @@
       <div>
         <div class="eyebrow">04 — See it work</div>
         <h2>Watch it move, then watch it land.</h2>
-        <p class="lead">A status line in your terminal, a live Fleet dashboard, a project map, settings pages and a Buzz plugin.</p>
+        <p class="lead">Run <code>talos ui</code> to see live lanes across your local projects. Open a project for its run history and per-agent usage, or follow the current stage in your terminal.</p>
+        <p class="note">The dashboard starts locally. With sign-in enabled, viewers see only the projects you grant them. Admins can change settings and stop runs. Visitors see only what you explicitly publish. <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/dashboard-access.md">Dashboard access</a></p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#live-updating">Live updating</a>
     </div>
@@ -292,10 +299,10 @@
           </ul>
           <div class="mock-code">
             <span class="cmd-label">tmux.conf lines</span>
-            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
+            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; ~/.talos/bin/talos status --line)'
 set -g status-interval 5</pre>
             <span class="cmd-label">or by hand</span>
-            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
+            <pre>talos status --line</pre>
             <p class="way-note">The installer prints these and never edits <code>~/.tmux.conf</code>.</p>
           </div>
         </div>
@@ -305,20 +312,20 @@ set -g status-interval 5</pre>
     <div class="carousel" id="carousel" aria-roledescription="carousel" aria-label="Screenshots">
       <div class="track" tabindex="0">
         <figure class="slide" data-claim>
-          <div class="shot"><img src="img/dashboard-fleet.png" alt="Talos Fleet view: KPI tiles, live pipeline and lanes for example projects" width="1280" height="1635"></div>
+          <div class="shot"><img src="img/dashboard-fleet.png" alt="Fleet showing the active stages, lane capacity and recent merges across three example projects" width="1280" height="1665"></div>
           <figcaption><h3>Fleet view</h3><p>Pick a project folder, start a detached run and stop a lane now or after its stage. See activity across participating local installations.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#the-fleet-view">Fleet view</a></figcaption>
         </figure>
         <figure class="slide" data-claim>
-          <div class="shot"><img src="img/project-map-browser.png" alt="A project map in the browser showing what needs attention and work in flight" width="1280" height="1008" loading="lazy"></div>
+          <div class="shot"><img src="img/project-map-browser.png" alt="Project dashboard with order exports in Build and an invoice question waiting at Validate" width="1280" height="1008" loading="lazy"></div>
           <figcaption><h3>Project map</h3><p>What needs you, what is in flight, what merged and what it cost.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#project-map">Project map</a></figcaption>
         </figure>
         <figure class="slide" data-claim>
-          <div class="shot"><img src="img/settings-page.png" alt="Settings page Stages panel with each stage's switch, model, runner and timeout" width="1210" height="778" loading="lazy"></div>
-          <figcaption><h3>Settings pages</h3><p>Set each stage's switch, model and runner, and see where values come from.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#settings-page">Settings page</a></figcaption>
+          <div class="shot"><img class="contain" src="img/settings-page.png" alt="Stages panel showing the order, model, runner, effort, conditions and timeout for each stage" width="1159" height="731" loading="lazy"></div>
+          <figcaption><h3>Settings pages</h3><p>Reorder stages, choose a model and runner for each, and see where settings come from.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#settings-page">Settings page</a></figcaption>
         </figure>
         <figure class="slide" data-claim>
-          <div class="shot"><img class="contain" src="img/buzz-fleet.png" alt="The Talos Fleet view inside Buzz" width="2032" height="1177" loading="lazy"></div>
-          <figcaption><h3>Buzz plugin</h3><p>The Fleet view and project maps inside Buzz, with no token.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#buzz-plugin">Buzz plugin</a></figcaption>
+          <div class="shot"><img class="contain" src="img/buzz-fleet.png" alt="Talos project cards inside Buzz showing issues that need attention across four example projects" width="1000" height="760" loading="lazy"></div>
+          <figcaption><h3>Buzz plugin</h3><p>Open the saved Fleet view in Buzz. Without a saved view, project cards show what needs your attention.</p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#buzz-plugin">Buzz plugin</a></figcaption>
         </figure>
       </div>
       <div class="controls" hidden>
@@ -388,15 +395,15 @@ set -g status-interval 5</pre>
       <div>
         <div class="eyebrow">06 — Stop, switch, resume</div>
         <h2>Stop any time. Switch models. Pick up where you left off.</h2>
-        <p class="lead">A run keeps its starting settings. After a stop, use <code>talos.sh run --handoff</code> to see the last stage, saved work and next steps. To wait through a temporary usage limit instead, start with <code>--wait-retry</code>.</p>
+        <p class="lead">Each lane keeps its starting settings. Use <code>talos run --list</code> to find its run ID. After a stop, <code>talos run --handoff</code> shows the last stage, saved work and next steps.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#resume">Resume</a>
     </div>
     <ol class="steps steps-4">
-      <li class="step"><b>01 · Start</b><code>bash ~/.talos/scripts/talos.sh run</code><p>Works the queue on your active profile.</p></li>
-      <li class="step"><b>02 · Stop</b><code>bash ~/.talos/scripts/talos.sh run --stop</code><p>Ends the run at its next pass, never mid-stage, and cuts a CI or merge-queue wait short. <code>--stop --now</code> ends it at once.</p></li>
-      <li class="step"><b>03 · Switch</b><code>TALOS_PROFILE=local bash ~/.talos/scripts/talos.sh run</code><p>The same issue on another LLM or harness. Or change <code>agents.profile</code>.</p></li>
-      <li class="step"><b>04 · Resume</b><code>/talos:pipeline</code><p>After a cleared session, a token limit or a crash. Any agentic CLI can follow the pipeline skill.</p></li>
+      <li class="step"><b>01 · Start</b><code>talos run</code><p>Work the queue with your active profile. Add <code>--wait-retry</code> to wait through temporary usage limits.</p></li>
+      <li class="step"><b>02 · Stop one lane</b><code>talos run --stop &lt;id&gt;</code><p>Replace &lt;id&gt; with the run ID. The current stage finishes first. Wait for Stopped before continuing.</p></li>
+      <li class="step"><b>03 · Continue</b><code>talos run --issue 42</code><p>Pick up issue 42 from its recorded state. Talos checks the latest approvals and outstanding decisions.</p></li>
+      <li class="step"><b>04 · Or switch profiles</b><code>TALOS_PROFILE=local talos run</code><p>Start a new queue run with your configured local profile instead. Other lanes keep their settings.</p></li>
     </ol>
     <h3 class="sub state-head">Your VCS is the context</h3>
     <ul class="state-grid">
@@ -421,7 +428,7 @@ set -g status-interval 5</pre>
         <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#multi-user-claims">Multi-user claims</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#parallel-runs-and-locking">Parallel runs and locking</a></p>
       </div>
       <figure class="mock team-mock">
-        <figcaption><b>Your view of a shared repo</b><small>talos.sh state --summary</small></figcaption>
+        <figcaption><b>Your view of a shared repo</b><small>talos state --summary</small></figcaption>
         <div class="mock-code">
           <pre data-summary>where=in flight: PR #58 (#42) at reviewer
 where=waiting: nothing
@@ -432,14 +439,14 @@ where=unassigned: #60</pre>
       </figure>
     </div>
     <ul class="state-grid">
-      <li class="state-card"><b>The assignee is the lock</b><p><code>talos.sh claim 42</code> assigns an issue to you and reads it back. On GitHub and GitLab, if two people claim at once, the lowest login keeps it. No label or file is added.</p></li>
+      <li class="state-card"><b>The assignee is the lock</b><p><code>talos claim 42</code> assigns an issue to you and reads it back. On GitHub and GitLab, if two people claim at once, the lowest login keeps it. No label or file is added.</p></li>
       <li class="state-card"><b>Their work stays theirs</b><p>While claiming is on, runs and sweeps act only on your issues and their PRs. An unassigned issue waits until someone claims it; no one's Talos grabs it first.</p></li>
       <li class="state-card"><b>One merge queue across machines</b><p>With <code>merge.queue_lock: remote</code>, a lock ref on origin lets one queue pass per base branch run at a time. A crashed holder's lock expires after its lease, 600 s by default.</p></li>
       <li class="state-card"><b>Shared config, your own setup</b><p>Keep <code>issues.assignee: self</code> in the committed config. Per-project user overrides let each person pick their own profile and machine-specific settings.</p></li>
     </ul>
     <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#merge-queue">Merge queue</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#per-project-user-overrides">Per-project user overrides</a></p>
     <h3 class="sub lanes-head">Parallel lanes, each in its own worktree</h3>
-    <p class="note">Start one driver per lane with <code>talos.sh run --lane auto</code>. Each claims a free lane, a git worktree of the repo, so its stages never share a checkout with another run or with yours.
+    <p class="note">Start one driver per lane with <code>talos run --lane auto</code>. Each claims a free lane, a git worktree of the repo, so its stages never share a checkout with another run or with yours.
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#multi-lane-repos">Multi-lane repos</a></p>
     <ol class="lanes" aria-label="Four lanes of one repo">
       <li class="lane"><span class="lane-dir">repo-lane-1</span><b>#42</b><small>developer</small></li>
@@ -483,29 +490,36 @@ where=unassigned: #60</pre>
       <div>
         <div class="eyebrow">09 — Get started</div>
         <h2>Install, then queue an issue.</h2>
-        <p class="lead">Needs <code>bash</code>, <code>git</code>, <code>python3</code> and your tracker's CLI. Check <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#providers-and-prerequisites">provider capabilities</a> before switching hosts. Already running Talos? Read the <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#upgrading-from-v0280">v0.29.0 upgrade and rollback guide</a> first.</p>
+        <p class="lead">Build the native program first, including for Claude Code. On macOS or Linux you need Bash, Git and Go 1.24 or newer. Python and tracker CLIs are optional.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#install-and-setup">Install and setup</a>
     </div>
+    <aside class="upgrade" data-claim>
+      <h3>Upgrading from v0.29.0?</h3>
+      <p>Stop active runs, finish pending merges and back up your Talos home. From the new checkout, preview changes with <code>bash install.sh --global --dry-run</code>. <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/upgrade.md">Upgrade and rollback guide</a></p>
+      <p>Want a person to merge? Set <code>merge.auto: false</code> before restarting. Turning off GitHub’s “Allow auto-merge” no longer stops Talos from merging a PR that passes all gates. <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#human-merge">Human merge</a></p>
+    </aside>
     <div class="start-panel">
       <div class="cmd-card">
-        <div class="cmd-label">Claude Code plugin</div>
+        <div class="cmd-label">Install for all projects</div>
+        <pre><span class="cmd">git clone https://github.com/benmarte/talos</span>
+<span class="cmd">bash talos/install.sh --global</span>
+<span class="cmd">export PATH="${TALOS_HOME:-$HOME/.talos}/bin:$PATH"</span></pre>
+        <button class="copy" type="button" hidden>Copy</button>
+      </div>
+      <div class="cmd-card">
+        <div class="cmd-label">Optional · manual Claude Code registration</div>
         <pre><span class="cmd">/plugin marketplace add benmarte/talos</span>
 <span class="cmd">/plugin install talos@talos</span></pre>
         <button class="copy" type="button" hidden>Copy</button>
       </div>
-      <div class="cmd-card">
-        <div class="cmd-label">Any harness · one copy in ~/.talos</div>
-        <pre><span class="cmd">git clone https://github.com/benmarte/talos</span>
-<span class="cmd">bash talos/install.sh --global</span></pre>
-        <button class="copy" type="button" hidden>Copy</button>
-      </div>
     </div>
+    <p class="note">Add the export line to your shell profile for future sessions. Run <code>talos version</code> to check the build. Source builds show a commit instead of a release number. The Claude adapter registers the plugin automatically; use the manual commands only if needed.</p>
     <ol class="steps steps-4">
-      <li class="step"><b>01 · Set up</b><code>/talos:setup</code><p>In Claude Code. Detects provider, base branch and test command, and writes the config.</p></li>
-      <li class="step"><b>02 · Labels</b><code>bash ~/.talos/scripts/bootstrap-labels.sh</code><p>Creates the <code>pipeline:*</code> labels on GitHub.</p></li>
-      <li class="step"><b>03 · Queue</b><code>gh issue edit 42 --add-label pipeline:ready</code><p>Only a person queues work.</p></li>
-      <li class="step"><b>04 · Run</b><code>/talos:pipeline</code><p>Or <code>bash ~/.talos/scripts/talos.sh run</code> without Claude Code.</p></li>
+      <li class="step"><b>01 · Set up</b><code>/talos:setup</code><p>Run in your project in Claude Code. Other agents can follow the setup prompt below.</p></li>
+      <li class="step"><b>02 · Labels</b><code>talos bootstrap-labels</code><p>Create the pipeline labels in your project. For an unassigned issue, run <code>talos claim 42</code> first.</p></li>
+      <li class="step"><b>03 · Queue</b><code>talos vcs label-issue 42 --add pipeline:ready</code><p>Replace 42 with your issue number. Only a person queues work.</p></li>
+      <li class="step"><b>04 · Run</b><code>talos run</code><p>Or use <code>/talos:pipeline</code> in Claude Code.</p></li>
     </ol>
     <div class="ai-install" id="ai-install" data-claim>
       <h3>Or let your AI install it</h3>
@@ -514,9 +528,10 @@ where=unassigned: #60</pre>
       <div class="cmd-card">
         <div class="cmd-label">AI install prompt</div>
         <pre>Install Talos in this repository and configure it for this project.
-1. Clone https://github.com/benmarte/talos to a temp directory and run `bash talos/install.sh --global`.
-2. Read `~/.talos/skills/setup/SKILL.md` and follow it: detect my tracker, base branch and test commands, ask me about roles and runners, write `talos.pipeline.json`, and create the pipeline labels.
-3. Show me the config before changing anything I did not ask for. Do not queue an issue or start a run.</pre>
+1. Check for Bash, Git, Go 1.24+ and an existing Talos install. If Talos is already installed, show me the upgrade and rollback guide and ask before updating.
+2. For a fresh install, run `git clone https://github.com/benmarte/talos` and `bash talos/install.sh --global` in a temporary directory. Add `${TALOS_HOME:-$HOME/.talos}/bin` to the session PATH and verify with `talos version`.
+3. Back in my project, read `${TALOS_HOME:-$HOME/.talos}/skills/setup/SKILL.md` and follow it. Detect the tracker, base branch and test commands. Ask about roles and runners, then show me the proposed `talos.pipeline.json` and labels before applying them.
+4. Do not queue an issue or start a run.</pre>
         <button class="copy" type="button" hidden>Copy</button>
       </div>
     </div>
