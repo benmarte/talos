@@ -66,6 +66,41 @@ func TestUpgradeNoStatuslineStillChecksDependencies(t *testing.T) {
 	}
 }
 
+func TestUpgradeDeferredStatusChainSurvivesRollback(t *testing.T) {
+	o, out := upgradeHome(t)
+	shellLayout(t, o)
+	o.NoStatusline, o.Claude, o.Harness = true, false, []string{"cursor"}
+	h := o.statusHook("cursor")
+	files := map[string]string{
+		h.settings: `{"statusLine":{"command":"bash $TALOS_HOME/statusline-chain-cursor.sh"}}`,
+		h.legacy:   legacyWrapper + "\n",
+		h.backup:   `{"command":"my-filter"}`,
+	}
+	for path, value := range files {
+		statusPut(t, path, value)
+	}
+	if err := o.apply(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	putRun(t, o.Home, nil)
+	o.NoStatusline = false
+	for _, rollback := range []bool{false, true} {
+		o.Rollback = rollback
+		out.Reset()
+		if err := o.apply(t.Context()); err != nil {
+			t.Fatalf("rollback=%v: %v\n%s", rollback, err, out)
+		}
+		if !rollback && !strings.Contains(out.String(), "Deferring") {
+			t.Fatalf("migration did not defer: %s", out)
+		}
+		for path, value := range files {
+			if statusRead(t, path) != value {
+				t.Errorf("rollback=%v: changed %s", rollback, path)
+			}
+		}
+	}
+}
+
 func TestUpgradeNoStatuslineRollbackLeavesSkippedFilesAlone(t *testing.T) {
 	o, out := upgradeHome(t)
 	shellLayout(t, o)

@@ -749,7 +749,7 @@ func (o Options) upgrade(ctx context.Context, again bool) error {
 		if err != nil || !native {
 			return o.workError("upgrade", work.reasons, err)
 		}
-		fmt.Fprintf(o.Out, "Deferring v0.29.0 cleanup: %d unfinished run or worktree entries. Updating native Talos only; keeping shell scripts, services and legacy skills. Repeat talos install --global when the work is resolved.\n", len(work.reasons))
+		fmt.Fprintf(o.Out, "Deferring v0.29.0 cleanup: %d unfinished run or worktree entries. Keeping shell scripts, services, status lines and legacy skills. Repeat talos install --global when the work is resolved.\n", len(work.reasons))
 		o.deferCleanup = true
 		return o.update(ctx, homeNative)
 	}

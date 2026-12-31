@@ -498,8 +498,12 @@ func (o Options) installGlobal(ctx context.Context, program bool) error {
 			return err
 		}
 	}
-	if err := o.Statuslines(ctx); err != nil {
-		return err
+	// Legacy status hooks can own wrappers that only the migration
+	// transaction backs up before removal.
+	if !o.deferCleanup {
+		if err := o.Statuslines(ctx); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(o.Out, "Talos executable:", o.Executable)
 	fmt.Fprintln(o.Out, "Playbooks:", filepath.Join(o.Home, "skills"))

@@ -97,8 +97,17 @@ func (work *upgradeWork) checkRuns(home string, liveOnly bool) error {
 			return fmt.Errorf("the run record %s cannot be read (%v)", filepath.Join(base, id), err)
 		}
 		where := fmt.Sprintf("run %s (issue %d, stage %s, %s)", id, rec.Issue, rec.Stage, rec.Worktree)
+		// A result can precede watcher shutdown, and terminal markers
+		// can hide the lock in the displayed status. Wait for release.
+		held := rec.Status == control.StatusRunning || rec.Status == control.StatusStopRequested
+		if !held {
+			held, err = lockHeld(filepath.Join(base, id, "live"))
+			if err != nil {
+				return fmt.Errorf("the watcher lock for %s cannot be read (%w)", where, err)
+			}
+		}
 		switch {
-		case rec.Live():
+		case held:
 			work.busy = true
 			work.reasons = append(work.reasons, "live "+where)
 		case liveOnly:

@@ -145,8 +145,8 @@ change files even when the Talos program is unchanged.
 
 If Talos verifies the installed native program and finds only [dormant work](#refusals)
 blocking v0.29.0 cleanup, it automatically runs a normal native update.
-`Deferring` means Talos leaves the old services, shell scripts and retired
-skills in place. It does not change run data or worktrees. `--dry-run`
+`Deferring` means Talos leaves services, shell scripts, status lines and
+retired skills in place. It does not change run data or worktrees. `--dry-run`
 reports the deferral without changing anything.
 
 After resolving the reported work or service issues, run `talos install --global`

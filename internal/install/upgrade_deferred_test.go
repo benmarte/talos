@@ -92,6 +92,8 @@ func TestUpgradeDefersCleanupForDormantWork(t *testing.T) {
 func TestUpgradeDeferredCleanupStillRefusesBlockers(t *testing.T) {
 	for _, tc := range []struct{ kind, want string }{
 		{"live", "live run " + runID},
+		{"result before shutdown", "live run " + runID},
+		{"ended before shutdown", "live run " + runID},
 		{"slot", "holds the admission slot"},
 		{"pending", "pending admission queue item"},
 		{"unreadable", "project map"},
@@ -102,7 +104,14 @@ func TestUpgradeDeferredCleanupStillRefusesBlockers(t *testing.T) {
 			// A stale record must not mask a later hard blocker.
 			dir := putRun(t, o.Home, nil)
 			switch tc.kind {
-			case "live":
+			case "live", "result before shutdown", "ended before shutdown":
+				if tc.kind != "live" {
+					putPrivate(t, filepath.Join(dir, "result"), "failed:tests")
+					putPrivate(t, filepath.Join(dir, "resume"), "policy")
+				}
+				if tc.kind == "ended before shutdown" {
+					putPrivate(t, filepath.Join(dir, "ended"), "")
+				}
 				holdLock(t, filepath.Join(dir, "live"))
 			case "slot":
 				holdLock(t, filepath.Join(o.Home, "admission/slot.0"))
