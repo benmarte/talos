@@ -104,23 +104,21 @@ func TestReleaseNoticeAccessBoundary(t *testing.T) {
 	d := noticeDash(t, home, true, "v0.30.0", releaseServer(t, "v0.31.0").URL, 0)
 	d.releases.Refresh(t.Context())
 	secret := []string{"release-notice", "v0.30.0", "build-v0.30.0-id", "Latest stable release"}
-	r := httptest.NewRequest("GET", "http://"+d.host+"/", nil)
-	r.RemoteAddr = "127.0.0.1:9999"
-	w := httptest.NewRecorder()
-	d.fleetPage(w, r, true) // the pages that a viewer and the public fleet get
-	for _, s := range secret {
-		if strings.Contains(w.Body.String(), s) {
-			t.Errorf("AC8 viewer page carries %q", s)
-		}
-	}
-	anon := httptest.NewRequest("GET", "http://"+d.host+"/", nil)
-	anon.RemoteAddr = "127.0.0.1:9999"
-	w = httptest.NewRecorder()
-	d.ServeHTTP(w, anon) // no key: the local public page, or a refusal
-	for _, s := range secret {
-		if strings.Contains(w.Body.String(), s) {
-			t.Errorf("AC8 the local public page carries %q", s)
-		}
+	for name, serve := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"AC8 viewer and public fleet pages": func(w http.ResponseWriter, r *http.Request) { d.fleetPage(w, r, true) },
+		"AC8 local public page":             func(w http.ResponseWriter, r *http.Request) { d.ServeHTTP(w, r) }, // no key
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "http://"+d.host+"/", nil)
+			r.RemoteAddr = "127.0.0.1:9999"
+			w := httptest.NewRecorder()
+			serve(w, r)
+			for _, s := range secret {
+				if strings.Contains(w.Body.String(), s) {
+					t.Errorf("page carries %q", s)
+				}
+			}
+		})
 	}
 }
 
@@ -203,15 +201,17 @@ func TestReleaseCheckNeverBlocksAPage(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 	d := noticeDash(t, t.TempDir(), true, "v0.30.0", srv.URL, 0)
-	start := time.Now()
-	code, page := d.fetch(t, "GET", "/", "")
-	if took := time.Since(start); code != 200 || took > 3*time.Second || strings.Contains(page, `class="release-notice"`) {
-		t.Fatalf("AC11 page = %d in %v with a blocked fetch", code, took)
-	}
-	for deadline := time.Now().Add(3 * time.Second); hits.Load() == 0 && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if hits.Load() == 0 {
-		t.Error("AC11 the check never started in the background")
-	}
+	t.Run("AC11 a page returns while the fetch is blocked", func(t *testing.T) {
+		start := time.Now()
+		code, page := d.fetch(t, "GET", "/", "")
+		if took := time.Since(start); code != 200 || took > 3*time.Second || strings.Contains(page, `class="release-notice"`) {
+			t.Fatalf("page = %d in %v with a blocked fetch", code, took)
+		}
+		for deadline := time.Now().Add(3 * time.Second); hits.Load() == 0 && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if hits.Load() == 0 {
+			t.Error("the check never started in the background")
+		}
+	})
 }

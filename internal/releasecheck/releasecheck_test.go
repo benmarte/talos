@@ -169,29 +169,31 @@ func TestRequestsAreBounded(t *testing.T) {
 }
 
 func TestRequestIsPublicAndPlain(t *testing.T) {
-	if URL != "https://api.github.com/repos/benmarte/talos/releases" {
-		t.Errorf("AC4 URL = %q", URL)
-	}
-	home := t.TempDir()
-	f := serve(t, 200, releases(t, release{Tag: "v0.31.0"}))
-	(&Checker{Home: home, URL: f.srv.URL}).Refresh(t.Context())
-	r := f.last.Load()
-	if r == nil {
-		t.Fatal("AC4 no request was made")
-	}
-	if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.Path != "/" {
-		t.Errorf("AC4 request = %s %s", r.Method, r.URL.RequestURI())
-	}
-	for _, h := range []string{"Authorization", "Cookie", "Referer", "Origin"} {
-		if v := r.Header.Get(h); v != "" {
-			t.Errorf("AC4 header %s = %q", h, v)
+	t.Run("AC4 the request is a plain GET of the fixed public URL", func(t *testing.T) {
+		if URL != "https://api.github.com/repos/benmarte/talos/releases" {
+			t.Errorf("URL = %q", URL)
 		}
-	}
-	for name, values := range r.Header {
-		for _, v := range values {
-			if strings.Contains(v, home) {
-				t.Errorf("AC4 header %s carries the home path", name)
+		home := t.TempDir()
+		f := serve(t, 200, releases(t, release{Tag: "v0.31.0"}))
+		(&Checker{Home: home, URL: f.srv.URL}).Refresh(t.Context())
+		r := f.last.Load()
+		if r == nil {
+			t.Fatal("no request was made")
+		}
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.Path != "/" {
+			t.Errorf("request = %s %s", r.Method, r.URL.RequestURI())
+		}
+		for _, h := range []string{"Authorization", "Cookie", "Referer", "Origin"} {
+			if v := r.Header.Get(h); v != "" {
+				t.Errorf("header %s = %q", h, v)
 			}
 		}
-	}
+		for name, values := range r.Header {
+			for _, v := range values {
+				if strings.Contains(v, home) {
+					t.Errorf("header %s carries the home path", name)
+				}
+			}
+		}
+	})
 }
