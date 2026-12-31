@@ -163,5 +163,7 @@ differ after a push), appends the marker as the last line and applies
 `qa:pass`, so no separate `label-pr` is needed. It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
-Final message: FIRST LINE is your verdict word and reason (`PASS: ...` or
-`FAIL: ...`), then 1-3 lines of findings. No preamble.
+Final message: the FIRST LINE is your verdict word, a colon and a one-line
+reason (`PASS: ...` or `FAIL: ...`); after it, 1-3 lines of findings the
+orchestrator can relay. NOTHING before that first line: an unreadable verdict
+is a failed dispatch.
