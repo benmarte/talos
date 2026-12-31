@@ -44,6 +44,9 @@ func (o Options) ClaudeAdapter(ctx context.Context) (registered bool, err error)
 	if err := ctx.Err(); err != nil {
 		return registered, err
 	}
+	if o.deferCleanup {
+		return registered, failed
+	}
 	statusNotice(o.Out, "  Retired bare skills (%s/skills):", o.ClaudeDir)
 	for _, skill := range [][2]string{{"pipeline", "pipeline"}, {"pipeline-setup", "pipeline-setup"}, {"talos-resume", "resume"}} {
 		if err := o.removeRetiredSkill(skill[0], skill[1], registered); err != nil {

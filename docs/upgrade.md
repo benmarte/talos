@@ -45,19 +45,21 @@ present, it is replaced as before, and kept as `talos.previous`.
 
 ## Refusals
 
-The upgrade refuses before its first write while any of the following is true.
-The message names each item and says that nothing was changed.
+The **first upgrade from the shell installation** refuses before its first
+write if any of the following applies. On a verified native installation
+with v0.29.0 files left over, only **dormant work** can [defer cleanup](#running-it-again-and-dry-runs)
+instead of blocking the update.
 
 - **A live run**: a run whose watcher still holds its lock. v0.29.0 and native
   Talos keep runs in the same `run-control/` directory, so the check covers
   both.
-- **Unfinished work**:
+- **Admission activity**: a verification command holding a slot or waiting
+  in the admission queue, or a pending queue item. If your runs override
+  `$TALOS_HOME/admission`, point `TALOS_ADMISSION_DIR` at the same absolute
+  directory when installing.
+- **Dormant work**:
   - a run that never wrote its end (Stale, Interrupted, Stop failed);
   - an ended run that `talos run --resume <id>` can still go on with;
-  - a verification command holding a slot or waiting in the admission queue,
-    or a pending queue item. If your runs override
-    `$TALOS_HOME/admission`, point `TALOS_ADMISSION_DIR` at the same absolute
-    directory when installing;
   - in every checkout of the project map, a lane worktree or lane home with
     uncommitted changes;
   - an issue or agent branch worktree whose commits are not on the base branch
@@ -141,11 +143,15 @@ With the same program, settings and dependencies, a repeat install reports
 Oracles package or restart the dashboard. An updated dependency can still
 change files even when the Talos program is unchanged.
 
-When the upgrade kept services or scripts for later (it says so, and to run it
-again), fix what it reported and run `talos install --global` again. On a
-native home that still has a `scripts/` directory, the installer asks the
-service step (as a dry run) whether anything can be migrated or removed now; if
-so, it runs the whole upgrade transaction again, with its own backup
+If Talos verifies the installed native program and finds only [dormant work](#refusals)
+blocking v0.29.0 cleanup, it automatically runs a normal native update.
+`Deferring` means Talos leaves the old services, shell scripts and retired
+skills in place. It does not change run data or worktrees. `--dry-run`
+reports the deferral without changing anything.
+
+After resolving the reported work or service issues, run `talos install --global`
+again. If services or scripts can now be migrated or removed, Talos runs
+the whole upgrade transaction again, with its own backup
 (`upgrade-…-from-native`), and says `Finishing the upgrade of ...`. The
 preview also reports any service or status line you need to change by hand.
 

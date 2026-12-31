@@ -17,15 +17,31 @@ import (
 	"github.com/benmarte/talos/internal/projectmap"
 )
 
+// Only dormant project state can be left in place during a native update.
+// Live runs and admission work always prevent a finishing upgrade.
+type upgradeWork struct {
+	reasons []string
+	busy    bool
+}
+
 // blockers lists the work in progress that an upgrade or a rollback must not
 // run under, using the readers the runs themselves use: v0.29.0 and native
 // Talos keep runs, admission slots and the project map in the same files. An
 // error is state that cannot be read, which refuses as well: what cannot be
 // read cannot be shown to be finished. liveOnly checks running work only.
-func blockers(ctx context.Context, home string, env []string, liveOnly bool) ([]string, error) {
-	found, err := runBlockers(home, liveOnly)
-	if err != nil {
-		return nil, err
+func blockers(ctx context.Context, home string, env []string, liveOnly bool) (upgradeWork, error) {
+	var work upgradeWork
+	// Scanning registered checkouts can be slow. Check live locks after
+	// that scan, close to the decision to switch the program.
+	if !liveOnly {
+		lanes, err := laneBlockers(ctx, home, env)
+		if err != nil {
+			return work, err
+		}
+		work.reasons = lanes
+	}
+	if err := work.checkRuns(home, liveOnly); err != nil {
+		return work, err
 	}
 	dir := (Options{Env: env}).env("TALOS_ADMISSION_DIR")
 	if dir == "" {
@@ -33,39 +49,33 @@ func blockers(ctx context.Context, home string, env []string, liveOnly bool) ([]
 	}
 	held, err := admissionBlockers(dir, liveOnly)
 	if err != nil {
-		return nil, err
+		return work, err
 	}
-	found = append(found, held...)
-	if liveOnly {
-		return found, nil
-	}
-	work, err := laneBlockers(ctx, home, env)
-	if err != nil {
-		return nil, err
-	}
-	return append(found, work...), nil
+	work.busy = work.busy || len(held) != 0
+	work.reasons = append(work.reasons, held...)
+	return work, nil
 }
 
-// runBlockers reads every run the run-control index names: live ones, ones
+// checkRuns reads every run the run-control index names: live ones, ones
 // that never wrote their end, and ended ones that can still be resumed.
-func runBlockers(home string, liveOnly bool) ([]string, error) {
+func (work *upgradeWork) checkRuns(home string, liveOnly bool) error {
 	base := filepath.Join(home, "run-control")
 	if _, err := os.Lstat(base); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil
 	} else if err != nil {
-		return nil, fmt.Errorf("the run records in %s cannot be read (%v)", base, err)
+		return fmt.Errorf("the run records in %s cannot be read (%v)", base, err)
 	}
 	ids := map[string]bool{} // id -> listed as active
 	entries, err := os.ReadDir(filepath.Join(base, "active"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the live-run index in %s cannot be read (%v)", base, err)
+		return fmt.Errorf("the live-run index in %s cannot be read (%v)", base, err)
 	}
 	for _, e := range entries {
 		ids[e.Name()] = true
 	}
 	recent, err := os.ReadFile(filepath.Join(base, "recent"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the recent-run index in %s cannot be read (%v)", base, err)
+		return fmt.Errorf("the recent-run index in %s cannot be read (%v)", base, err)
 	}
 	for _, id := range strings.Fields(string(recent)) {
 		if _, ok := ids[id]; !ok {
@@ -78,31 +88,31 @@ func runBlockers(home string, liveOnly bool) ([]string, error) {
 	}
 	sort.Strings(keys)
 	store := control.Store{Home: home}
-	var found []string
 	for _, id := range keys {
 		rec, err := store.Status(id)
 		if err != nil {
 			if !ids[id] && errors.Is(err, fs.ErrNotExist) {
 				continue // an ended run whose record was pruned
 			}
-			return nil, fmt.Errorf("the run record %s cannot be read (%v)", filepath.Join(base, id), err)
+			return fmt.Errorf("the run record %s cannot be read (%v)", filepath.Join(base, id), err)
 		}
 		where := fmt.Sprintf("run %s (issue %d, stage %s, %s)", id, rec.Issue, rec.Stage, rec.Worktree)
 		switch {
 		case rec.Live():
-			found = append(found, "live "+where)
+			work.busy = true
+			work.reasons = append(work.reasons, "live "+where)
 		case liveOnly:
 		case rec.Status == control.StatusStale || rec.Status == control.StatusStopFailed || rec.Status == control.StatusInterrupted:
-			found = append(found, fmt.Sprintf("unfinished %s: %s", where, rec.Status))
+			work.reasons = append(work.reasons, fmt.Sprintf("unfinished %s: %s", where, rec.Status))
 		default:
 			if _, _, err := store.Resume(id); err == nil {
-				found = append(found, "resumable "+where+": talos run --resume can still go on with it")
+				work.reasons = append(work.reasons, "resumable "+where+": talos run --resume can still go on with it")
 			} else if !errors.Is(err, control.ErrNotResumable) {
-				return nil, fmt.Errorf("the resume record for %s cannot be read (%w)", where, err)
+				return fmt.Errorf("the resume record for %s cannot be read (%w)", where, err)
 			}
 		}
 	}
-	return found, nil
+	return nil
 }
 
 // admissionBlockers finds verification commands that hold a slot or wait in

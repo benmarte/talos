@@ -38,6 +38,7 @@ type Options struct {
 	RunService func(ctx context.Context, name string, args ...string) (string, error)
 	GOOS       string // runtime.GOOS when empty
 
+	deferCleanup   bool // native update while dormant work still needs the shell installation
 	installLock    *os.File // held across discovery, recovery and installation
 	recoverySource *os.File // recovery may remove or replace the running program
 	refreshUI      func(context.Context, string) error

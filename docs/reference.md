@@ -585,6 +585,8 @@ v0.30.0 replaces the shell scripts with a native Go program, `talos`. Read the [
 4. Set a provider token variable or `vcs.token_command`: `gh`, `glab`, `az` and `curl` are no longer required ([Providers and prerequisites](#providers-and-prerequisites)). Azure DevOps needs `vcs.azure.org_url` and `vcs.azure.project`.
 5. Check that `talos version` runs the new program, then restart sessions and the dashboard. A build from a checkout prints `Talos Go development build <commit12>` (`+dirty` with uncommitted changes) by design; only a release build prints a version number.
 
+On subsequent installs, `Deferring` means Talos can update the verified native program but [leaves v0.29.0 cleanup for later](upgrade.md#running-it-again-and-dry-runs). Stale or resumable runs and dirty or unmerged worktrees stay intact. Live runs, admission activity, unreadable state and `--no-overwrite` still block the migration.
+
 To restore the v0.29.0 installation, use `talos install --rollback` as in the [rehearsal](#rehearsing-an-upgrade-and-rollback). `bash install.sh --rollback` only switches back one **native** update; it does not restore the shell installation.
 
 ### Upgrading from v0.28.0

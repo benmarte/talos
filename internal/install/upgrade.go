@@ -684,7 +684,11 @@ func uniqueBackupName(home, kind, from string) (string, error) {
 
 // refuseBlocked is the check made before any write.
 func (o Options) refuseBlocked(ctx context.Context, what string, liveOnly bool) error {
-	found, err := blockers(ctx, o.Home, o.Env, liveOnly)
+	work, err := blockers(ctx, o.Home, o.Env, liveOnly)
+	return o.workError(what, work.reasons, err)
+}
+
+func (o Options) workError(what string, found []string, err error) error {
 	if err != nil {
 		return fmt.Errorf("refusing to %s: %w; nothing was changed", what, err)
 	}
@@ -731,11 +735,23 @@ func (o Options) upgrade(ctx context.Context, again bool) error {
 	if o.NoOverwrite {
 		return fmt.Errorf("cannot migrate the v0.29.0 files in %s with --no-overwrite: existing commands may need to be replaced before removing scripts; nothing was changed. Repeat the same command without --no-overwrite", o.Home)
 	}
-	if err := o.refuseBlocked(ctx, "upgrade", false); err != nil {
-		return err
+	work, err := blockers(ctx, o.Home, o.Env, false)
+	if err != nil || work.busy || (!again && len(work.reasons) != 0) {
+		return o.workError("upgrade", work.reasons, err)
 	}
 	if err := trustedDir(o.Home); err != nil {
 		return fmt.Errorf("%w; nothing was changed", err)
+	}
+	if len(work.reasons) != 0 {
+		// A manifest alone (or a user program beside a partial script
+		// tree) does not establish that this is a native update.
+		native, err := nativeProgram(o.Executable)
+		if err != nil || !native {
+			return o.workError("upgrade", work.reasons, err)
+		}
+		fmt.Fprintf(o.Out, "Deferring v0.29.0 cleanup: %d unfinished run or worktree entries. Updating native Talos only; keeping shell scripts, services and legacy skills. Repeat talos install --global when the work is resolved.\n", len(work.reasons))
+		o.deferCleanup = true
+		return o.update(ctx, homeNative)
 	}
 	from := "v0.29.0"
 	if again {
