@@ -33,7 +33,18 @@ func Version() string {
 	return describe(release, revision, modified, settings)
 }
 
-func identity(rel, rev, mod string) string { return "stub" }
+// Release is the release this binary was built as, or "" when it cannot be
+// compared with one: only a stamped vMAJOR.MINOR.PATCH[-pre] build of a clean
+// tree has an identity. A development, dirty, malformed or unknown build has
+// none, so nothing ever calls it outdated on a guess.
+func Release() string { return identity(release, revision, modified) }
+
+func identity(rel, rev, mod string) string {
+	if releaseForm.MatchString(rel) && revisionForm.MatchString(rev) && mod == "false" {
+		return rel
+	}
+	return ""
+}
 
 func describe(rel, rev, mod string, settings []debug.BuildSetting) string {
 	at := ""

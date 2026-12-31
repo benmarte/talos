@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -52,7 +53,9 @@ type dashboard struct {
 	owner           *uiOwner
 	cancel          context.CancelCauseFunc
 	releases        *releasecheck.Checker
-	build           *buildIdentity
+	relMu           sync.Mutex
+	rel             releaseState
+	build           *buildIdentity // nil: the binary's own
 }
 
 func token() string {
@@ -282,6 +285,10 @@ func (d *dashboard) serve(w http.ResponseWriter, r *http.Request) {
 		d.stopLane(w, r)
 		return
 	}
+	if r.URL.Path == "/release/dismiss" {
+		d.dismissRelease(w, r)
+		return
+	}
 	if rt := findRoute(r.URL.Path); rt.post { // the changes of the page Access
 		d.peopleRoute(w, r)
 		return
@@ -373,7 +380,7 @@ func editorRoute(path string) bool {
 	switch path {
 	case "/global", "/json", "/json/check", "/json/move", "/save", "/link", "/profile", "/picker",
 		"/add", "/forget", "/choose-folder", "/api/projects/add", "/api/projects/forget", "/api/projects/choose",
-		"/stop-lane", "/api/runs", "/access":
+		"/stop-lane", "/release/dismiss", "/api/runs", "/access":
 		return true
 	}
 	for _, prefix := range []string{"/project/", "/agent/", "/api/settings/", "/access/"} {
