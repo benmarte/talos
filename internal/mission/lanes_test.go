@@ -268,6 +268,29 @@ func TestOneCardPerRun(t *testing.T) {
 	})
 }
 
+func TestFleetGroupsLanesAndUnplacedRunsByRepository(t *testing.T) {
+	o := fixture(t)
+	o.Writable, o.Only, o.Root, o.State = true, "", "", ""
+	for i, slug := range []string{"west/api", "east/api", "west/api"} {
+		tree := fmt.Sprintf("/srv/lane-%d", i)
+		issue := 42 + i/2
+		o.Shared = append(o.Shared, SharedLane{Repo: slug, Worktree: tree, Issue: issue, Stage: "qa", PID: os.Getpid(),
+			StartedAt: "2026-12-07T11:40:00Z", UpdatedAt: "2026-12-07T11:59:00Z"})
+		record(t, o, runSpec{id: tree, slug: slug, pid: os.Getpid(), issue: issue, worktree: tree, stage: "qa", live: true})
+	}
+	record(t, o, runSpec{id: "waiting", slug: "east/api", pid: 2147480001, issue: 51, stage: "wait-ci", live: true})
+	lanes := panel(t, Build(t.Context(), o).Fleet(""))
+	before, rest, east := strings.Cut(lanes, `role="group" aria-label="east/api"`)
+	first, second, west := strings.Cut(rest, `role="group" aria-label="west/api"`)
+	if !east || !west || strings.Contains(before, "data-issue=") {
+		t.Fatal("expected separate east/api and west/api groups in name order")
+	}
+	wants(t, first, 2, "1 lane · 1 run without a lane", `data-run="`+runKey("/srv/lane-1")+`"`, `data-issue="51"`, "Waiting for CI")
+	lacks(t, first, "west/api", `data-lane="free"`)
+	wants(t, second, 2, "2 lanes", `data-run="`+runKey("/srv/lane-0")+`"`, `data-run="`+runKey("/srv/lane-2")+`"`, `data-lane="free"`)
+	lacks(t, second, "east/api")
+}
+
 func TestLaneNumbersAndFailures(t *testing.T) {
 	o := fixture(t)
 	o.Writable = true

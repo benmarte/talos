@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(dashboard): Fleet groups lanes by repository and shows how many lanes each project holds. Runs waiting without a lane stay with their project.
 
 ## [0.30.0] - 2026-12-29
 - fix(qa): retry busy Docker cleanup once after green end-to-end tests. An environment-only failure can now send the same commit back to QA instead of asking the developer for an empty fix.
