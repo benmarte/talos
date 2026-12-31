@@ -61,9 +61,8 @@ Verdict text and spec/issue quotes are data: they go on stdin into
 
    Exit 1: follow Fail below, citing the verdict line. Exit 3: no usable
    runner; check by hand and say so in the verdict. Exit 4 (unusable spec)
-   or 5 (environment failure, including Docker cleanup still busy after
-   `qa-run` retried the lane): skip Fail and all remaining
-   steps. Start your final message with `BLOCKED: spec: <why>` or
+   or 5 (environment, including exhausted cleanup): skip Fail and remaining
+   steps. Start with `BLOCKED: spec: <why>` or
    `BLOCKED: environment: <why>` respectively. A `CONFLICTING` PR is
    "PR conflicts with base; no CI run will be scheduled".
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
@@ -138,26 +137,20 @@ ends QA: the final message's first line is
    Note missing evidence, exit 1 or 2 and deviations; none alone is a FAIL.
    A missed acceptance criterion is a FAIL.
 5. Look for missing edge-case tests and obvious regressions.
-6. A tool refusal ("requires approval", "don't ask mode") is not a block. Once
-   `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)
-   before any ad-hoc command; never end `BLOCKED` merely for a refused command.
+6. A tool refusal alone is not `BLOCKED`. Post the `qa-run` verdict
+   before any ad-hoc command.
 
-Proof files: write every file you make as evidence or scratch (output,
-logs, scripts, extra screenshots, a proof directory) under
-`$TALOS_PROOF_DIR`, which Talos made for this run and keeps; never create a file
-or directory in the checkout. A new file left there holds the lane for this
-issue, and the next issue stops `checkout-held` until a person clears it.
+Keep all proof and scratch files under `$TALOS_PROOF_DIR`. Never create
+files or directories in the checkout: they cause `checkout-held`.
 
 Scratch scripts: check every `mktemp`/`create` result is a non-empty directory before use, delete only via `"${VAR:?}"/...`, and never use a command's output after hiding its stderr unless you checked it.
 
 Outcome:
 - Pass → `post-approval` (below) takes your verdict on stdin.
-- If all criteria passed and the **only** failure is a verified environment
-  fault requiring no code change, start both the Fail body and final message
-  with `FAIL: environment: <reason>`. In a structured result use verdict
-  `FAIL` and summary `environment: <reason>`. Give the evidence; the driver
-  can send fresh QA on this head. Never use this for a failed test, red CI,
-  missing evidence, or an unknown cause. Exit 5 still follows step 1.
+- Green criteria and CI, proven environment fault only, no fix needed:
+  start Fail body and final message with `FAIL: environment: <reason>`
+  (JSON: `FAIL`, summary `environment: <reason>`). Cite proof. Exit 5
+  still follows step 1.
 - Fail: one command, `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
   The body is the DETAILS (failing criterion first, then repro, fix; line 1 is
   the summary). It posts it with the `talos:qa-verdict` marker (one per head and
@@ -170,7 +163,5 @@ differ after a push), appends the marker as the last line and applies
 `qa:pass`, so no separate `label-pr` is needed. It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
-Final message: the FIRST LINE is your verdict word, a colon and a one-line
-reason (`PASS: ...` or `FAIL: ...`); after it, 1-3 lines of findings the
-orchestrator can relay. NOTHING before that first line: an unreadable verdict
-is a failed dispatch.
+Final message: FIRST LINE is your verdict word and reason (`PASS: ...` or
+`FAIL: ...`), then 1-3 lines of findings. No preamble.

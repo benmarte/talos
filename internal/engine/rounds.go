@@ -372,7 +372,9 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 	req.Draft = d.Draft
 	run := bookkeeping.StageRun{Role: req.Role, Issue: req.Issue, PR: req.PR, Draft: d.Draft,
 		Targeted: f.opt.Issue != 0, Detached: f.detached, SlotState: "none"}
+	var retry *bookkeeping.Round
 	if req.Role == router.StageQA && round != nil && round.RetrySource != "" {
+		retry = round
 		run.OwnerRetry = round.RetrySource == "owner"
 		round = nil // neither a batch review nor a developer fix
 	}
@@ -486,8 +488,34 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 			}
 		}
 	case router.StageQA:
+		if retry == nil {
+			retry, err = f.keeper.PendingRetryQA(req.Issue, req.PR, run.Head)
+			if err != nil {
+				return loopError("state-unavailable detail=qa-retry-state")
+			}
+			if retry != nil {
+				if s := f.observe(ctx, f.keeper.StartRetryQA(ctx, retry)); s.Kind != bookkeeping.StepNext {
+					return s
+				}
+				f.reviews = nil
+			}
+		}
 		if s := f.beforeQA(ctx, d, &req, &run); s.Kind != "" {
 			return s
+		}
+		if retry != nil {
+			// A timeout replay is still the same dispatch. Only the first
+			// runner launch consumes the durable admission.
+			ctx = context.WithValue(ctx, qaRetryLaunchKey{}, func(ctx context.Context) error {
+				if retry == nil {
+					return nil
+				}
+				if err := f.keeper.DispatchRetryQA(ctx, retry); err != nil {
+					return err
+				}
+				retry = nil
+				return nil
+			})
 		}
 	case router.StageDocs:
 		if s := f.docs(ctx, &req, run.Head); s.Kind != "" {
@@ -502,6 +530,7 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 }
 
 type stageLeaseKey struct{}
+type qaRetryLaunchKey struct{}
 
 // Preflight can queue the driver's own QA, which has no stage timeout.
 // When the lead actually launches, replace that heartbeat with one bounded
@@ -1173,19 +1202,8 @@ func (f *foreground) draft(ctx context.Context, a router.Action) bookkeeping.Ste
 	if !ready {
 		return loopNext()
 	}
-	if s := f.beforeWrite(ctx, a.Issue); s.Kind != "" {
+	if s := f.makeReady(ctx, a.Issue, []string{strconv.Itoa(a.PR)}); s.Kind != "" {
 		return s
-	}
-	args := []string{strconv.Itoa(a.PR)}
-	if _, err := f.e.Gate.Do(ctx, "ready-pr", args, nil); err != nil {
-		return loopError("ready-pr-failed")
-	}
-	draft, s := f.readDraft(ctx, args)
-	if s.Kind != "" {
-		return s
-	}
-	if draft {
-		return loopError("ready-pr-failed")
 	}
 	// Re-collect on the ready PR: this also honors disabled, conditional and
 	// already stamped QA rather than dispatching it unconditionally.
@@ -1199,6 +1217,23 @@ func (f *foreground) draft(ctx context.Context, a router.Action) bookkeeping.Ste
 		}
 	}
 	return loopNext()
+}
+
+func (f *foreground) makeReady(ctx context.Context, issue int, args []string) bookkeeping.Step {
+	if s := f.beforeWrite(ctx, issue); s.Kind != "" {
+		return s
+	}
+	if _, err := f.e.Gate.Do(ctx, "ready-pr", args, nil); err != nil {
+		return loopError("ready-pr-failed")
+	}
+	draft, s := f.readDraft(ctx, args)
+	if s.Kind != "" {
+		return s
+	}
+	if draft {
+		return loopError("ready-pr-failed")
+	}
+	return bookkeeping.Step{}
 }
 
 // pr-is-draft uses both the status and the output to distinguish a ready PR
@@ -1248,11 +1283,36 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 			return s
 		}
 		if draft {
-			if !req.QA.ReadyGateLocal && !req.QA.QueueCandidate {
+			if req.QA.ReadyGateLocal || req.QA.QueueCandidate {
+				run.QABeforeCI = true
+				return bookkeeping.Step{}
+			}
+			if !run.OwnerRetry {
 				return loopNext()
 			}
-			run.QABeforeCI = true
-			return bookkeeping.Step{}
+			// The authorized PR question is the only hold this retry can
+			// cross. Require the same live review and conflict decision as
+			// draft(), then run the ordinary CI checks after promotion.
+			state, err := f.e.Collect(ctx, req.Issue)
+			if err != nil {
+				return f.readFailure(ctx, err)
+			}
+			if !slices.ContainsFunc(state.PRs, func(p router.PR) bool {
+				return p.N == req.PR && p.Issue == req.Issue && p.Head == run.Head &&
+					p.Stage == router.PRReady && (!p.Owner || p.OwnerOn == "pr")
+			}) {
+				return loopStop(fmt.Sprintf("reason=qa-retry-draft-not-ready issue=%d pr=%d", req.Issue, req.PR))
+			}
+			head, s := f.head(ctx, req.PR)
+			if s.Kind != "" {
+				return s
+			}
+			if head != run.Head {
+				return dispatchFailed("head-moved")
+			}
+			if s := f.makeReady(ctx, req.Issue, args); s.Kind != "" {
+				return s
+			}
 		}
 	}
 	if decisionKey(f.e.Config, "verify.qa_mode") != "ci" {

@@ -49,6 +49,9 @@ func TestEnvironmentRetryRecordedOncePerHead1778(t *testing.T) {
 	} {
 		same(t, prefix, w.calls(prefix), n)
 	}
+	if err := k.DispatchRetryQA(ctx, s.Round); err != nil {
+		t.Fatal(err)
+	}
 	// A restart cannot grant another retry, even with no earlier in-memory QA.
 	k = w.keeper(t)
 	s = k.Settle(ctx, run, o, Result{OK: true, Next: "fix-round stage=qa"})
@@ -62,6 +65,60 @@ func TestEnvironmentRetryRecordedOncePerHead1778(t *testing.T) {
 	if s.Kind != StepRetryQA || s.Round.Head != headB {
 		t.Fatalf("a new head has its own retry: %+v", s)
 	}
+	if start := k.StartRetryQA(ctx, s.Round); start.Kind != StepNext {
+		t.Fatalf("second head: %+v", start)
+	}
+	if err := k.DispatchRetryQA(ctx, s.Round); err != nil {
+		t.Fatal(err)
+	}
+	w.answers["pr-head"] = []answer{{out: headA}}
+	run.Head = headA
+	s = w.keeper(t).Settle(ctx, run, o, Result{OK: true, Next: "fix-round stage=qa"})
+	if s.Kind != StepStop || !strings.Contains(s.Line, "qa-environment-retry-exhausted") || w.calls("record-attempt") != 2 {
+		t.Fatalf("resetting B to A restored a consumed retry: %+v; %q", s, w.journal)
+	}
+}
+
+func TestEnvironmentRetryAdmissionSurvivesPreflightWait1778(t *testing.T) {
+	ctx := t.Context()
+	w := newWorld(t)
+	w.commentsOn()
+	w.say("pr-head", headA)
+	w.say("read-comments", thread(t, postedEnvironment1778(headA)))
+	w.say("record-attempt", "stage=qa count=1 total=1")
+	k := w.keeper(t)
+	round := &Round{Issue: 42, PR: 57, Head: headA, RetrySource: "qa"}
+	if start := k.StartRetryQA(ctx, round); start.Kind != StepNext {
+		t.Fatalf("admit: %+v", start)
+	}
+	// No launch: provider availability or the CI wait returned to routing.
+	k = w.keeper(t)
+	pending, err := k.PendingRetryQA(42, 57, headA)
+	if err != nil || pending == nil || pending.RetrySource != "qa" {
+		t.Fatalf("pending: %+v %v", pending, err)
+	}
+	other := *pending
+	other.RetrySource = "owner"
+	if s := k.StartRetryQA(ctx, &other); s.Kind != StepStop || !strings.Contains(s.Line, "pending-mismatch") {
+		t.Fatalf("different source took pending admission: %+v", s)
+	}
+	if _, err := k.PendingRetryQA(43, 57, headA); err == nil {
+		t.Fatal("different issue took pending admission")
+	}
+	w.env.Budget = func(context.Context, int) (Budget, error) { return Budget{State: "exceeded"}, nil }
+	if s := w.keeper(t).StartRetryQA(ctx, pending); s.Kind != StepStop || !strings.Contains(s.Line, "budget-exceeded") {
+		t.Fatalf("resume skipped budget: %+v", s)
+	}
+	if s := k.StartRetryQA(ctx, pending); s.Kind != StepNext {
+		t.Fatalf("resume: %+v", s)
+	}
+	if err := k.DispatchRetryQA(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	if s := w.keeper(t).StartRetryQA(ctx, pending); s.Kind != StepStop || !strings.Contains(s.Line, "retry-exhausted") {
+		t.Fatalf("launch did not consume retry: %+v", s)
+	}
+	same(t, "single ledger charge", w.calls("record-attempt 42 qa"), 1)
 }
 
 func TestEnvironmentRetryRespectsQAProof1778(t *testing.T) {
@@ -137,7 +194,8 @@ func TestDeveloperEnvironmentFixRequiresTrustedCurrentQAAndGreenCI1778(t *testin
 			w := newWorld(t)
 			w.commentsOn()
 			w.say("pr-head", headA)
-			run := StageRun{Issue: 42, PR: 57, Role: "developer", Shape: "fix-round", HeadBefore: headA, QAFix: true, Message: []byte("DONE: no code change")}
+			run := StageRun{Issue: 42, PR: 57, Role: "developer", Shape: "fix-round", HeadBefore: headA, QAFix: true,
+				Repo: "https://github.com/o/r", Message: []byte("DONE: no code change\nhttps://github.com/o/r/pull/57\nCI: green on " + headA)}
 			bodies := []string{postedEnvironment1778(headA)}
 			switch mode {
 			case "legacy":
@@ -156,6 +214,7 @@ func TestDeveloperEnvironmentFixRequiresTrustedCurrentQAAndGreenCI1778(t *testin
 				w.refuse("pr-checks-required", 2, "pending")
 			case "other-round":
 				run.QAFix = false
+				run.Message = []byte("DONE: no code change")
 			case "question":
 				run.Message = []byte("BLOCKED: need owner\nDONE: no code change")
 			}

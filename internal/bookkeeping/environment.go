@@ -120,42 +120,109 @@ func openEnvironmentQA(list []comment, t trust, header, head string) bool {
 // retire stale labels once the foreground owns the issue again.
 func (c *call) retryQA(ctx context.Context, issue, pr int, head, source string) (Step, error) {
 	r := &Round{Issue: issue, PR: pr, Head: head, RetrySource: source}
-	if _, err := c.retryAvailable(ctx, r); err != nil {
+	if _, _, err := c.retryAvailable(ctx, r); err != nil {
 		return Step{}, err
 	}
 	return Step{Kind: StepRetryQA, Round: r}, nil
 }
 
-func (c *call) retryAvailable(ctx context.Context, r *Round) (string, error) {
-	head, err := c.head(ctx, r.PR, true)
-	if err != nil {
-		return "", err
+// One file per PR and head: force-pushing A -> B -> A does not grant A a
+// second retry. Admission and launch are separate durable transitions.
+type qaRetryState struct {
+	path   string
+	issue  int
+	source string
+	used   bool
+}
+
+func (k *Keeper) qaRetryState(pr int, head string) (qaRetryState, error) {
+	var state qaRetryState
+	unreadable := stop("state-unavailable pr=" + num(pr) + " detail=qa-retry-unreadable")
+	if !sha40.MatchString(head) {
+		return state, unreadable
 	}
-	if head != r.Head {
-		return "", failed("qa", "head-moved")
-	}
-	path, ok := c.k.stateFile("talos-qa-retry", r.PR)
-	unreadable := stop("state-unavailable pr=" + num(r.PR) + " detail=qa-retry-unreadable")
+	path, ok := k.stateFile("talos-qa-retry."+head, pr)
 	if !ok {
-		return "", unreadable
+		return state, unreadable
 	}
+	state.path = path
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return path, nil
+		return state, nil
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return "", unreadable
+		return state, unreadable
 	}
 	data, err := os.ReadFile(path)
-	prior := strings.TrimSuffix(string(data), "\n")
-	if err != nil || !sha40.MatchString(prior) {
-		return "", unreadable
+	if err != nil {
+		return state, unreadable
 	}
-	if prior == head {
+	if string(data) == "dispatched\n" {
+		state.used = true
+		return state, nil
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 3 || fields[0] != "pending" || positive(fields[1]) == 0 ||
+		(fields[2] != "owner" && fields[2] != "qa" && fields[2] != "developer") {
+		return state, unreadable
+	}
+	state.issue, state.source = positive(fields[1]), fields[2]
+	return state, nil
+}
+
+func (c *call) retryAvailable(ctx context.Context, r *Round) (string, bool, error) {
+	head, err := c.head(ctx, r.PR, true)
+	if err != nil {
+		return "", false, err
+	}
+	if head != r.Head {
+		return "", false, failed("qa", "head-moved")
+	}
+	state, err := c.k.qaRetryState(r.PR, head)
+	if err != nil {
+		return "", false, err
+	}
+	if state.used {
 		c.blockLabels(ctx, r.Issue, r.PR)
-		return "", end("reason=qa-environment-retry-exhausted issue=" + num(r.Issue) + " pr=" + num(r.PR) + " head=" + head + " count=1 max=1 source=" + r.RetrySource)
+		return "", false, end("reason=qa-environment-retry-exhausted issue=" + num(r.Issue) + " pr=" + num(r.PR) + " head=" + head + " count=1 max=1 source=" + r.RetrySource)
 	}
-	return path, nil
+	if state.source != "" && (state.issue != r.Issue || state.source != r.RetrySource) {
+		return "", false, stop("qa-retry-pending-mismatch pr=" + num(r.PR))
+	}
+	return state.path, state.source != "", nil
+}
+
+// PendingRetryQA reconnects ordinary QA routing after an admission wait.
+// An owner retry must instead re-enter through the trusted reply and hold.
+func (k *Keeper) PendingRetryQA(issue, pr int, head string) (*Round, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	state, err := k.qaRetryState(pr, head)
+	if err != nil || state.source == "" {
+		return nil, err
+	}
+	if state.issue != issue || state.source == "owner" {
+		return nil, errors.New("QA retry requires its original issue and authorization")
+	}
+	return &Round{Issue: issue, PR: pr, Head: head, RetrySource: state.source, Leased: true}, nil
+}
+
+// DispatchRetryQA consumes only the admission that reached runner launch.
+// The caller holds the lease and has pinned the request to the live head.
+func (k *Keeper) DispatchRetryQA(ctx context.Context, r *Round) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	path, pending, err := k.runCall(r.Issue).retryAvailable(ctx, r)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		return errors.New("QA retry has no admission")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return k.writeState(path, "talos-qa-retry.*", []byte("dispatched\n"))
 }
 
 // The merge gate recovers a lost label. Unless a newer verdict supersedes
@@ -209,7 +276,7 @@ func (c *call) completeOwnerQA(ctx context.Context, d Done) error {
 	return c.finishOwnerRetryQA(ctx, d.Issue, d.PR)
 }
 
-// StartRetryQA commits the retry under the issue lease. Removing qa:pass
+// StartRetryQA admits the retry under the issue lease. Removing qa:pass
 // before unblocking keeps even an interrupted redispatch from using it.
 func (k *Keeper) StartRetryQA(ctx context.Context, r *Round) Step {
 	k.mu.Lock()
@@ -219,7 +286,7 @@ func (k *Keeper) StartRetryQA(ctx context.Context, r *Round) Step {
 }
 
 func (c *call) startRetryQA(ctx context.Context, r *Round) error {
-	path, err := c.retryAvailable(ctx, r)
+	path, pending, err := c.retryAvailable(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -251,7 +318,8 @@ func (c *call) startRetryQA(ctx context.Context, r *Round) error {
 			return stop("state-unavailable detail=qa-retry-mapping")
 		}
 	}
-	g := c.k.gate(ctx, GateAsk{Issue: r.Issue, PR: r.PR, Stage: "qa", Head: r.Head, Fresh: true, retryPath: path})
+	g := c.k.gate(ctx, GateAsk{Issue: r.Issue, PR: r.PR, Stage: "qa", Head: r.Head, Fresh: true,
+		retryPath: path, retrySource: r.RetrySource, retryPending: pending})
 	c.held = append(c.held, g.Held...)
 	c.relay(g.Warnings)
 	switch g.Verdict {

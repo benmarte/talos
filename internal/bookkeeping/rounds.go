@@ -41,8 +41,10 @@ type GateAsk struct {
 	// Head is the pull request's head the round starts from.
 	Head string
 
-	// retryPath commits a QA retry after the ledger admits it, before unblocking.
-	retryPath string
+	// A pending QA retry already paid the ledger but still owes the dispatch.
+	retryPath    string
+	retrySource  string
+	retryPending bool
 }
 
 // GateAnswer is the gate's verdict: redispatch (the round is counted and the
@@ -122,31 +124,10 @@ func (g *gating) run(ctx context.Context) error {
 			}
 		}
 	}
-	args := []string{num(a.Issue), a.Stage}
-	if a.PR > 0 {
-		args = append(args, "--pr", num(a.PR))
-	}
-	if a.Conflict {
-		args = append(args, "--conflict")
-	} else if a.Fresh && a.PR > 0 && a.Head != "" {
-		key, err := g.freshKey(ctx)
-		if err != nil {
+	if !a.retryPending {
+		if err := g.charge(ctx); err != nil {
 			return err
 		}
-		args = []string{num(a.Issue), a.Stage, "--idempotency-key", key}
-	} else if a.Fresh && a.PR > 0 {
-		args = append(args, "--fresh")
-	}
-	r, err := g.ask(ctx, "record-attempt", args...)
-	if err != nil {
-		return err
-	}
-	if !r.ok() {
-		return g.refuse(ctx, "record-attempt", r.msg)
-	}
-	if m := lastMatch(attemptLine, r.out); m != nil {
-		g.emit(m[1], m[2])
-		g.emit("total", m[3])
 	}
 	if a.Answered && a.Stage == "developer" && a.PR > 0 {
 		// The hold stays, taken: only Done's acceptance of this round ends it.
@@ -156,8 +137,11 @@ func (g *gating) run(ctx context.Context) error {
 	}
 	// Only here is pipeline:blocked cleared, right before the round.
 	if a.retryPath != "" {
-		if err := g.k.writeState(a.retryPath, "talos-qa-retry.*", []byte(a.Head+"\n")); err != nil {
-			return stop("state-unavailable pr=" + num(a.PR) + " detail=qa-retry-unwritten")
+		if !a.retryPending {
+			pending := "pending " + num(a.Issue) + " " + a.retrySource + "\n"
+			if err := g.k.writeState(a.retryPath, "talos-qa-retry.*", []byte(pending)); err != nil {
+				return stop("state-unavailable pr=" + num(a.PR) + " detail=qa-retry-unwritten")
+			}
 		}
 		if !g.vcs(ctx, "label-pr", num(a.PR), "--remove", approvalLabel("qa")).ok() {
 			return stop("label-failed")
@@ -188,6 +172,37 @@ func (g *gating) run(ctx context.Context) error {
 		g.warn("board-failed", "issue="+num(a.Issue))
 	}
 	g.emit("stage", a.Stage)
+	return nil
+}
+
+func (g *gating) charge(ctx context.Context) error {
+	a := g.a
+	args := []string{num(a.Issue), a.Stage}
+	if a.PR > 0 {
+		args = append(args, "--pr", num(a.PR))
+	}
+	if a.Conflict {
+		args = append(args, "--conflict")
+	} else if a.Fresh && a.PR > 0 && a.Head != "" {
+		key, err := g.freshKey(ctx)
+		if err != nil {
+			return err
+		}
+		args = []string{num(a.Issue), a.Stage, "--idempotency-key", key}
+	} else if a.Fresh && a.PR > 0 {
+		args = append(args, "--fresh")
+	}
+	r, err := g.ask(ctx, "record-attempt", args...)
+	if err != nil {
+		return err
+	}
+	if !r.ok() {
+		return g.refuse(ctx, "record-attempt", r.msg)
+	}
+	if m := lastMatch(attemptLine, r.out); m != nil {
+		g.emit(m[1], m[2])
+		g.emit("total", m[3])
+	}
 	return nil
 }
 
@@ -1935,7 +1950,13 @@ func (c *call) resolve(ctx context.Context, run *StageRun, o *Outcome) error {
 		return nil
 	}
 	if run.Role == "developer" && run.Shape == "fix-round" && run.QAFix && run.Fix == nil &&
-		run.Red == "" && run.PR > 0 && blocked() && !explicit && noCodeChange(run.Message) {
+		run.Red == "" && run.PR > 0 && !explicit && noCodeChange(run.Message) {
+		// The requested evidence includes a PR URL. It identifies the round;
+		// it does not prove a fix or authorize an unchanged head.
+		if o.PR != run.PR {
+			return failed(run.Role, "pr-unproven")
+		}
+		o.Verdict = "BLOCKED"
 		ok, err := c.environmentFix(ctx, run)
 		if err != nil {
 			return err

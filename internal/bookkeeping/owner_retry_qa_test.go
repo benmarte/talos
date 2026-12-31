@@ -50,6 +50,23 @@ func TestDeveloperQuestionOwnerRetryQA(t *testing.T) {
 				t.Fatalf("start: %+v", start)
 			}
 			same(t, "old pass invalidated", w.calls("label-pr 57 --remove qa:pass"), 1)
+			// A provider wait after admission leaves the question armed. The
+			// next lease must reauthorize this retry without a second charge.
+			k = w.keeper(t)
+			if pending, err := k.PendingRetryQA(42, 57, headA); err == nil || pending != nil {
+				t.Fatalf("ordinary QA bypassed owner authorization: %+v %v", pending, err)
+			}
+			s, _ = k.OwnerHold(ctx, 57, 42)
+			if s.Kind != StepRetryQA || s.Round.RetrySource != "owner" {
+				t.Fatalf("wait lost owner retry: %+v", s)
+			}
+			if start := k.StartRetryQA(ctx, s.Round); start.Kind != StepNext {
+				t.Fatalf("resume: %+v", start)
+			}
+			same(t, "only one charge", w.calls("record-attempt 42 qa"), 1)
+			if err := k.DispatchRetryQA(ctx, s.Round); err != nil {
+				t.Fatal(err)
+			}
 			same(t, "no approval", w.calls("label-pr 57 --add qa:pass"), 0)
 			same(t, "no developer attempt", w.calls("record-attempt 42 developer"), 0)
 			if held, err := QuestionHold(w.env.StateDir, 57, 42); err != nil || held != HoldQuestion {
@@ -140,6 +157,9 @@ func TestDeveloperQuestionRetryQAFailedTransitionKeepsHold(t *testing.T) {
 				same(t, "failed invalidation stops", start.Kind, StepStop)
 			} else {
 				same(t, "started", start.Kind, StepNext)
+				if err := k.DispatchRetryQA(ctx, s.Round); err != nil {
+					t.Fatal(err)
+				}
 				run := StageRun{Role: "qa", Issue: 42, PR: 57, Head: headA, OwnerRetry: s.Round.RetrySource == "owner"}
 				w.say("view-pr", `{"labels":[{"name":"qa:pass"}]}`)
 				k.Record(ctx, run, Outcome{PR: 57, Verdict: "PASS", Message: []byte("PASS: verified again")})
