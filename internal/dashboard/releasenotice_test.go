@@ -44,6 +44,7 @@ func noticeDash(t *testing.T, home string, writable bool, running, url string, l
 	}
 	d.releases = &releasecheck.Checker{Home: home, URL: url, Now: func() time.Time { return time.Now().Add(later) }}
 	d.build = &buildIdentity{ID: "Talos build-" + running + "-id", Release: running}
+	t.Cleanup(d.releaseWait) // runs before the caller's home and fixture server go
 	return d
 }
 
@@ -139,6 +140,8 @@ func TestReleaseNoticeDismissal(t *testing.T) {
 			t.Error("AC9 a dismissed release shows again")
 		}
 	}
+	d.releaseWait()
+	again.releaseWait() // no background check may write the cache after this point
 	later := noticeDash(t, home, true, "v0.30.0", releaseServer(t, "v0.32.0", "v0.31.0").URL, 48*time.Hour)
 	later.releases.Refresh(t.Context())
 	if _, page := later.fetch(t, "GET", "/", ""); !strings.Contains(page, "Talos v0.32.0 available") {
@@ -199,8 +202,8 @@ func TestReleaseCheckNeverBlocksAPage(t *testing.T) {
 		<-release
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(release) })
 	d := noticeDash(t, t.TempDir(), true, "v0.30.0", srv.URL, 0)
+	t.Cleanup(func() { close(release) }) // runs before the fixture's wait, so the joined check can finish
 	t.Run("AC11 a page returns while the fetch is blocked", func(t *testing.T) {
 		start := time.Now()
 		code, page := d.fetch(t, "GET", "/", "")
@@ -214,4 +217,26 @@ func TestReleaseCheckNeverBlocksAPage(t *testing.T) {
 			t.Error("the check never started in the background")
 		}
 	})
+}
+
+func TestReleaseCheckIsJoinable(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte(`[{"tag_name":"v0.31.0","draft":false,"prerelease":false}]`))
+	}))
+	t.Cleanup(srv.Close)
+	home := t.TempDir()
+	d := noticeDash(t, home, true, "v0.30.0", srv.URL, 0)
+	d.fetch(t, "GET", "/", "")
+	d.releaseWait()
+	if tag, ok := d.releases.Latest(); !ok || tag != "v0.31.0" {
+		t.Errorf("AC1 latest = %q, %v after the wait", tag, ok)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("AC1 fixture hits = %d, want 1", n)
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(home, "release-check.json.*")); len(tmp) != 0 {
+		t.Errorf("AC1 temp files left: %v", tmp)
+	}
 }

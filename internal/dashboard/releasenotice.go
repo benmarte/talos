@@ -96,6 +96,10 @@ func (d *dashboard) releaseKick() {
 	}()
 }
 
+// releaseWait returns once the background check has finished. Only tests call
+// it: a page never waits.
+func (d *dashboard) releaseWait() {}
+
 func (d *dashboard) dismissedRelease() string {
 	var v struct {
 		Release string `json:"release"`
