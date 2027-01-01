@@ -1147,7 +1147,6 @@ func bindExecution(run *bookkeeping.StageRun, x Execution) {
 	}
 	run.Message, run.ID = x.Message, x.Dispatch.ID
 	run.QARun, run.StampRecord = x.QARun, x.StampRecord
-	run.QARunDriver = x.Request.QARunStatus != nil
 	run.QARunFailed = x.Request.QARunStatus != nil && *x.Request.QARunStatus != 0
 	run.Dispatch = nil
 	if x.Request.ResultContext != "" {
