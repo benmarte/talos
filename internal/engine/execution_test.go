@@ -95,10 +95,10 @@ func latestQACall(t *testing.T) {
 		engineFile(t, dir, name, text)
 	}
 	put("call.1", "")
-	put("result.1", "AC1 first\n")
+	put("result.1", "AC2 first\n")
 	put("call.2", "")
-	put("result.2", "AC1 second\n")
-	if data, err := readLatestQAResult(dir); err != nil || string(data) != "AC1 second\n" {
+	put("result.2", "AC2 second\n")
+	if data, err := readLatestQAResult(dir); err != nil || string(data) != "AC2 second\n" {
 		t.Fatalf("AC2 latest result: %q %v", data, err)
 	}
 	put("call.3", "")
