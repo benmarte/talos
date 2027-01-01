@@ -348,6 +348,19 @@ const coveredBlanks = " \t\n\v\f\r"
 // or a backtick inside a plain entry. Text with no backtick keeps the legacy
 // whole-text or comma-split reading, which the caller applies.
 func ParseCoveredList(marker string) (names []string, bad string) {
+	names, bad = parseCoveredStrict(marker)
+	if bad != "" && !strings.HasPrefix(strings.TrimLeft(marker, coveredBlanks), "`") {
+		// A marker that does not start with a backtick keeps the legacy
+		// reading: a plain title may hold inline backticks.
+		return nil, ""
+	}
+	return names, bad
+}
+
+func parseCoveredStrict(marker string) (names []string, bad string) {
+	if !strings.Contains(marker, "`") {
+		return nil, ""
+	}
 	rest := marker
 	for {
 		rest = strings.TrimLeft(rest, coveredBlanks)
@@ -814,7 +827,7 @@ func SpecCheck(spec []byte) SpecCheckResult {
 		if c.Kind != KindCovered {
 			continue
 		}
-		if _, bad := ParseCoveredList(table.coveredMarker(c.ID)); bad != "" && strings.Contains(table.coveredMarker(c.ID), "`") {
+		if _, bad := ParseCoveredList(table.coveredMarker(c.ID)); bad != "" {
 			return refused(SlugCoveredAmbiguous, "%s: ambiguous covered marker (%s); put a title that holds a comma in backticks, one pair per title", c.ID, bad)
 		}
 	}

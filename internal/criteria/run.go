@@ -1349,9 +1349,12 @@ func (q *qaRun) body(torn bool) int {
 	prose := table.Count(KindProse)
 	if !q.spec.Tests.Found() {
 		for _, c := range table.Criteria {
-			q.say("%s prose hand-checked", c.ID)
-			q.result.Report.Criteria = append(q.result.Report.Criteria,
-				CriterionResult{c.ID, c.Kind, VerdictHandChecks, c.ID + " prose hand-checked"})
+			v, line := VerdictHandChecks, c.ID+" prose hand-checked"
+			if c.Kind == KindWalk {
+				v, line = VerdictWalk, c.ID+" walk outstanding (browser evidence)"
+			}
+			q.say("%s", line)
+			q.result.Report.Criteria = append(q.result.Report.Criteria, CriterionResult{c.ID, c.Kind, v, line})
 		}
 		q.unverifiable(prose)
 		q.verdict("PASS", "prose only")

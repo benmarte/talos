@@ -143,6 +143,14 @@ func TestSpecCheck(t *testing.T) {
 		c := table.Criteria[1]
 		equal(t, "marker kept", walk[len("- [ ] AC1 a (test)\n"):][c.Start-0:c.End], "(walk)")
 	})
+	t.Run("AC6 a walk with no Tests: line stays outstanding in qa-run", func(t *testing.T) {
+		r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: "check"})
+		e := r.engine(specHead+"- [ ] AC1 (walk) opens it. Walk: frontend/e2e/walks/example.spec.ts\n- [ ] AC2 (prose: wording) doc\n", nil)
+		got := qa(e, "")
+		has(t, "walk outstanding", got.Stdout, "AC1 walk outstanding (browser evidence)\n")
+		lacks(t, "walk not hand-checked prose", got.Stdout, "AC1 prose hand-checked")
+		has(t, "prose kept", got.Stdout, "AC2 prose hand-checked\n")
+	})
 	r := SpecCheck([]byte("- [ ] AC1 x (test)\n**Tests:** `<!-- talos:approval -->`\n"))
 	lacks(t, "a refusal's comment holds no marker", r.Comment(), "<!--")
 }
@@ -449,10 +457,14 @@ func TestCoveredNames(t *testing.T) {
 		equal(t, "one missing", report(marker, "  ok  title, with comma\n  ok  TestC\n"), "AC1 FAIL covered head=missing (TestB)\n")
 	})
 	t.Run("AC3 ambiguous quoting is never proof", func(t *testing.T) {
-		for _, marker := range []string{"`TestA, TestB", "`TestA` then, TestB", "``", "Test`A`"} {
+		for _, marker := range []string{"`TestA, TestB", "`TestA` then, TestB", "``"} {
 			equal(t, marker, strings.HasPrefix(report(marker, "  ok  TestA\n  ok  TestB\n"), "AC1 FAIL covered"), true)
 			equal(t, marker+" spec-check", strings.HasPrefix(SpecCheck([]byte("- [ ] AC1 x (covered: "+marker+")\n"+testLine)).Line(), "spec-check: refused covered-ambiguous: AC1:"), true)
 		}
+		// A plain title that merely holds inline backticks keeps its legacy reading.
+		plain := "renders `null` as empty"
+		equal(t, "plain title with inline backticks", report(plain, "  ok  "+plain+"\n"), "AC1 PASS covered green@head\n")
+		equal(t, "plain title spec-check", SpecCheck([]byte("- [ ] AC1 x (covered: "+plain+")\n"+testLine)).Line(), "spec-check: ok")
 		equal(t, "a quoted list is fine", SpecCheck([]byte("- [ ] AC1 x (covered: `a, b`, TestC)\n"+testLine)).Line(), "spec-check: ok")
 	})
 	t.Run("AC5 the frozen run looks up the same names", func(t *testing.T) {

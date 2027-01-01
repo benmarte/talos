@@ -306,8 +306,8 @@ func scanLabel(name string, output []byte, whole map[string]bool) labelScan {
 // text when it holds no comma or a line matches it, else each comma-separated
 // name.
 func coveredNames(marker string, output []byte) (names []string, bad string) {
-	if strings.Contains(marker, "`") {
-		return ParseCoveredList(marker)
+	if names, bad = ParseCoveredList(marker); names != nil || bad != "" {
+		return names, bad
 	}
 	if !strings.Contains(marker, ",") || scanLabel(marker, output, nil).state() != "" {
 		return []string{marker}, ""
