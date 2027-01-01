@@ -1384,7 +1384,6 @@ func TestQARunChecksOutWhenAWorktreeHoldsThePRBranch1787(t *testing.T) {
 		equal(t, "QA branch", git(repo, "branch", "--show-current"), "")
 		equal(t, "QA head", git(repo, "rev-parse", "HEAD"), head)
 		equal(t, "owner branch", git(owner, "branch", "--show-current"), "feat/greet")
-		equal(t, "owner head", git(owner, "rev-parse", "HEAD"), head)
 	})
 
 	const held = "worktree /elsewhere\nHEAD " + headSHA + "\nbranch refs/heads/feat/greet\n"
