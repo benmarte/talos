@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): a claude stage that ends on Claude Code's `error_max_turns` result now stops as `dispatch-failed ... reason=turn-limit` with the reported turns, the `--max-turns` limit, runner, model, attempt and elapsed time, recorded in the stage events and `run --handoff` with the recovery step, instead of a bare `agent-failed rc=1`.
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29

@@ -114,6 +114,10 @@ func (l *stageLog) attempt(a runner.Attempt, final *runner.Result) {
 		ReportedModel: a.ReportedModel, ReportedModels: int64(a.ReportedModels), PromptBytes: a.PromptBytes,
 		Tokens: a.Usage.Tokens, ToolUses: a.Usage.ToolUses, InputTokens: a.Usage.InputTokens,
 		OutputTokens: a.Usage.OutputTokens, CacheWriteTokens: a.Usage.CacheWriteTokens, CacheReadTokens: a.Usage.CacheReadTokens}
+	if a.Detail == "turn-limit" {
+		s.Failure, s.Turns, s.TurnLimit = a.Detail, a.Turns, a.TurnLimit
+		s.DurationS = events.Count(max(1, int64(a.Elapsed/time.Second)))
+	}
 	if final != nil {
 		s.Event = "stage_complete"
 		s.DurationS = events.Count(max(1, int64(final.Elapsed/time.Second)))
