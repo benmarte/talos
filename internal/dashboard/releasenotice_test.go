@@ -228,17 +228,17 @@ func TestReleaseCheckIsJoinable(t *testing.T) {
 	t.Cleanup(srv.Close)
 	home := t.TempDir()
 	d := noticeDash(t, home, true, "v0.30.0", srv.URL, 0)
-	t.Run("AC1 the wait covers the page-load check", func(t *testing.T) {
+	t.Run("AC12 the wait covers the page-load check", func(t *testing.T) {
 		d.fetch(t, "GET", "/", "")
 		d.releaseWait()
 		if tag, ok := d.releases.Latest(); !ok || tag != "v0.31.0" {
-			t.Errorf("AC1 latest = %q, %v after the wait", tag, ok)
+			t.Errorf("AC12 latest = %q, %v after the wait", tag, ok)
 		}
 		if n := hits.Load(); n != 1 {
-			t.Errorf("AC1 fixture hits = %d, want 1", n)
+			t.Errorf("AC12 fixture hits = %d, want 1", n)
 		}
 		if tmp, _ := filepath.Glob(filepath.Join(home, "release-check.json.*")); len(tmp) != 0 {
-			t.Errorf("AC1 temp files left: %v", tmp)
+			t.Errorf("AC12 temp files left: %v", tmp)
 		}
 	})
 }
