@@ -89,6 +89,10 @@ func ParseAnswer(role, shape string, message []byte) (Answer, error) {
 	return parseAnswer(role, shape, message, "")
 }
 
+// parseAnswer reads the verdict out of a stage's own final message. It is the
+// untrusted channel: it scans free text, so it decides what a stage *said*, and
+// never what happened. A disposition is classified from Evidence alone, which
+// only Read can produce (#1789 AC1).
 func parseAnswer(role, shape string, message []byte, repo string) (Answer, error) {
 	text := string(message)
 	if strings.HasPrefix(openingLine(text), "BLOCKED:") {
@@ -222,6 +226,12 @@ type Dispatch struct {
 // Judgment is a structured result that was read in full.
 type Judgment struct {
 	Verdict string
+
+	// Head and Rows are what the result was read at and what it stands on. They
+	// are what a disposition is classified from (#1789): prose is never
+	// evidence, and a judgment that carries no head carries no evidence.
+	Head string
+	Rows []string
 
 	// Body is the comment the driver posts for the stage.
 	Body []byte
@@ -380,6 +390,8 @@ func Judge(role, shape, header string, d Dispatch, message []byte) (Judgment, er
 			"\n\n<!-- talos:reviewed sha=" + d.Head + " -->\n"
 	}
 	j.Verdict = verdict
+	j.Head = d.Head
+	j.Rows = lines
 	j.Body = []byte(body)
 	j.Digest = sum(j.Body)
 	j.Key = sum([]byte(d.Context + "\n" + verdict + "\n" + strings.Join(found, "\n")))
