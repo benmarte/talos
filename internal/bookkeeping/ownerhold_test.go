@@ -415,6 +415,24 @@ func TestAC5BeforeAskingItSpendsAndNeverLifts(t *testing.T) {
 			if !ok || !Protected(held) || held.Reason != reason {
 				t.Errorf("AC5 %q did not survive a restart: %+v ok=%v", reason, held, ok)
 			}
+			if k.Keep(Record{Kind: DispRetry, Reason: reason, Next: "wait"}, 42) {
+				t.Errorf("AC5 a retry spoofing the protected reason %q lifted the hold", reason)
+			}
+			if got := Classify("qa", reason, &Evidence{Verdict: "FAIL", Head: headA}); got != DispHold {
+				t.Errorf("AC5 reason %q must classify as a hold, got %q", reason, got)
+			}
+		}
+	})
+
+	t.Run("AC5 an unreadable hold is never overwritten", func(t *testing.T) {
+		w := newWorld(t)
+		k := w.keeper(t)
+		path, _ := k.stateFile(dispositionFile, 43)
+		if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if k.Keep(Record{Kind: DispRetry, Reason: "provider-quota", Next: "wait"}, 43) {
+			t.Error("AC5 a corrupt record must fail closed")
 		}
 	})
 }

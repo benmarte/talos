@@ -2257,6 +2257,9 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 		DurationS: run.DurationS, Model: run.Model, Dispatch: run.ID, Driver: true,
 		FixRound: run.Shape == "fix-round", Fix: o.Fix, StampRecord: run.StampRecord, Resume: run.Resume,
 	}
+	if e, ok := Read(&Judgment{Verdict: o.Verdict, Head: run.Head}); ok {
+		d.Evidence = &e
+	}
 	// The same ready head is about to run QA again. Converting it to a
 	// draft would park it behind the very CI gate it just passed.
 	if retryableQA(&run, &o) {

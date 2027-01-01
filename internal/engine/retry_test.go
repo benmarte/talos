@@ -386,14 +386,19 @@ func TestAC3OnlyTransientFailuresRetryInsideBudget(t *testing.T) {
 	})
 
 	t.Run("AC3 the limits are the configuration, never hope", func(t *testing.T) {
-		for _, row := range []bookkeeping.RetrySpent{{Attempts: 2}, {Seconds: 600}, {Spend: 100}} {
+		for _, row := range []bookkeeping.RetrySpent{{Attempts: 1}, {Seconds: 599}, {Spend: 99}} {
 			if !bookkeeping.Retry(budget, row, "provider-quota") {
-				t.Errorf("AC3 at the limit a retry is still affordable: %+v", row)
+				t.Errorf("AC3 below the limit a retry is affordable: %+v", row)
 			}
 		}
-		for _, row := range []bookkeeping.RetrySpent{{Attempts: 3}, {Seconds: 601}, {Spend: 101}} {
+		for _, row := range []bookkeeping.RetrySpent{{Attempts: 2}, {Seconds: 600}, {Spend: 100}, {Attempts: 3}} {
 			if bookkeeping.Retry(budget, row, "provider-quota") {
-				t.Errorf("AC3 past the limit no retry: %+v", row)
+				t.Errorf("AC3 at or past the limit no retry: %+v", row)
+			}
+		}
+		for _, none := range []bookkeeping.RetryBudget{{}, {Attempts: 2, Seconds: 600}, {Attempts: 2, Spend: 100}} {
+			if bookkeeping.Retry(none, bookkeeping.RetrySpent{}, "provider-quota") {
+				t.Errorf("AC3 an unconfigured limit is no limit to retry under: %+v", none)
 			}
 		}
 	})

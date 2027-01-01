@@ -96,7 +96,7 @@ func Verify(r Resolution, p Proof) (Refusal, bool) {
 	if p.Held {
 		return RefuseHeld, true
 	}
-	if r.Verdict == "DUPLICATE" && (!p.Distinct || r.Canonical == r.Issue || !p.Covers) {
+	if r.Verdict == "DUPLICATE" && (r.Canonical < 1 || !p.Distinct || r.Canonical == r.Issue || !p.Covers) {
 		return RefuseUnproven, true
 	}
 	return "", false
@@ -107,13 +107,22 @@ func Verify(r Resolution, p Proof) (Refusal, bool) {
 // proved.
 func covers(rows, scope []string) bool {
 	for _, want := range scope {
-		if !slices.ContainsFunc(rows, func(have string) bool {
-			return strings.Contains(strings.ToLower(have), strings.ToLower(strings.TrimSpace(want)))
-		}) {
-			return false
+		want = strings.ToLower(strings.TrimSpace(want))
+		if want == "" || !slices.ContainsFunc(rows, func(have string) bool { return passes(have, want) }) {
+			return false // a blank scope proves nothing
 		}
 	}
 	return true
+}
+
+// passes reports whether a row "<scope>: <status>" is a passing result for
+// exactly this scope; a failing status never proves it.
+func passes(row, scope string) bool {
+	name, status, ok := strings.Cut(strings.ToLower(row), ":")
+	if !ok || strings.TrimSpace(name) != scope {
+		return false
+	}
+	return slices.Contains([]string{"pass", "passed", "green", "ok"}, strings.TrimSpace(status))
 }
 
 // resolutionFile is the state file that keeps one issue's posted resolution.

@@ -22,6 +22,18 @@ func TestAC2AResolutionIsProvenOrRefused(t *testing.T) {
 		refuse(t, "AC2 partial match", fixed, partial, RefusePartial)
 	})
 
+	t.Run("AC2 a failing row, a blank scope and canonical zero are refused", func(t *testing.T) {
+		failing := proven
+		failing.Rows = []string{"parser: FAILED"}
+		refuse(t, "AC2 failing row", fixed, failing, RefusePartial)
+		blank := proven
+		blank.Scope = []string{"   "}
+		refuse(t, "AC2 blank scope", fixed, blank, RefusePartial)
+		zero := dup
+		zero.Canonical = 0
+		refuse(t, "AC2 canonical zero", zero, duplicate, RefuseUnproven)
+	})
+
 	t.Run("AC2 stale evidence is refused", func(t *testing.T) {
 		stale := proven
 		stale.Head = headB

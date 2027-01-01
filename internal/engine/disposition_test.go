@@ -18,13 +18,13 @@ func TestAC6DispositionsAreDeterministicAcrossLanesAndRestarts(t *testing.T) {
 
 	first, store := leaseEngine(t, `{"base_branch":"main","vcs":{"provider":"github-api","repo":"o/r"},"board":{"enabled":false},"map":{"enabled":false},"issues":{"assignee":"none"},"comments":{"enabled":false}}`,
 		"GITHUB_TOKEN=fixture", "TALOS_RETRY_SLEEP_SCALE=0")
-	second, other := leaseEngine(t, `{"base_branch":"main","vcs":{"provider":"github-api","repo":"o/r"},"board":{"enabled":false},"map":{"enabled":false},"issues":{"assignee":"none"},"comments":{"enabled":false}}`,
+	second, _ := leaseEngine(t, `{"base_branch":"main","vcs":{"provider":"github-api","repo":"o/r"},"board":{"enabled":false},"map":{"enabled":false},"issues":{"assignee":"none"},"comments":{"enabled":false}}`,
 		"GITHUB_TOKEN=fixture", "TALOS_RETRY_SLEEP_SCALE=0")
 	one, err := first.Bookkeeper(t.Context(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := second.Bookkeeper(t.Context(), other)
+	two, err := second.Bookkeeper(t.Context(), store) // lanes of one repository share its git common dir
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestAC6DispositionsAreDeterministicAcrossLanesAndRestarts(t *testing.T) {
 		}
 	})
 
-	t.Run("AC6 two lanes do not share a hold", func(t *testing.T) {
+	t.Run("AC6 a hold holds in every lane and leaves siblings runnable", func(t *testing.T) {
 		hold := bookkeeping.Record{Kind: bookkeeping.DispHold, Reason: "owner-stop", Next: "wait for the owner"}
 		if !one.Keep(hold, 9) {
 			t.Fatal("AC6 the hold was not persisted in the first lane")
@@ -74,8 +74,8 @@ func TestAC6DispositionsAreDeterministicAcrossLanesAndRestarts(t *testing.T) {
 		if one.Keep(bookkeeping.Record{Kind: bookkeeping.DispRetry, Reason: "provider-quota", Next: "wait"}, 9) {
 			t.Error("AC6 a lane must not lift its own hold")
 		}
-		if !two.Keep(bookkeeping.Record{Kind: bookkeeping.DispRetry, Reason: "provider-quota", Next: "wait"}, 9) {
-			t.Error("AC6 a hold in one lane must not stop the other lane's issue")
+		if two.Keep(bookkeeping.Record{Kind: bookkeeping.DispRetry, Reason: "provider-quota", Next: "wait"}, 9) {
+			t.Error("AC6 a hold in one lane must hold the same issue in the other lane")
 		}
 		held, ok := one.Disposition(9)
 		if !ok || !bookkeeping.Protected(held) {

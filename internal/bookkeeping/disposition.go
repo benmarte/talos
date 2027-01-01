@@ -2,6 +2,8 @@ package bookkeeping
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -73,6 +75,9 @@ func Transient(reason string) bool {
 // structured evidence of that answer, and is nil when there is none. Without
 // evidence the outcome escalates: prose never resolves, retries or fixes.
 func Classify(role, reason string, e *Evidence) Disposition {
+	if slices.Contains(protectedReasons, reason) {
+		return DispHold // an owner's decision, whatever else was read
+	}
 	if e == nil || e.Verdict == "" {
 		return DispEscalate
 	}
@@ -103,8 +108,9 @@ func Classify(role, reason string, e *Evidence) Disposition {
 // reason earns another attempt, and only while the attempt, time and spend
 // limits still hold (#1789 AC3).
 
-// RetryBudget is what one issue may spend on bounded retries. A zero field is
-// no limit of its own; the configured limits fill it.
+// RetryBudget is what one issue may spend on bounded retries. Every field is a
+// configured limit: a zero field is a limit never configured, and no retry is
+// affordable without one.
 type RetryBudget struct {
 	Attempts int
 	Seconds  int
@@ -118,16 +124,11 @@ type RetrySpent struct {
 	Spend    int
 }
 
-// Within reports whether the spent figures are still inside the budget. A
-// figure the budget does not set is never exceeded.
+// Within reports whether the spent figures are strictly inside the budget, so
+// that one more attempt still fits. A limit that is not set is never inside.
 func (b RetryBudget) Within(s RetrySpent) bool {
-	if s.Attempts > b.Attempts && b.Attempts > 0 {
-		return false
-	}
-	if s.Seconds > b.Seconds && b.Seconds > 0 {
-		return false
-	}
-	return s.Spend <= b.Spend || b.Spend == 0
+	return b.Attempts > 0 && b.Seconds > 0 && b.Spend > 0 &&
+		s.Attempts < b.Attempts && s.Seconds < b.Seconds && s.Spend < b.Spend
 }
 
 // Retry reports whether one more attempt at a failed operation is affordable:
@@ -246,7 +247,15 @@ func (k *Keeper) Keep(r Record, issue int) bool {
 	if !ok {
 		return false
 	}
-	if before, held := k.Disposition(issue); held && Protected(before) && !Protected(r) {
+	// A protected reason is kept as a hold, whatever kind claims it.
+	if slices.Contains(protectedReasons, r.Reason) && r.Kind != DispHold {
+		return false
+	}
+	before, state := k.readRecord(path)
+	if state == recordBad {
+		return false // an unreadable hold is still a hold: fail closed
+	}
+	if state == recordOK && Protected(before) && r.Kind != DispHold {
 		return false
 	}
 	if r.At == 0 && k.env.Now != nil {
@@ -263,17 +272,76 @@ func (k *Keeper) Keep(r Record, issue int) bool {
 // when there is none, or when the file cannot be read: an unreadable record is
 // no record, and never a resolution.
 func (k *Keeper) Disposition(issue int) (Record, bool) {
-	var r Record
 	path, ok := k.stateFile(dispositionFile, issue)
 	if !ok {
-		return r, false
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return r, false
-	}
-	if json.Unmarshal(raw, &r) != nil || !slices.Contains(Dispositions, r.Kind) {
 		return Record{}, false
 	}
-	return r, true
+	r, state := k.readRecord(path)
+	return r, state == recordOK
+}
+
+// disposition classifies the blocked outcome being closed, persists it before
+// the issue is parked and appends it to the notice run reporting shows. A hold
+// that is already kept is reported as kept, never replaced.
+func (s *closing) disposition(text string) string {
+	d := &s.d
+	if d.Evidence == nil {
+		return text // a Done the driver did not build from a judgment classifies nothing
+	}
+	kind := Classify(d.Role, d.Reason, d.Evidence)
+	if kind == "" {
+		return text
+	}
+	r := Record{Kind: kind, Reason: d.Reason, Next: nextAction(kind)}
+	if d.Evidence != nil {
+		r.Head = d.Evidence.Head
+		r.Evidence = d.Evidence.Rows
+	}
+	if !s.k.Keep(r, d.Issue) {
+		if held, ok := s.k.Disposition(d.Issue); ok && Protected(held) {
+			r = held
+		} else {
+			s.warn("disposition-unkept", "issue="+num(d.Issue))
+		}
+	}
+	return strings.TrimSpace(text + "; " + r.Line())
+}
+
+// nextAction names what the driver does after each kind.
+func nextAction(k Disposition) string {
+	switch k {
+	case DispResolved:
+		return "verify then close"
+	case DispRetry:
+		return "retry within limits"
+	case DispFix:
+		return "developer fix"
+	case DispDecompose:
+		return "split into children"
+	case DispHold:
+		return "wait for the owner"
+	}
+	return "ask the owner"
+}
+
+type recordState int
+
+const (
+	recordNone recordState = iota
+	recordOK
+	recordBad
+)
+
+// readRecord tells an absent record from a readable one and from one that
+// exists but cannot be read or understood.
+func (k *Keeper) readRecord(path string) (Record, recordState) {
+	var r Record
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return r, recordNone
+	}
+	if err != nil || json.Unmarshal(raw, &r) != nil || !slices.Contains(Dispositions, r.Kind) {
+		return Record{}, recordBad
+	}
+	return r, recordOK
 }

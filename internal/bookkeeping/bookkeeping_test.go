@@ -247,6 +247,12 @@ func TestDoneOrder(t *testing.T) {
 		{"validator", Done{Role: "validator", Verdict: "DUPLICATE"}, "stop", []string{
 			"board 42 Blocked", "notify validator #42 -", "event validator validator 42 pr=0 DUPLICATE", "spend 42 0 false",
 			"notify blocked #42 Validator: DUPLICATE", "event blocked orchestrator 42 pr=0 Validator: DUPLICATE", "release 42"}},
+		{"AC1 a judged block reports and keeps its disposition", Done{Role: "qa", PR: 57, Verdict: "FAIL", Draft: true, Reason: "verify-timeout",
+			Evidence: &Evidence{Verdict: "FAIL", Head: headA}}, "fix-round stage=qa", []string{
+			"draft-pr 57", "label-pr 57 --remove qa:pass", "board 42 Blocked",
+			"notify qa #42 -", "event qa qa 42 pr=57 FAIL", "spend 42 57 false",
+			"notify blocked #42 QA failed in PR #57; disposition=retry reason=verify-timeout next=retry within limits",
+			"event blocked orchestrator 42 pr=57 QA failed in PR #57; disposition=retry reason=verify-timeout next=retry within limits", "release 42"}},
 		{"any role blocked", Done{Role: "security", PR: 57, Verdict: "BLOCKED"}, "stop", []string{
 			"label-pr 57 --add pipeline:blocked", blocked, "board 42 Blocked",
 			"notify security #42 -", "event security security 42 pr=57 BLOCKED", "spend 42 57 false",

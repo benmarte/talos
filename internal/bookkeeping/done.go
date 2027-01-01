@@ -64,6 +64,11 @@ type Done struct {
 
 	ownerRetryHead string
 
+	// Reason is the driver's own read of what went wrong and Evidence the
+	// structured result it stands on (#1789). Both are empty when unread.
+	Reason   string
+	Evidence *Evidence
+
 	// Resume says that an earlier call with these arguments may have been cut
 	// off. Comments are then looked for before they are posted.
 	Resume bool
@@ -683,6 +688,9 @@ func (s *closing) announce(ctx context.Context, reasons []string) {
 			why = text + "; " + why
 		}
 		text = why
+	}
+	if event == "blocked" {
+		text = s.disposition(text)
 	}
 	model := d.Model
 	if model != "" && !modelArg.MatchString(model) {
