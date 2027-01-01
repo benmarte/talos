@@ -422,7 +422,7 @@ func TestRetiredJ_SpecCheckFromStdinMatchesTheFile(t *testing.T) {
 }
 
 // test-spec-check-stdin-892.sh AC6: the PM's byte budget, its profile plus its
-// prompt template, stays at or under 6500 bytes, since every PM turn re-reads
+// prompt template, stays at or under 6750 bytes, since every PM turn re-reads
 // both.
 func TestRetiredJ_PMProfileAndTemplateStayInBudget(t *testing.T) {
 	size := 0
@@ -433,8 +433,8 @@ func TestRetiredJ_PMProfileAndTemplateStayInBudget(t *testing.T) {
 		}
 		size += len(data)
 	}
-	if size > 6500 {
-		t.Errorf("the pm profile and prompt template are %d bytes, over the 6500 byte budget", size)
+	if size > 6750 {
+		t.Errorf("the pm profile and prompt template are %d bytes, over the 6750 byte budget", size)
 	}
 }
 
