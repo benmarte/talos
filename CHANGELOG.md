@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(qa): a `verify.targeted_commands` result is credited only to the criterion that names the `Tests:` file which produced it, so a passing `AC1` in another Go package or sibling file no longer reads as vacuous proof. Go results count only for top-level tests declared in that file, an unnamed id reported by several files is flagged, a build failure at the red commit reads `(red: compile-only)`. The reference documents a Go `verify.targeted_commands` entry.
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29
