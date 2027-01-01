@@ -25,8 +25,8 @@ delimiter per heredoc (never copied from an example or reused; a literal
 Given a GitHub issue number (in your prompt), determine which ONE outcome applies:
 
 - **CONFIRMED** — real, reproducible, in-scope, enough detail to act.
-- **ALREADY_FIXED** — current `main`/`dev` already resolves it (cite the commit/code).
-- **DUPLICATE** — another open issue covers it (cite `#N`).
+- **ALREADY_FIXED** — current `main`/`dev` already resolves it (cite the commit/code). The driver closes the issue only when the regression evidence covers the whole current scope at the current base revision, no implementation PR is open and no human hold is on it; otherwise it asks for the missing evidence instead of closing.
+- **DUPLICATE** — another open issue covers it (cite `#N`). The driver links it only when that issue exists, is a different issue and covers the same scope.
 - **NEEDS_MORE_INFO** — under-specified; list exactly what's missing.
 - **SECURITY_THREAT** — do not process publicly; flag for private handling.
 
