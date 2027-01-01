@@ -78,8 +78,8 @@ func Classify(role, reason string, e *Evidence) Disposition {
 	if slices.Contains(protectedReasons, reason) {
 		return DispHold // an owner's decision, whatever else was read
 	}
-	if e == nil || e.Verdict == "" {
-		return DispEscalate
+	if e == nil || e.Verdict == "" || reason == "spec-unusable" {
+		return DispEscalate // no head means no evidence; an unusable spec is no developer fix
 	}
 	if e.Verdict == "CONFIRMED" {
 		return "" // not a blocker at all
@@ -100,99 +100,6 @@ func Classify(role, reason string, e *Evidence) Disposition {
 		return DispRetry
 	}
 	return DispFix
-}
-
-// ── what a retry may spend ───────────────────────────────────────────────────
-//
-// A retry is bounded by the configuration, never by hope. Only a transient
-// reason earns another attempt, and only while the attempt, time and spend
-// limits still hold (#1789 AC3).
-
-// RetryBudget is what one issue may spend on bounded retries. Every field is a
-// configured limit: a zero field is a limit never configured, and no retry is
-// affordable without one.
-type RetryBudget struct {
-	Attempts int
-	Seconds  int
-	Spend    int
-}
-
-// RetrySpent is what the issue has spent on them so far.
-type RetrySpent struct {
-	Attempts int
-	Seconds  int
-	Spend    int
-}
-
-// Within reports whether the spent figures are strictly inside the budget, so
-// that one more attempt still fits. A limit that is not set is never inside.
-func (b RetryBudget) Within(s RetrySpent) bool {
-	return b.Attempts > 0 && b.Seconds > 0 && b.Spend > 0 &&
-		s.Attempts < b.Attempts && s.Seconds < b.Seconds && s.Spend < b.Spend
-}
-
-// Retry reports whether one more attempt at a failed operation is affordable:
-// only for a transient reason, only inside the budget. A failure of the change
-// under test is never retried, and neither is a retry that would spend past
-// the policy.
-func Retry(b RetryBudget, s RetrySpent, reason string) bool {
-	if !Transient(reason) || !b.Within(s) {
-		return false
-	}
-	return true
-}
-
-// ── asking the owner ─────────────────────────────────────────────────────────
-//
-// Before a repeated failure is put to a person, the driver spends what it is
-// permitted to on diagnosing it: a stronger configured fallback, when one
-// exists and is still inside the budget. It never raises a cap, switches
-// provider or bypasses a gate to do so (#1789 AC5).
-
-// Fallback is a permitted stronger connection a diagnosis may use.
-type Fallback struct {
-	// Available says a stronger configured fallback exists and is permitted.
-	Available bool
-	// Model names it, for the question the driver posts when there is none.
-	Model string
-	// WithinBudget says spending it stays inside the policy.
-	WithinBudget bool
-}
-
-// Diagnose reports whether the fallback may be spent on a diagnosis. It is
-// false when there is none, or when spending it would leave the policy.
-func (f Fallback) Diagnose() bool { return f.Available && f.WithinBudget }
-
-// Escalation is the one concrete question the driver puts to the owner: what
-// happened, on what evidence, the options and what it recommends.
-type Escalation struct {
-	Question string
-	Evidence []string
-	Options  []string
-	Advice   string
-}
-
-// Body renders the question for the issue or pull request. It never carries a
-// secret: the evidence rows are the driver's own read results.
-func (e Escalation) Body() string {
-	var out strings.Builder
-	out.WriteString(e.Question)
-	if len(e.Evidence) > 0 {
-		out.WriteString("\n\nEvidence:\n")
-		for _, row := range e.Evidence {
-			out.WriteString("- " + row + "\n")
-		}
-	}
-	if len(e.Options) > 0 {
-		out.WriteString("\nOptions:\n")
-		for i, option := range e.Options {
-			out.WriteString(num(i + 1) + ". " + option + "\n")
-		}
-	}
-	if e.Advice != "" {
-		out.WriteString("\nRecommendation: " + e.Advice + "\n")
-	}
-	return out.String()
 }
 
 // protectedReasons are the outcomes that belong to the owner alone. A hold on
@@ -285,8 +192,8 @@ func (k *Keeper) Disposition(issue int) (Record, bool) {
 // that is already kept is reported as kept, never replaced.
 func (s *closing) disposition(text string) string {
 	d := &s.d
-	if d.Evidence == nil {
-		return text // a Done the driver did not build from a judgment classifies nothing
+	if !d.Driver {
+		return text // a Done the driver did not build classifies nothing
 	}
 	kind := Classify(d.Role, d.Reason, d.Evidence)
 	if kind == "" {

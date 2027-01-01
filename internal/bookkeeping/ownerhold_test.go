@@ -365,42 +365,8 @@ func TestAHoldStaysOnItsOwnPR(t *testing.T) {
 	same(t, "a finished first developer ends a hold with no PR", ownerFile(t, w), "")
 }
 
-// AC5 diagnoses with what it is permitted to spend, then asks one question, and
-// never lifts a hold that belongs to the owner.
-func TestAC5BeforeAskingItSpendsAndNeverLifts(t *testing.T) {
-	t.Run("AC5 a permitted fallback diagnoses before the question", func(t *testing.T) {
-		permitted := Fallback{Available: true, Model: "opus", WithinBudget: true}
-		if !permitted.Diagnose() {
-			t.Error("AC5 a configured fallback inside the policy must be spent on the diagnosis")
-		}
-		for _, refused := range []Fallback{
-			{},
-			{Available: true, Model: "opus"},
-			{Model: "opus", WithinBudget: true},
-		} {
-			if refused.Diagnose() {
-				t.Errorf("AC5 no fallback may stand in for a missing one: %+v", refused)
-			}
-		}
-	})
-
-	t.Run("AC5 one concrete question, never a cap raised", func(t *testing.T) {
-		body := Escalation{
-			Question: "QA timed out three times on PR #57. Re-run QA, or fix the test?",
-			Evidence: []string{"verify-timeout at 600s, attempt 3 of 3"},
-			Options:  []string{"Re-run QA", "Fix the test"},
-			Advice:   "Fix the test",
-		}.Body()
-		for _, want := range []string{"QA timed out", "attempt 3 of 3", "1. Re-run QA", "Recommendation: Fix the test"} {
-			if !strings.Contains(body, want) {
-				t.Errorf("AC5 the question is missing %q:\n%s", want, body)
-			}
-		}
-		if strings.Contains(body, blockedSecret) {
-			t.Error("AC5 the question must not carry a secret")
-		}
-	})
-
+// AC5 never lifts a hold that belongs to the owner.
+func TestAC5ProtectedHoldsAreNeverLifted(t *testing.T) {
 	t.Run("AC5 a protected hold survives a restart and a repeat", func(t *testing.T) {
 		w := newWorld(t)
 		k := w.keeper(t)

@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- feat(run): a blocked outcome now says what Talos will do about it. Every blocker carries a disposition — resolved, retry, fix, decompose, escalate or hold — read from structured evidence bound to a head rather than from a comment's prose, and recorded in the git common directory and shown in the blocked notice. A closure as already fixed or duplicate needs passing evidence for the whole scope; a transient failure may retry only while every configured limit is set and not reached; a failure of the change is a developer fix; and an owner stop, manual-only work, a required approval, a security question or a permission decision is never lifted by a disposition, a restart or a repeat (#1789).
+- feat(run): a blocked notice now names a disposition — resolved, retry, fix, decompose, escalate or hold. The reason comes from the stage's own opening line (a QA verify timeout, a rate limit or an environment failure reads as retry, an unusable spec as escalate, a failed change as a developer fix), a blocker with no head to stand on escalates, and the record is kept in the git common directory where an owner hold is never overwritten. The notice only reports: nothing retries, closes or lifts a hold yet (#1789, delivery 1 of 3).
 
 ## [0.30.0] - 2026-12-29
 - fix(qa): retry busy Docker cleanup once after green end-to-end tests. An environment-only failure can now send the same commit back to QA instead of asking the developer for an empty fix.

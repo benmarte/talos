@@ -23,10 +23,6 @@ type plannerHost struct {
 	created []string // title | labels | the text as it was sent
 	writes  []string
 	unknown []string
-
-	// epicOpen makes the issue list answer with an open sub-issue of epic 42,
-	// as a resumed pass over an epic that was already decomposed would.
-	epicOpen bool
 }
 
 func (h *plannerHost) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -64,8 +60,6 @@ func (h *plannerHost) serve(method string, at *url.URL, sent any) (int, string) 
 			return 200, `{"login":"operator","username":"operator","id":1}`
 		case last == "comments" || last == "notes" || last == "labels":
 			return 200, `[]`
-		case last == "issues" && h.epicOpen:
-			return 200, `[{"number":101,"state":"open","labels":[{"name":"epic:42"}]}]`
 		}
 		return 200, `{"number":42,"iid":42,"state":"open","labels":[],"body":"","html_url":"https://github.com/o/r/issues/42","web_url":"https://gitlab.com/o/r/-/issues/42"}`
 	case "github POST":
@@ -192,50 +186,4 @@ func TestPlannerCreatesSubIssuesOnEveryHost(t *testing.T) {
 			})
 		}
 	}
-}
-
-// AC4 splits an epic into pieces that can each be tested on their own and say
-// where they came from, and never plans the same epic twice.
-func TestAC4DecompositionIsTraceableAndNotRepeated(t *testing.T) {
-	message := []byte("PLAN:\n1. Add the parser\nContext: Parse the plan.\n2. Add the act path\nContext: Create the sub-issues.\nDepends on: 1\n")
-	old := http.DefaultTransport
-	defer func() { http.DefaultTransport = old }()
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	host := &plannerHost{kind: "github"}
-	http.DefaultTransport = host
-	e, store := leaseEngine(t, `{"base_branch":"main","vcs":{"provider":"github-api","repo":"o/r"},"board":{"enabled":false},"map":{"enabled":false},"issues":{"assignee":"none"},"comments":{"enabled":false}}`,
-		"GITHUB_TOKEN=fixture", "TALOS_RETRY_SLEEP_SCALE=0")
-	k, err := e.Bookkeeper(t.Context(), store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Run("AC4 each piece traces to the epic and stands alone", func(t *testing.T) {
-		if o := k.Resolve(t.Context(), bookkeeping.StageRun{Role: "planner", Issue: 42, Message: message}); o.Ended() {
-			t.Fatalf("the first pass did not decompose: %+v", o.Step)
-		}
-		if len(host.created) != 2 {
-			t.Fatalf("AC4 two pieces were expected, got %q", host.created)
-		}
-		for i, text := range host.created {
-			if !strings.Contains(text, "Part of #42") {
-				t.Errorf("AC4 piece %d does not trace to the epic: %q", i+1, text)
-			}
-			if !strings.Contains(text, "Context:") && !strings.Contains(text, "\n\n") {
-				t.Errorf("AC4 piece %d is not independently testable: %q", i+1, text)
-			}
-		}
-	})
-
-	t.Run("AC4 a resumed pass must not plan the epic again", func(t *testing.T) {
-		host.epicOpen = true
-		host.created = nil
-		_, _, s := k.PlanReady(t.Context(), 42)
-		if !strings.Contains(s.Line, "stage-blocked") {
-			t.Errorf("AC4 a resumed pass must not plan the epic again: %q", s.Line)
-		}
-		if len(host.created) != 0 {
-			t.Errorf("AC4 a resumed pass duplicated children: %q", host.created)
-		}
-	})
 }

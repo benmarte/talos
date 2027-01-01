@@ -2260,6 +2260,7 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 	if e, ok := Read(&Judgment{Verdict: o.Verdict, Head: run.Head}); ok {
 		d.Evidence = &e
 	}
+	d.Reason = blockReason(run.Role, o.Verdict, o.Message)
 	// The same ready head is about to run QA again. Converting it to a
 	// draft would park it behind the very CI gate it just passed.
 	if retryableQA(&run, &o) {
@@ -2402,13 +2403,15 @@ func (c *call) stopped(ctx context.Context, run *StageRun, o *Outcome) error {
 		if run.PR > 0 {
 			pr = " pr=" + num(run.PR)
 		}
-		switch {
-		case role == "qa" && opens(o.Message, "BLOCKED: spec:"):
+		switch blockReason(role, o.Verdict, o.Message) {
+		case "spec-unusable":
 			return end("reason=spec-unusable issue=" + issue + pr)
-		case opens(o.Message, "BLOCKED: environment:"):
+		case "environment", "rate-limited":
 			return end("reason=environment issue=" + issue + pr)
-		case role == "qa" && opens(o.Message, "BLOCKED: verify: timed out after "):
+		case "verify-timeout":
 			return end("reason=verify-timeout role=qa" + pr)
+		}
+		switch {
 		case role == "developer" && !opens(o.Message, "BLOCKED: spec:"):
 			// A developer that stops on a pull request needs a decision before
 			// that PR goes anywhere: a later unblock alone must not send the
@@ -2417,6 +2420,28 @@ func (c *call) stopped(ctx context.Context, run *StageRun, o *Outcome) error {
 		}
 	}
 	return end("reason=stage-blocked role=" + role)
+}
+
+// blockReason is the driver's own read of why a stage did not judge the change:
+// the opening line it ended on, the same line stopped reads. It is empty for a
+// failure of the change under test, and is never scanned out of free text
+// further down the message.
+func blockReason(role, verdict string, message []byte) string {
+	switch {
+	case role == "qa" && verdict == "FAIL" && environmentQA(message):
+		return "environment"
+	case verdict != "BLOCKED":
+		return ""
+	case role == "qa" && opens(message, "BLOCKED: spec:"):
+		return "spec-unusable"
+	case opens(message, "BLOCKED: environment: rate-limited"):
+		return "rate-limited"
+	case opens(message, "BLOCKED: environment:"):
+		return "environment"
+	case role == "qa" && opens(message, "BLOCKED: verify: timed out after "):
+		return "verify-timeout"
+	}
+	return ""
 }
 
 // outcomes hands a review's findings, with the developer's last reply, to the

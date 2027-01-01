@@ -247,12 +247,6 @@ func TestDoneOrder(t *testing.T) {
 		{"validator", Done{Role: "validator", Verdict: "DUPLICATE"}, "stop", []string{
 			"board 42 Blocked", "notify validator #42 -", "event validator validator 42 pr=0 DUPLICATE", "spend 42 0 false",
 			"notify blocked #42 Validator: DUPLICATE", "event blocked orchestrator 42 pr=0 Validator: DUPLICATE", "release 42"}},
-		{"AC1 a judged block reports and keeps its disposition", Done{Role: "qa", PR: 57, Verdict: "FAIL", Draft: true, Reason: "verify-timeout",
-			Evidence: &Evidence{Verdict: "FAIL", Head: headA}}, "fix-round stage=qa", []string{
-			"draft-pr 57", "label-pr 57 --remove qa:pass", "board 42 Blocked",
-			"notify qa #42 -", "event qa qa 42 pr=57 FAIL", "spend 42 57 false",
-			"notify blocked #42 QA failed in PR #57; disposition=retry reason=verify-timeout next=retry within limits",
-			"event blocked orchestrator 42 pr=57 QA failed in PR #57; disposition=retry reason=verify-timeout next=retry within limits", "release 42"}},
 		{"any role blocked", Done{Role: "security", PR: 57, Verdict: "BLOCKED"}, "stop", []string{
 			"label-pr 57 --add pipeline:blocked", blocked, "board 42 Blocked",
 			"notify security #42 -", "event security security 42 pr=57 BLOCKED", "spend 42 57 false",
@@ -754,6 +748,45 @@ func TestAC1ABlockerIsNamedNotCollapsed(t *testing.T) {
 			t.Errorf("AC1 run reporting must name the disposition, got %q", line)
 		}
 	})
+}
+
+// AC1 drives the real Record path: the reason comes from the stage's own
+// opening line, the notice names the disposition, and the record is kept.
+func TestAC1RecordNamesTheRealReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, verdict, message, head string
+		pr                                 int
+		want                               string
+	}{
+		{"AC1 a QA verify timeout retries, not a developer fix", "qa", "BLOCKED", "BLOCKED: verify: timed out after 600s", headA, 57, "disposition=retry reason=verify-timeout"},
+		{"AC1 a rate limit is transient", "security", "BLOCKED", "BLOCKED: environment: rate-limited reset=1", headA, 57, "disposition=retry reason=rate-limited"},
+		{"AC1 an environment-only QA failure is transient", "qa", "FAIL", "FAIL: environment: docker busy", headA, 57, "disposition=retry reason=environment"},
+		{"AC1 an unusable spec is not a developer fix", "qa", "BLOCKED", "BLOCKED: spec: no tests line", headA, 57, "disposition=escalate reason=spec-unusable"},
+		{"AC1 a genuine QA failure is a developer fix", "qa", "FAIL", "FAIL: AC2 does not hold", headA, 57, "disposition=fix next=developer fix"},
+		{"AC1 a timeout with no head fails closed", "qa", "BLOCKED", "BLOCKED: verify: timed out after 600s", "", 57, "disposition=escalate reason=verify-timeout"},
+		{"AC1 a pre-PR developer block with no head escalates", "developer", "BLOCKED", "BLOCKED: choose A or B", "", 0, "disposition=escalate"},
+		{"AC1 a timeout line below the opening is prose, not a reason", "qa", "FAIL", "FAIL: AC2\nBLOCKED: verify: timed out after 6s", headA, 57, "disposition=fix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			k := w.keeper(t)
+			msg := []byte(tc.message)
+			k.Record(context.Background(), StageRun{Role: tc.role, Issue: 42, PR: tc.pr, Head: tc.head, Draft: true, Message: msg},
+				Outcome{PR: tc.pr, Verdict: tc.verdict, Message: msg})
+			got := ""
+			for _, line := range w.journal {
+				if strings.HasPrefix(line, "notify blocked #42") {
+					got = line
+				}
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("notice %q lacks %q", got, tc.want)
+			}
+			if rec, ok := k.Disposition(42); !ok || !strings.Contains(rec.Line(), strings.SplitN(tc.want, " ", 2)[0]) {
+				t.Errorf("record %+v ok=%v lacks %q", rec, ok, tc.want)
+			}
+		})
+	}
 }
 
 func TestPlanIsCreatedInFullOrNotAtAll(t *testing.T) {
