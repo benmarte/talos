@@ -195,7 +195,8 @@ func TestEnvironmentRetryRefusesUnsafeAdmission1778(t *testing.T) {
 func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
 	for _, tc := range []struct{ name, message string }{
 		{"AC3 the harness-cap verify timeout", "BLOCKED: verify: timed out after 600000 ms\nAC1 PASS\n"},
-		{"AC3 an environment checkout block", "BLOCKED: environment: qa-run could not check out the PR\n"},
+		{"AC3 a timeout with no driver qa-run keeps verify-timeout", "BLOCKED: verify: timed out after 600000 ms\n"},
+		{"AC3 an environment checkout block","BLOCKED: environment: qa-run could not check out the PR\n"},
 		{"AC3 an ordinary block still ends the stage", "BLOCKED: the issue is closed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,6 +206,9 @@ func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
 			w.say("record-attempt", "stage=qa count=1 total=1")
 			k := w.keeper(t)
 			run := StageRun{Issue: 42, PR: 57, Role: "qa", Head: headA, Message: []byte(tc.message)}
+			if !strings.Contains(tc.name, "no driver") {
+				run.QARun = []byte("AC1 PASS\n")
+			}
 			o := k.Resolve(t.Context(), run)
 			if o.Verdict != "BLOCKED" {
 				t.Fatalf("not blocked: %+v; %q", o, w.journal)
@@ -219,6 +223,12 @@ func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
 			if strings.HasPrefix(tc.message, "BLOCKED: the issue") {
 				if !strings.Contains(s.Line, "reason=stage-blocked role=qa") {
 					t.Fatalf("an ordinary block lost its reason: %q", s.Line)
+				}
+				return
+			}
+			if strings.Contains(tc.name, "no driver") {
+				if !strings.Contains(s.Line, "reason=verify-timeout role=qa") {
+					t.Fatalf("lost verify-timeout: %q", s.Line)
 				}
 				return
 			}

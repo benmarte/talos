@@ -459,7 +459,9 @@ func (j *job) qaValues() error {
 	// Under qa_mode ci the driver's qa-run, made with no harness cap, is the
 	// verify evidence: a foreground verify here would stop at 600000 ms.
 	driver := j.req.QARunStatus != nil && mode == "ci"
-	if driver && isFile(filepath.Join(j.workdir(), "tests", "run-tests.sh")) {
+	// verify.ci_covers: false keeps the targeted run (540 s budget, under the cap).
+	keepTargeted := j.cfg("merge.required_checks") != "" && j.cfg("verify.ci_covers") == "false"
+	if driver && !keepTargeted && isFile(filepath.Join(j.workdir(), "tests", "run-tests.sh")) {
 		j.set("QA_TARGETED_LINE", "No separate verify: run no `tests/run-tests.sh` command of any form (not `--changed`, not `--for`, no full suite, not through `pipeline-verify.sh`); a foreground command is capped at 600000 ms and the driver's run was not. Write `verify: the driver's qa-run` in the verdict.")
 		skip = false
 	}
@@ -479,6 +481,9 @@ func (j *job) qaValues() error {
 	j.set("REQUIRED_CHECKS_LINE", "")
 	wait := ""
 	if budget != "" {
+		if n, err := strconv.Atoi(budget); driver && err == nil && n > 570 {
+			budget = "570" // a foreground command is capped at 600000 ms
+		}
 		wait = " --wait " + budget
 	}
 	switch form {

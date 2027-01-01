@@ -1040,7 +1040,7 @@ func TestRetiredJ_DriversQARunIsTheVerifyEvidence1787(t *testing.T) {
 		t.Helper()
 		b := newBench(t)
 		b.config = config{"merge.required_checks": []string{"ci / test"}, "verify.qa_mode": "ci",
-			"verify.timeout_ms": 2400000, "agents.runner": "claude"}
+			"verify.timeout_ms": 2400000, "verify.ci_wait_s": 900, "agents.runner": "claude"}
 		if draft {
 			b.client.answers["pr-is-draft"] = say("draft\n")
 		}
@@ -1068,13 +1068,13 @@ func TestRetiredJ_DriversQARunIsTheVerifyEvidence1787(t *testing.T) {
 					t.Errorf("a separate verify is still directed (%q):\n%s", bad, text)
 				}
 			}
-			for _, line := range strings.Split(text, "\n") {
-				n, ok := strings.CutPrefix(strings.TrimSpace(line), "--wait ")
-				if !ok {
-					continue
-				}
-				if wait, err := strconv.Atoi(strings.TrimSpace(n)); err != nil || wait > 600 {
-					t.Errorf("the CI wait is %q s, over the 600 s foreground cap", n)
+			waits := regexp.MustCompile(`--wait (\d+)`).FindAllStringSubmatch(text, -1)
+			if len(waits) == 0 && !tc.draft {
+				t.Errorf("no CI wait rendered, so the cap is untested:\n%s", text)
+			}
+			for _, m := range waits {
+				if wait, _ := strconv.Atoi(m[1]); wait > 600 {
+					t.Errorf("the CI wait is %s s, over the 600 s foreground cap", m[1])
 				}
 			}
 			// Without the driver's run the prompt keeps its own verify.
