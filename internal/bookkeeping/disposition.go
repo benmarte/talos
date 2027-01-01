@@ -99,6 +99,11 @@ func Classify(role, reason string, e *Evidence) Disposition {
 	if Transient(reason) {
 		return DispRetry
 	}
+	if e.Verdict == "BLOCKED" {
+		// A BLOCKED verdict whose reason the driver does not read is a
+		// question: stopped asks the owner and dispatches no developer round.
+		return DispEscalate
+	}
 	return DispFix
 }
 
@@ -173,6 +178,16 @@ func (k *Keeper) Keep(r Record, issue int) bool {
 		return false
 	}
 	return k.writeState(path, dispositionFile+"."+num(issue)+".*", append(raw, '\n')) == nil
+}
+
+// lift ends the disposition kept for an issue. It runs only when the owner's
+// unblock starts a round, so a resolved hold never labels a later blocker.
+func (c *call) lift(issue int) {
+	if path, ok := c.k.stateFile(dispositionFile, issue); ok {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			c.warn("disposition-unlifted", "issue="+num(issue))
+		}
+	}
 }
 
 // Disposition reads back the disposition persisted for one issue. ok is false

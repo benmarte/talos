@@ -163,6 +163,8 @@ func (g *gating) run(ctx context.Context) error {
 			return stop("label-failed")
 		}
 		g.warn("unblock-failed")
+	} else {
+		g.lift(a.Issue)
 	}
 	card, err := g.moveBoard(ctx, a.Issue, "In progress")
 	if card.TokenNeeded != "" {
@@ -1662,6 +1664,8 @@ func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased,
 		}
 		if !c.vcs(ctx, "label-issue", num(issue), "--remove", LabelBlocked).ok() {
 			c.warn("label-failed")
+		} else {
+			c.lift(issue)
 		}
 		c.release(ctx, issue)
 		return Step{Kind: StepNext}, nil
@@ -2261,6 +2265,9 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 		d.Evidence = &e
 	}
 	d.Reason = blockReason(run.Role, o.Verdict, o.Message)
+	if retryableQA(&run, &o) {
+		d.Reason = "environment" // the test the driver retries on, not the opening line alone
+	}
 	// The same ready head is about to run QA again. Converting it to a
 	// draft would park it behind the very CI gate it just passed.
 	if retryableQA(&run, &o) {
@@ -2428,8 +2435,6 @@ func (c *call) stopped(ctx context.Context, run *StageRun, o *Outcome) error {
 // further down the message.
 func blockReason(role, verdict string, message []byte) string {
 	switch {
-	case role == "qa" && verdict == "FAIL" && environmentQA(message):
-		return "environment"
 	case verdict != "BLOCKED":
 		return ""
 	case role == "qa" && opens(message, "BLOCKED: spec:"):

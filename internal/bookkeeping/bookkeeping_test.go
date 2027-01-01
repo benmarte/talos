@@ -727,6 +727,19 @@ func TestAC1ABlockerIsNamedNotCollapsed(t *testing.T) {
 		}
 	})
 
+	t.Run("AC1 a hold ends when the owner's unblock starts a round", func(t *testing.T) {
+		w := newWorld(t)
+		k := w.keeper(t)
+		k.Keep(Record{Kind: DispHold, Reason: "owner-stop", Next: "wait for the owner"}, 13)
+		if k.Keep(Record{Kind: DispFix, Next: "developer fix"}, 13) {
+			t.Fatal("AC1 a kept hold must not be overwritten")
+		}
+		k.runCall(13).lift(13)
+		if !k.Keep(Record{Kind: DispFix, Next: "developer fix"}, 13) {
+			t.Error("AC1 a lifted hold must let the next blocker be recorded")
+		}
+	})
+
 	t.Run("AC1 the record survives a restart and leaves its sibling runnable", func(t *testing.T) {
 		w := newWorld(t)
 		k := w.keeper(t)
@@ -766,6 +779,9 @@ func TestAC1RecordNamesTheRealReason(t *testing.T) {
 		{"AC1 a timeout with no head fails closed", "qa", "BLOCKED", "BLOCKED: verify: timed out after 600s", "", 57, "disposition=escalate reason=verify-timeout"},
 		{"AC1 a pre-PR developer block with no head escalates", "developer", "BLOCKED", "BLOCKED: choose A or B", "", 0, "disposition=escalate"},
 		{"AC1 a timeout line below the opening is prose, not a reason", "qa", "FAIL", "FAIL: AC2\nBLOCKED: verify: timed out after 6s", headA, 57, "disposition=fix"},
+		{"AC1 a developer decision question on a PR asks the owner", "developer", "BLOCKED", "BLOCKED: choose A or B", headA, 57, "disposition=escalate next=ask the owner"},
+		{"AC1 an unrecognised QA block asks the owner", "qa", "BLOCKED", "BLOCKED: need a decision", headA, 57, "disposition=escalate"},
+		{"AC1 an environment FAIL that carries a failing row is a fix", "qa", "FAIL", "FAIL: environment: docker busy\nAC2 FAIL does not hold", headA, 57, "disposition=fix next=developer fix"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
