@@ -44,10 +44,11 @@ func (r *schemaRow) wildcard() bool { return strings.Contains(r.key, "*") }
 
 // nativeTSV holds the keys that v0.29.0 does not have, in the same columns.
 // The release's rows in defaults.tsv stay as they are. The settings form is
-// drawn from that table, so these two are written in the user file or in its
+// drawn from that table, so these are written in the user file or in its
 // Raw JSON page.
 const nativeTSV = `dashboard.remote.issuer	str		-	-	user
 dashboard.remote.assertion_header	str		-	-	user
+dashboard.release_check	bool	true	-	-	user
 `
 
 type schemaTable struct {

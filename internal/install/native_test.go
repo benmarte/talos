@@ -286,6 +286,71 @@ func mustGo(t *testing.T) string {
 	return gobin
 }
 
+// The installer stamps a release only for a clean checkout whose HEAD is
+// exactly a vX.Y.Z tag; the stand-in program prints what it was stamped with.
+func TestInstallScriptStampsTaggedRelease(t *testing.T) {
+	mustGo(t)
+	gitbin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	script, err := filepath.Abs("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.ReadFile("../buildinfo/buildinfo.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, tag string
+		dirty     bool
+		want      string
+	}{
+		{"AC6 clean checkout at a release tag", "v9.8.7", false, "Talos v9.8.7 ("},
+		{"AC6 untagged checkout", "", false, "Talos Go development build "},
+		{"AC6 dirty checkout at a release tag", "v9.8.7", true, "Talos Go development build "},
+		{"AC6 checkout at a prerelease tag", "v9.8.7-rc.1", false, "Talos Go development build "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newScriptHome(t, true)
+			if err := os.Remove(filepath.Join(s.root, "stand-ins", "git")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(gitbin, filepath.Join(s.root, "stand-ins", "git")); err != nil {
+				t.Fatal(err)
+			}
+			src := filepath.Join(s.root, "src")
+			statusPut(t, filepath.Join(src, "go.mod"), "module github.com/benmarte/talos\n\ngo 1.24\n")
+			statusPut(t, filepath.Join(src, "install.sh"), statusRead(t, script))
+			statusPut(t, filepath.Join(src, "internal", "buildinfo", "buildinfo.go"), string(info))
+			statusPut(t, filepath.Join(src, "cmd", "talos", "main.go"), "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/benmarte/talos/internal/buildinfo\"\n)\n\nfunc main() { fmt.Println(buildinfo.Version()) }\n")
+			for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x"}} {
+				if out, err := exec.Command(gitbin, append([]string{"-C", src}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			if tc.tag != "" {
+				if out, err := exec.Command(gitbin, "-C", src, "tag", tc.tag).CombinedOutput(); err != nil {
+					t.Fatalf("git tag: %v\n%s", err, out)
+				}
+			}
+			if tc.dirty {
+				statusPut(t, filepath.Join(src, "stray"), "x")
+			}
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(src, "install.sh"), "--global")
+			cmd.Dir, cmd.Env = s.root, s.env
+			out, _ := cmd.CombinedOutput()
+			if !strings.Contains(string(out), tc.want) || (tc.tag == "v9.8.7" && !tc.dirty && !strings.Contains(string(out), "Talos v9.8.7 (")) {
+				t.Errorf("installer output lacks %q:\n%s", tc.want, out)
+			}
+			if strings.HasPrefix(tc.want, "Talos Go") && strings.Contains(string(out), "Talos v9") {
+				t.Errorf("a release was stamped:\n%s", out)
+			}
+		})
+	}
+}
+
 // A project install writes the project files and publishes no program.
 func TestInstallScriptProjectSetup(t *testing.T) {
 	s := newScriptHome(t, true)

@@ -212,11 +212,11 @@ func TestDefaultsTableIsTheReferenceTable(t *testing.T) {
 		t.Errorf("docs.paths defaults to %q, %t", text, ok)
 	}
 	lines := strings.Split(strings.TrimSuffix(DefaultsTSV, "\n"), "\n")
-	if len(lines) != 219 || len(Keys()) != 219+2 {
-		t.Fatalf("got %d lines and %d rows, want 219 and two native ones", len(lines), len(Keys()))
+	if len(lines) != 219 || len(Keys()) != 219+3 {
+		t.Fatalf("got %d lines and %d rows, want 219 and three native ones", len(lines), len(Keys()))
 	}
 	// The native keys follow the reference rows and are no other than these.
-	if !slices.Equal(Keys()[219:], []string{"dashboard.remote.issuer", "dashboard.remote.assertion_header"}) {
+	if !slices.Equal(Keys()[219:], []string{"dashboard.remote.issuer", "dashboard.remote.assertion_header", "dashboard.release_check"}) {
 		t.Errorf("native rows: %q", Keys()[219:])
 	}
 	for _, line := range lines {

@@ -226,3 +226,7 @@ checks for live work and unreadable run or admission state, as for a rollback.
 you stay on v0.29.0. If it had not, the native installation is unchanged;
 run `talos install --rollback` again to start the rollback. Only run the
 global installer again if you want to install the native version.
+
+## Upgrading a running install
+
+When the dashboard shows "Talos vX.Y.Z available", nothing has changed on your machine: the notice only links here and to that release's notes. To upgrade, check out the release tag in your Talos checkout and run `./install.sh --global` from it (a clean checkout at the tag reports `Talos vX.Y.Z` in `talos version`). Before you do, let active work finish, or stop it with `talos run --stop`: the install replaces the program, and `talos.previous` keeps the old one for `install.sh --rollback`. Set `dashboard.release_check` to `false` in the user file to stop the daily check.
