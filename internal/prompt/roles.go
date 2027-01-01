@@ -323,8 +323,8 @@ const linkedRuns = 2
 // linkedCI is a bounded, redacted failure excerpt of each Actions run of this
 // repository that the issue body links to (#1754), as routing read the body:
 // an issue without such a link costs no read at all. The driver reads it through
-// the read-only provider verb, so the validator needs no CLI or shell access.
-// A link to another repository is named, never read.
+// the read-only provider verb, so the validator and the PM need no CLI or shell
+// access (#1762). A link to another repository is named, never read.
 func (j *job) linkedCI() string {
 	links := actionsRun.FindAllStringSubmatch(string(j.req.IssueText), 20)
 	if len(links) == 0 {
@@ -889,7 +889,7 @@ func (j *job) finish(guide string) (string, error) {
 	if j.designMode != "" && j.designMode != "prompt" && j.design != "" {
 		b.WriteString("\n" + j.design)
 	}
-	if role == "validator" && shape == First {
+	if (role == "validator" || role == "pm") && shape == First {
 		b.WriteString(j.linkedCI())
 	}
 	if role == "developer" && shape == First {

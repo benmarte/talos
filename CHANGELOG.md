@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(prompt): the first PM prompt now carries the same bounded, redacted `Linked CI evidence` block the validator receives when the issue body links an Actions run of this repository, so the spec is written from the failing test's own lines; links to other repositories are named and never read, an unread excerpt is stated as unavailable, and the log text stays inside its data fence (#1762).
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29
