@@ -2409,7 +2409,7 @@ func (c *call) stopped(ctx context.Context, run *StageRun, o *Outcome) error {
 		case opens(o.Message, "BLOCKED: environment:"),
 			// The claude harness ends a foreground command at 600000 ms: the host,
 			// not the pull request, was too slow, and the driver's qa-run stands.
-			role == "qa" && run.QARunDriver && !run.QARunFailed && len(run.QARun) > 0 && opens(o.Message, "BLOCKED: verify: timed out after 600000 ms"):
+			role == "qa" && run.QARunDriver && !run.QARunFailed && !contraryQA.Match(run.QARun) && opens(o.Message, "BLOCKED: verify: timed out after 600000 ms"):
 			return end("reason=environment issue=" + issue + pr)
 		case role == "qa" && opens(o.Message, "BLOCKED: verify: timed out after "):
 			return end("reason=verify-timeout role=qa" + pr)

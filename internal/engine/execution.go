@@ -42,7 +42,9 @@ type Execution struct {
 	Request         prompt.Request
 	StampRecord     *string
 	QARun           []byte
-	work            *lanes.Repo
+	// QARunDriver: the driver's own qa-run left results; QARun is later replaced by QA's.
+	QARunDriver bool
+	work           *lanes.Repo
 	workEnv         []string
 	slotState       string
 	unsaved         bool
@@ -496,7 +498,7 @@ func (x *Execution) preQA(ctx context.Context, e *Engine) error {
 	if result.Head != "" && result.Head != req.Dispatch.SHA {
 		return &prompt.Stop{Reason: "head-moved", Code: 1}
 	}
-	x.QARun = []byte(result.Results)
+	x.QARun, x.QARunDriver = []byte(result.Results), result.Results != ""
 	req.QARunStatus = &result.ExitCode
 	return writeStageFile(e.Dir, "qa-run-"+pr+".out", []byte(result.Stdout+result.Stderr))
 }
