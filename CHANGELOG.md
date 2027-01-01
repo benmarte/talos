@@ -4,6 +4,8 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(qa): with `verify.qa_mode: ci` the QA stage takes the driver's `qa-run` as its verify evidence instead of a foreground verify that the 600000 ms harness cap ends; `qa-run` detaches when another Talos worktree holds the PR branch even when the provider's error has no git text; a QA verify timeout at the cap is reported as `reason=environment` and costs no developer round; QA gets a scratch directory outside the checkout as `TALOS_QA_SCRATCH`.
+- fix(criteria): a `(covered: ...)` test title that holds a comma goes in backticks and is read as one name, alone or mixed with plain entries (an ambiguous quoting is refused), and a `(walk)` criterion is its own kind that red-check never flips and revise-spec never rewrites, so a replayed or walk-only finding no longer stops the run.
+- fix(qa): a QA stage can run `qa-run` again, such as the documented `--ack-changed` rerun, without `unsafe or unwritable results file`: each call publishes its own result in a private per-dispatch directory and the driver reads only the latest call's.
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29
