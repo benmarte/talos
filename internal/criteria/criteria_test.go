@@ -1216,3 +1216,130 @@ func TestVerbs(t *testing.T) {
 		equal(t, c.args+" exit", got.ExitCode, c.code)
 	}
 }
+
+// ── targeted evidence is credited per Tests: file ────────────────────────────
+
+const (
+	dashTest  = "internal/dashboard/page_test.go"
+	sideTest  = "internal/dashboard/side_test.go"
+	orderTest = "internal/releasecheck/order_test.go"
+)
+
+// goPass and goFail are `go test -count=1 -v` result lines of a subtest.
+func goPass(top, sub string) string {
+	return "=== RUN   " + top + "\n--- PASS: " + top + " (0.00s)\n    --- PASS: " + top + "/" + sub + " (0.00s)\n"
+}
+
+func goFail(top, sub string) string {
+	return "--- FAIL: " + top + " (0.00s)\n    --- FAIL: " + top + "/" + sub + " (0.00s)\nFAIL\nFAIL\tmod/internal/dashboard\t0.01s\n"
+}
+
+const goBuildFailed = "# mod/internal/dashboard\nundefined: releaseWait\nFAIL\tmod/internal/dashboard [build failed]\n"
+
+// targetedQA runs qa-run on a two-package Go fixture whose Tests: files are run
+// by the documented go entry; play answers each package's `go test -v`.
+func targetedQA(t *testing.T, criteria string, play func(dir, pkg string) string) QARun {
+	t.Helper()
+	files := map[string]string{
+		dashTest:  "func TestReleaseCheckIsJoinable(t *testing.T) {}\n",
+		sideTest:  "func TestSibling(t *testing.T) {}\n",
+		orderTest: "func TestVersionOrder(t *testing.T) {}\nfunc TestRequestIsPublicAndPlain(t *testing.T) {}\n",
+	}
+	r := newRepo(t, files, map[string]string{dashTest: files[dashTest], sideTest: files[sideTest], orderTest: files[orderTest], "feature.txt": "hello"})
+	r.touched = dashTest + "\n" + sideTest + "\n" + orderTest + "\n"
+	e := r.engine(specHead+criteria+"\n**Tests:** `"+dashTest+"` `"+orderTest+"`\n", map[string]any{
+		"verify.targeted_commands": []any{map[string]any{
+			"match": "**/*_test.go", "run": "go test -count=1 -v ./{dir}",
+			"pass": `^ *--- PASS: .*/AC{n}_`, "fail": `^ *--- FAIL: .*/AC{n}_`,
+		}},
+	})
+	e.Run = func(ctx context.Context, cmd Command) (CommandResult, error) {
+		if cmd.Kind != CommandTargeted {
+			return r.run(ctx, cmd)
+		}
+		pkg := "releasecheck"
+		if strings.Contains(cmd.Argv[2], "dashboard") {
+			pkg = "dashboard"
+		}
+		return CommandResult{Output: []byte(play(r.at[cmd.Dir], pkg))}, nil
+	}
+	return qa(e, "")
+}
+
+func TestQARunTargetedEvidencePerFile(t *testing.T) {
+	const one = "- [ ] AC1 the wait covers the page load (test) in `" + dashTest + "`\n- [ ] AC2 requests stay plain (covered: TestRequestIsPublicAndPlain)\n"
+	order := goPass("TestVersionOrder", "AC1_old_order") + goPass("TestRequestIsPublicAndPlain", "plain")
+	dash := func(red, head string) func(dir, pkg string) string {
+		return func(dir, pkg string) string {
+			switch {
+			case pkg == "releasecheck":
+				return order
+			case dir == headSHA:
+				return head
+			}
+			return red
+		}
+	}
+	own := goPass("TestReleaseCheckIsJoinable", "AC1_the_wait")
+	ownRed := goFail("TestReleaseCheckIsJoinable", "AC1_the_wait")
+
+	t.Run("AC1 an unrelated package's passing AC1 is no credit", func(t *testing.T) {
+		got := targetedQA(t, one, dash(goBuildFailed, own))
+		lacks(t, "vacuous", got.Stdout, "vacuous")
+		lacks(t, "red proof", got.Stdout, "AC1 red@")
+	})
+	t.Run("AC1 a real red then green is proof", func(t *testing.T) {
+		got := targetedQA(t, one, dash(ownRed, own))
+		has(t, "proof", got.Stdout, "AC1 red@11111111 green@head\n")
+	})
+	t.Run("AC1 the named file green at red is vacuous", func(t *testing.T) {
+		got := targetedQA(t, one, dash(own, own))
+		has(t, "vacuous", got.Stdout, "AC1 FAIL vacuous (green at red@11111111)\n")
+	})
+	t.Run("AC2 a build failure at red reads compile-only", func(t *testing.T) {
+		got := targetedQA(t, one, dash(goBuildFailed, own))
+		has(t, "compile-only", got.Stdout, "AC1 green@head (red: compile-only)\n")
+		lacks(t, "missing", got.Stdout, "(red: missing)")
+	})
+	t.Run("AC2 no result and no build failure stays missing", func(t *testing.T) {
+		got := targetedQA(t, one, dash("ok\tmod\t0.01s\n", own))
+		has(t, "missing", got.Stdout, "AC1 green@head (red: missing)\n")
+	})
+	t.Run("AC3 a sibling file's top-level test is not credited", func(t *testing.T) {
+		sibling := goPass("TestSibling", "AC1_other")
+		got := targetedQA(t, one, dash(sibling, sibling+own))
+		lacks(t, "vacuous", got.Stdout, "vacuous")
+		has(t, "missing", got.Stdout, "AC1 green@head (red: missing)\n")
+	})
+	t.Run("AC4 an unnamed id reported by two files is not credited", func(t *testing.T) {
+		got := targetedQA(t, "- [ ] AC1 the wait (test)\n", dash(ownRed, own))
+		has(t, "head", got.Stdout, "AC1 FAIL head=missing red=missing\n")
+		has(t, "diagnostic", got.Stdout, "qa-run: AC1 is reported by 2 Tests: files ("+dashTest+", "+orderTest+"); name its file in the criterion\n")
+	})
+	t.Run("AC4 an unnamed id reported by one file is credited", func(t *testing.T) {
+		only := func(dir, pkg string) string {
+			if pkg == "releasecheck" {
+				return goPass("TestRequestIsPublicAndPlain", "plain")
+			}
+			return dash(ownRed, own)(dir, pkg)
+		}
+		got := targetedQA(t, "- [ ] AC1 the wait (test)\n", only)
+		has(t, "proof", got.Stdout, "AC1 red@11111111 green@head\n")
+		lacks(t, "diagnostic", got.Stdout, "is reported by")
+	})
+	t.Run("AC5 a covered criterion stays mandatory", func(t *testing.T) {
+		for _, c := range []struct{ name, order, want string }{
+			{"passing", order, "AC2 PASS covered green@head\n"},
+			{"failing", goFail("TestRequestIsPublicAndPlain", "plain"), "AC2 FAIL covered head=fail"},
+			{"absent", goPass("TestVersionOrder", "AC1_old_order"), "AC2 FAIL covered head=missing"},
+		} {
+			got := targetedQA(t, one, func(dir, pkg string) string {
+				if pkg == "releasecheck" {
+					return c.order
+				}
+				return dash(ownRed, own)(dir, pkg)
+			})
+			has(t, c.name, got.Stdout, c.want)
+		}
+	})
+}
