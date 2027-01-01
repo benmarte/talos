@@ -1612,4 +1612,44 @@ func TestValidatorLinkedCIEvidence(t *testing.T) {
 			t.Fatalf("the log text escaped its fence: open %d inject %d close %d", open, inject, closing)
 		}
 	})
+
+	// #1762 fix round: a dedup key that ignores the repository lets a foreign
+	// run with the same number hide the local one; an unresolved repository must
+	// not be called a foreign one; and a partial id is no link at all.
+	t.Run("foreign-first-same-id the dedup key is scoped to the repository", func(t *testing.T) {
+		b := newBench(t)
+		b.client.answers["resolve-repo"] = say("acme/widget\n")
+		var asked [][]string
+		b.client.answers["ci-failure-excerpt"] = func(args []string) (string, error) {
+			asked = append(asked, args)
+			return "--- FAIL: TestNightly\n", nil
+		}
+		body := "https://github.com/other/fork/actions/runs/5 then https://github.com/acme/widget/actions/runs/5"
+		text := string(b.render(t, Request{Role: "pm", Issue: 468, IssueText: []byte(body)}).Prompt)
+		has(t, text, "run 5: not read (it is not a run of this repository)", "--- FAIL: TestNightly")
+		if len(asked) != 1 || strings.Join(asked[0], " ") != "--run 5" {
+			t.Errorf("the local run 5 was deduped against the foreign one: %q", asked)
+		}
+	})
+
+	t.Run("resolve-repo-failure an unresolved repository claims nothing", func(t *testing.T) {
+		b := newBench(t)
+		b.client.answers["resolve-repo"] = fails(1, "")
+		b.client.answers["ci-failure-excerpt"] = say("--- FAIL: TestNightly\n")
+		text := string(b.render(t, Request{Role: "pm", Issue: 468, IssueText: []byte("https://github.com/acme/widget/actions/runs/5")}).Prompt)
+		has(t, text, "run 5: not read (this repository could not be resolved")
+		hasNot(t, text, "it is not a run of this repository", "--- FAIL: TestNightly")
+	})
+
+	t.Run("malformed-ci-links a partial id is no link at all", func(t *testing.T) {
+		b := newBench(t)
+		b.client.answers["resolve-repo"] = say("acme/widget\n")
+		b.client.answers["ci-failure-excerpt"] = say("--- FAIL: TestNightly\n")
+		text := string(b.render(t, Request{Role: "pm", Issue: 468, IssueText: []byte(
+			"see https://github.com/acme/widget/actions/runs/5draft and https://github.com/acme/widget/actions/runs/5/job/42x")}).Prompt)
+		hasNot(t, text, "Linked CI evidence")
+		if n := b.client.count("resolve-repo") + b.client.count("ci-failure-excerpt"); n != 0 {
+			t.Errorf("a malformed link sent %d reads", n)
+		}
+	})
 }
