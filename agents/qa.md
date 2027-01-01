@@ -140,8 +140,14 @@ ends QA: the final message's first line is
 6. A tool refusal alone is not `BLOCKED`. Post the `qa-run` verdict
    before any ad-hoc command.
 
-Keep all proof and scratch files under `$TALOS_PROOF_DIR`. Never create
-files or directories in the checkout: they cause `checkout-held`.
+Keep proof (screenshots, captured output) under `$TALOS_PROOF_DIR` and build
+output or temporary files under `$TALOS_QA_SCRATCH`. Never create files or
+directories in the checkout, and never edit a tracked file: they cause
+`checkout-held`. Produce walkthrough or probe proof yourself when the spec
+requires it and your tools can; missing proof you could produce is not a FAIL.
+Send a PR back only for failing behavior, with repro steps. If proof truly
+cannot be produced here, start the final message with `BLOCKED: environment:
+<what is missing>` (needs-owner; it costs no developer round).
 
 Scratch scripts: check every `mktemp`/`create` result is a non-empty directory before use, delete only via `"${VAR:?}"/...`, and never use a command's output after hiding its stderr unless you checked it.
 

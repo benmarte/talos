@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,44 +86,46 @@ func TestQAProofDirectoryIsRunOwned1763(t *testing.T) {
 func TestQAHasAScratchDirectoryOutsideTheCheckout1787(t *testing.T) {
 	qa := prompt.Request{Role: "qa", Issue: 9}
 	for _, excluded := range []bool{true, false} {
-		dir, common := checkout1763(t, excluded)
-		got, err := qaScratchDir(common, qa, "d1")
-		if err != nil || got == "" {
-			t.Fatalf("excluded=%v: %q %v", excluded, got, err)
-		}
-		if !strings.HasPrefix(got, common+string(filepath.Separator)) || !strings.HasPrefix(got, dir+string(filepath.Separator)) {
-			t.Fatalf("excluded=%v: scratch %q is not outside the checkout %q", excluded, got, dir)
-		}
-		info, err := os.Stat(got)
-		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-			t.Fatalf("excluded=%v: not made: %v %v", excluded, info, err)
-		}
-		path := filepath.Join(got, "build", "artifact.bin")
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("scratch\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if out := git1763(t, dir, "status", "--porcelain", "--untracked-files=all"); out != "" {
-			t.Fatalf("excluded=%v: scratch shows in the checkout: %q", excluded, out)
-		}
-		if none, err := qaScratchDir(common, prompt.Request{Role: "developer", Issue: 9}, "d1"); err != nil || none != "" {
-			t.Fatalf("excluded=%v: another role got a scratch directory: %q %v", excluded, none, err)
-		}
+		t.Run(fmt.Sprintf("AC4 ignored=%v", excluded), func(t *testing.T) {
+			dir, common := checkout1763(t, excluded)
+			got, err := qaScratchDir(common, qa, "d1")
+			if err != nil || got == "" {
+				t.Fatalf("excluded=%v: %q %v", excluded, got, err)
+			}
+			if !strings.HasPrefix(got, common+string(filepath.Separator)) || !strings.HasPrefix(got, dir+string(filepath.Separator)) {
+				t.Fatalf("excluded=%v: scratch %q is not outside the checkout %q", excluded, got, dir)
+			}
+			info, err := os.Stat(got)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("excluded=%v: not made: %v %v", excluded, info, err)
+			}
+			path := filepath.Join(got, "build", "artifact.bin")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("scratch\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if out := git1763(t, dir, "status", "--porcelain", "--untracked-files=all"); out != "" {
+				t.Fatalf("excluded=%v: scratch shows in the checkout: %q", excluded, out)
+			}
+			if none, err := qaScratchDir(common, prompt.Request{Role: "developer", Issue: 9}, "d1"); err != nil || none != "" {
+				t.Fatalf("excluded=%v: another role got a scratch directory: %q %v", excluded, none, err)
+			}
 
-		x := &Execution{Request: qa, qaScratch: got}
-		env := x.stageEnv([]string{"TALOS_QA_SCRATCH=/elsewhere", "HOME=/h"}, dir, "talos")
-		if !slices.Contains(env, "TALOS_QA_SCRATCH="+got) || slices.Contains(env, "TALOS_QA_SCRATCH=/elsewhere") {
-			t.Fatalf("excluded=%v: qa env: %q", excluded, env)
-		}
-		for _, role := range []string{"developer", "reviewer", "security", "docs", "pm"} {
-			for _, kv := range (&Execution{Request: prompt.Request{Role: role, Issue: 9}}).stageEnv([]string{"TALOS_QA_SCRATCH=/elsewhere"}, dir, "talos") {
-				if strings.HasPrefix(kv, "TALOS_QA_SCRATCH=") {
-					t.Fatalf("excluded=%v: %s env: %q", excluded, role, kv)
+			x := &Execution{Request: qa, qaScratch: got}
+			env := x.stageEnv([]string{"TALOS_QA_SCRATCH=/elsewhere", "HOME=/h"}, dir, "talos")
+			if !slices.Contains(env, "TALOS_QA_SCRATCH="+got) || slices.Contains(env, "TALOS_QA_SCRATCH=/elsewhere") {
+				t.Fatalf("excluded=%v: qa env: %q", excluded, env)
+			}
+			for _, role := range []string{"developer", "reviewer", "security", "docs", "pm"} {
+				for _, kv := range (&Execution{Request: prompt.Request{Role: role, Issue: 9}}).stageEnv([]string{"TALOS_QA_SCRATCH=/elsewhere"}, dir, "talos") {
+					if strings.HasPrefix(kv, "TALOS_QA_SCRATCH=") {
+						t.Fatalf("excluded=%v: %s env: %q", excluded, role, kv)
+					}
 				}
 			}
-		}
+		})
 	}
 }
 

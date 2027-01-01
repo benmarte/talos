@@ -194,9 +194,9 @@ func TestEnvironmentRetryRefusesUnsafeAdmission1778(t *testing.T) {
 // attempt is charged against the stage.
 func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
 	for _, tc := range []struct{ name, message string }{
-		{"the harness-cap verify timeout", "BLOCKED: verify: timed out after 600000 ms\nAC1 PASS\n"},
-		{"an environment checkout block", "BLOCKED: environment: qa-run could not check out the PR\n"},
-		{"an ordinary block still ends the stage", "BLOCKED: the issue is closed\n"},
+		{"AC3 the harness-cap verify timeout", "BLOCKED: verify: timed out after 600000 ms\nAC1 PASS\n"},
+		{"AC3 an environment checkout block", "BLOCKED: environment: qa-run could not check out the PR\n"},
+		{"AC3 an ordinary block still ends the stage", "BLOCKED: the issue is closed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)

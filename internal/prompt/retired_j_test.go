@@ -1056,7 +1056,7 @@ func TestRetiredJ_DriversQARunIsTheVerifyEvidence1787(t *testing.T) {
 		name   string
 		policy *QAPolicy
 		draft  bool
-	}{{"ci", &QAPolicy{}, false}, {"a draft with a local gate", &QAPolicy{ReadyGateLocal: true}, true}} {
+	}{{"AC1 ci", &QAPolicy{}, false}, {"AC1 a draft with a local gate", &QAPolicy{ReadyGateLocal: true}, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := 0
 			text := render(t, tc.policy, tc.draft, &ran)

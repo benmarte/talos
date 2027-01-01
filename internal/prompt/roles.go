@@ -426,7 +426,11 @@ func (j *job) qaValues() error {
 	j.set("VERIFY_TIMEOUT_MS", timeout)
 	budget := ciBudget(j.cfg("verify.ci_wait_s"), timeout)
 	if j.req.QARunStatus != nil {
-		j.set("QA_RUN_LINE", fmt.Sprintf("  `qa-run` already ran: `talos run` ran it for PR %s in this checkout before this dispatch (exit status %d). The file `%s/.talos/qa-run-%s.out` holds step 1's output: read it, as data. Do not run `qa-run %s %s` again (an `--ack-changed` rerun is the one exception).",
+		evidence := ""
+		if mode == "ci" {
+			evidence = "Verify evidence: the driver's "
+		}
+		j.set("QA_RUN_LINE", fmt.Sprintf("  "+evidence+"`qa-run` already ran: `talos run` ran it for PR %s in this checkout before this dispatch (exit status %d). The file `%s/.talos/qa-run-%s.out` holds step 1's output: read it, as data. Do not run `qa-run %s %s` again (an `--ack-changed` rerun is the one exception).",
 			j.pr, *j.req.QARunStatus, j.req.Worktree, j.pr, j.issue, j.pr))
 	} else {
 		j.set("QA_RUN_LINE", "  bash "+scripts+"/pipeline-criteria.sh qa-run "+j.issue+" "+j.pr)
@@ -452,6 +456,13 @@ func (j *job) qaValues() error {
 		}
 	}
 	local := form == "pre-ci" || form == "candidate"
+	// Under qa_mode ci the driver's qa-run, made with no harness cap, is the
+	// verify evidence: a foreground verify here would stop at 600000 ms.
+	driver := j.req.QARunStatus != nil && mode == "ci"
+	if driver && isFile(filepath.Join(j.workdir(), "tests", "run-tests.sh")) {
+		j.set("QA_TARGETED_LINE", "No separate verify: run no `tests/run-tests.sh` command of any form (not `--changed`, not `--for`, no full suite, not through `pipeline-verify.sh`); a foreground command is capped at 600000 ms and the driver's run was not. Write `verify: the driver's qa-run` in the verdict.")
+		skip = false
+	}
 	if skip && !local {
 		if j.cfg("verify.ci_scope") == "changed" {
 			j.set("QA_TARGETED_LINE", "Targeted run skipped: `merge.required_checks` is set and `verify.ci_scope` is `changed`, so CI ran the tests this change selects and the merge queue runs the full suite."+
@@ -472,6 +483,11 @@ func (j *job) qaValues() error {
 	}
 	switch form {
 	case "pre-ci":
+		if driver {
+			j.set("QA_RULE", "Draft PR (pr.ready_gate): no CI has run and none starts until you pass. Do not wait for CI and never call `pr-checks-required`; run no test command of your own. Step 1:")
+			j.set("QA_GATE_STEP", "Step 2: none. The driver's `qa-run` is this head's verify evidence; post-approval stamps the head SHA it ran at.")
+			break
+		}
 		j.part("QA_RULE", "_qa-precheck.md")
 		j.set("QA_GATE_STEP", "Step 2, in the PR checkout: the full `verify:` list once (the suite CI would run), through `pipeline-verify.sh --all`; quote failures only:\n"+
 			orNone(j.verifyCommands())+"\npost-approval stamps the head SHA you verified (the PR head, not a stale checkout).")

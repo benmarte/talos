@@ -1229,9 +1229,9 @@ func TestQARunChecksOutWhenAWorktreeHoldsThePRBranch1787(t *testing.T) {
 		list   string
 		detach bool
 	}{
-		{"a bare exit status", exitError(1), held, true},
-		{"git's own message", errors.New("fatal: refusing to fetch into branch 'refs/heads/feat/greet' checked out at '/elsewhere'"), held, true},
-		{"no worktree holds it", exitError(1), "", false},
+		{"AC2 a bare exit status", exitError(1), held, true},
+		{"AC2 git's own message", errors.New("fatal: refusing to fetch into branch 'refs/heads/feat/greet' checked out at '/elsewhere'"), held, true},
+		{"AC2 no worktree holds it", exitError(1), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: "check", "feature.txt": "hello"})
