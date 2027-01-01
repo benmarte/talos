@@ -28,11 +28,8 @@ Read the code. Start the issue comment `**PM spec:** ...` with:
   `(same: <why>)` when it pins behaviour that must not change,
   `(covered: <names>)` when existing tests prove it (comma-separated: `ok`
   label, Go `--- PASS:` path, Jest name, whole Vitest ` > ` segments; QA checks
-  head only; files go on `Tests:`; a title holding a comma goes in backticks,
-  alone or mixed with plain entries: `(covered: `a, b`, TestC)`; an unbalanced
-  backtick or text after a closing one is refused), `(walk)` for a
-  browser walk (`AC6 (walk) <criterion>. Walk: <path>`: proven by QA's browser
-  evidence, never flipped by red-check), or
+  head only; files go on `Tests:`; backtick a title with a comma),
+  `(walk)` for a browser walk, or
   `(prose: <reason>)` when it cannot (wording, process, unharnessed visual
   judgement). The developer writes one failing
   test per `(test)` criterion, named by its id, first.
