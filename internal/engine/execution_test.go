@@ -247,6 +247,10 @@ func TestExecutionAccountsForAttemptBeforeFinal(t *testing.T) {
 }
 
 func TestExecutionRecordsTurnLimitCause(t *testing.T) {
+	t.Run("AC4 a turn-limit row keeps its cause", func(t *testing.T) { executionRecordsTurnLimitCause(t) })
+}
+
+func executionRecordsTurnLimitCause(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "attempts.jsonl")
 	e := openEngine(t, t.TempDir(), `{"vcs":{"provider":"file"},"events":{"path":"`+path+`"}}`, nil)
 	turns, limit := int64(91), int64(90)
