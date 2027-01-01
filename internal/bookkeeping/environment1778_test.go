@@ -198,6 +198,8 @@ func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
 		{"AC3 duplicate after driver check", timeout, "AC3 PASS", "environment", true},
 		{"AC3 no driver run", timeout, "", "verify-timeout", false},
 		{"AC3 only QA output", timeout, "AC3 PASS", "verify-timeout", false},
+		{"AC3 missing result", timeout, "", "verify-timeout", true},
+		{"AC3 blank result", timeout, " \t\n", "verify-timeout", true},
 		{"AC3 QA rerun fails after driver ok", timeout, "AC3 FAIL", "verify-timeout", true},
 		{"AC3 other timeout", "BLOCKED: verify: timed out after 30000 ms", "AC3 PASS", "verify-timeout", true},
 		{"AC3 environment checkout", "BLOCKED: environment: qa-run could not check out the PR", "", "environment", false},

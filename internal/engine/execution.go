@@ -42,9 +42,8 @@ type Execution struct {
 	Request         prompt.Request
 	StampRecord     *string
 	QARun           []byte
-	// QARunDriver: the driver's own qa-run left results; QARun is later replaced by QA's.
-	QARunDriver bool
-	work           *lanes.Repo
+	QARunDriver     bool // The driver's own qa-run left results; QA can later replace QARun.
+	work            *lanes.Repo
 	workEnv         []string
 	slotState       string
 	unsaved         bool
