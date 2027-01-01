@@ -2,6 +2,7 @@ package bookkeeping
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -183,6 +184,48 @@ func TestEnvironmentRetryRefusesUnsafeAdmission1778(t *testing.T) {
 			}
 			if mode == "limit" && !strings.Contains(start.Line, "max-total-dispatches") {
 				t.Fatalf("lost ceiling: %+v", start)
+			}
+		})
+	}
+}
+
+// A QA-produced transcript is not evidence that the driver completed qa-run.
+func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
+	const timeout = "BLOCKED: verify: timed out after 600000 ms"
+	for _, tc := range []struct {
+		name, message, result, want string
+		driver                      bool
+	}{
+		{"AC3 duplicate after driver check", timeout, "AC3 PASS", "environment", true},
+		{"AC3 no driver run", timeout, "", "verify-timeout", false},
+		{"AC3 only QA output", timeout, "AC3 PASS", "verify-timeout", false},
+		{"AC3 missing result", timeout, "", "verify-timeout", true},
+		{"AC3 other timeout", "BLOCKED: verify: timed out after 30000 ms", "AC3 PASS", "verify-timeout", true},
+		{"AC3 environment checkout", "BLOCKED: environment: qa-run could not check out the PR", "", "environment", false},
+		{"AC3 unrelated block", "BLOCKED: the issue is closed", "", "stage-blocked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.commentsOn()
+			w.say("pr-head", headA)
+			w.say("record-attempt", "stage=qa count=1 total=1")
+			k := w.keeper(t)
+			run := StageRun{Issue: 42, PR: 57, Role: "qa", Head: headA, Message: []byte(tc.message + "\n")}
+			run.QARun = []byte(tc.result)
+			// A separate driver receipt lets the same fixture exercise builds
+			// that predate provenance and only see the raw result lines.
+			if tc.driver {
+				if err := json.Unmarshal([]byte(`{"QARunDriver":true}`), &run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := k.Resolve(t.Context(), run)
+			if o.Verdict != "BLOCKED" {
+				t.Fatalf("not blocked: %+v; %q", o, w.journal)
+			}
+			s := k.Settle(t.Context(), run, o, Result{OK: true, Next: "stop"})
+			if s.Kind != StepStop || !strings.Contains(s.Line, "reason="+tc.want+" ") || w.calls("record-attempt") != 0 {
+				t.Fatalf("want %s without a fix attempt, got %+v; %q", tc.want, s, w.journal)
 			}
 		})
 	}
