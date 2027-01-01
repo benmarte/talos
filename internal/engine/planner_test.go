@@ -210,28 +210,32 @@ func TestAC4DecompositionIsTraceableAndNotRepeated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := k.Resolve(t.Context(), bookkeeping.StageRun{Role: "planner", Issue: 42, Message: message}); o.Ended() {
-		t.Fatalf("the first pass did not decompose: %+v", o.Step)
-	}
-	if len(host.created) != 2 {
-		t.Fatalf("AC4 two pieces were expected, got %q", host.created)
-	}
-	for i, text := range host.created {
-		if !strings.Contains(text, "Part of #42") {
-			t.Errorf("AC4 piece %d does not trace to the epic: %q", i+1, text)
+	t.Run("AC4 each piece traces to the epic and stands alone", func(t *testing.T) {
+		if o := k.Resolve(t.Context(), bookkeeping.StageRun{Role: "planner", Issue: 42, Message: message}); o.Ended() {
+			t.Fatalf("the first pass did not decompose: %+v", o.Step)
 		}
-		if !strings.Contains(text, "Context:") && !strings.Contains(text, "\n\n") {
-			t.Errorf("AC4 piece %d is not independently testable: %q", i+1, text)
+		if len(host.created) != 2 {
+			t.Fatalf("AC4 two pieces were expected, got %q", host.created)
 		}
-	}
+		for i, text := range host.created {
+			if !strings.Contains(text, "Part of #42") {
+				t.Errorf("AC4 piece %d does not trace to the epic: %q", i+1, text)
+			}
+			if !strings.Contains(text, "Context:") && !strings.Contains(text, "\n\n") {
+				t.Errorf("AC4 piece %d is not independently testable: %q", i+1, text)
+			}
+		}
+	})
 
-	host.epicOpen = true
-	host.created = nil
-	_, _, s := k.PlanReady(t.Context(), 42)
-	if !strings.Contains(s.Line, "stage-blocked") {
-		t.Errorf("AC4 a resumed pass must not plan the epic again: %q", s.Line)
-	}
-	if len(host.created) != 0 {
-		t.Errorf("AC4 a resumed pass duplicated children: %q", host.created)
-	}
+	t.Run("AC4 a resumed pass must not plan the epic again", func(t *testing.T) {
+		host.epicOpen = true
+		host.created = nil
+		_, _, s := k.PlanReady(t.Context(), 42)
+		if !strings.Contains(s.Line, "stage-blocked") {
+			t.Errorf("AC4 a resumed pass must not plan the epic again: %q", s.Line)
+		}
+		if len(host.created) != 0 {
+			t.Errorf("AC4 a resumed pass duplicated children: %q", host.created)
+		}
+	})
 }
