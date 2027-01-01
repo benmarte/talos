@@ -129,6 +129,20 @@ func TestSpecCheck(t *testing.T) {
 	} {
 		equal(t, c.name, SpecCheck([]byte(c.spec)).Line(), c.want)
 	}
+	t.Run("AC6 walk is its own kind, outstanding in the report", func(t *testing.T) {
+		const walk = "- [ ] AC1 a (test)\n- [ ] AC6 (walk) opens it. Walk: frontend/e2e/walks/example.spec.ts\n"
+		table := ParseCriteria([]byte(walk))
+		equal(t, "ids", table.IDs(), "AC1 test\nAC6 walk\n")
+		equal(t, "test ids", table.TestIDs(), []string{"AC1"})
+		equal(t, "accepted", SpecCheck([]byte(walk+testLine)).Line(), "spec-check: ok")
+		for _, head := range []string{"  ok  AC1 a\n  ok  AC6 walk spec\n", "  ok  AC1 a\nFAIL  AC6 walk spec\n"} {
+			got, _ := BuildReport(ReportInput{Spec: []byte(walk), Head: []byte(head), RedSHA: "abcdef12"})
+			equal(t, "report", strings.Contains(got.Lines(), "AC6 walk outstanding (browser evidence)\n"), true)
+			equal(t, "no pass for the walk", got.Failed, false)
+		}
+		c := table.Criteria[1]
+		equal(t, "marker kept", walk[len("- [ ] AC1 a (test)\n"):][c.Start-0:c.End], "(walk)")
+	})
 	r := SpecCheck([]byte("- [ ] AC1 x (test)\n**Tests:** `<!-- talos:approval -->`\n"))
 	lacks(t, "a refusal's comment holds no marker", r.Comment(), "<!--")
 }
@@ -248,6 +262,33 @@ func TestReviseSpec(t *testing.T) {
 	if _, err := ReviseSpec("- [ ] AC1 x (test)\n", nil); err == nil {
 		t.Error("no finding must be an error")
 	}
+
+	walk := "**PM spec:** s\n\n- [ ] AC1 (test) a\n- [ ] AC2 (test) b\n- [ ] AC6 (walk) c. Walk: frontend/e2e/walks/example.spec.ts\n- [ ] AC7 (prose: w) d\n"
+	stale := ParseMismatches("kind-mismatch AC1 want=same\nkind-mismatch AC2 want=same\nkind-mismatch AC6 want=same\n")
+	t.Run("AC8 a walk finding is skipped, the rest flip", func(t *testing.T) {
+		got, err := ReviseSpec(walk, stale)
+		want := "**PM spec:** revised by the driver after red-check: AC1 is (same) (green at the red commit), AC2 is (same) (green at the red commit)\n\n" +
+			"s\n\n- [ ] AC1 " + sameMarker + " a\n- [ ] AC2 " + sameMarker + " b\n- [ ] AC6 (walk) c. Walk: frontend/e2e/walks/example.spec.ts\n- [ ] AC7 (prose: w) d\n"
+		equal(t, "revised", got, want)
+		equal(t, "error", err, nil)
+	})
+	t.Run("AC9 replay revises nothing and unknown or prose still fail", func(t *testing.T) {
+		revised, _ := ReviseSpec(walk, stale)
+		for name, in := range map[string][]KindMismatch{"replayed": stale, "walk only": {{"AC6", KindSame}}} {
+			spec := walk
+			if name == "replayed" {
+				spec = revised
+			}
+			got, err := ReviseSpec(spec, in)
+			equal(t, name, []any{got, err}, []any{"", error(nil)})
+		}
+		if _, err := ReviseSpec(revised, []KindMismatch{{"AC9", KindSame}}); err == nil {
+			t.Error("an id the spec lacks must be an error")
+		}
+		if _, err := ReviseSpec(revised, []KindMismatch{{"AC7", KindSame}}); err == nil {
+			t.Error("a prose finding must be refused")
+		}
+	})
 }
 
 // ── Mapping and the report ───────────────────────────────────────────────────
@@ -389,6 +430,39 @@ func TestCoveredNames(t *testing.T) {
 		got, _ := BuildReport(ReportInput{Spec: []byte("- [ ] AC1 keeps it (covered: " + c.marker + ")\n"), Head: []byte(c.output), RedSHA: "abcdef12"})
 		equal(t, c.marker+" in "+c.output, got.Lines(), "AC1 "+c.want+"\n")
 	}
+	const title = `a refused toggle shows the op_not_tested reason, not "Failed to update connection"`
+	report := func(marker, output string) string {
+		got, _ := BuildReport(ReportInput{Spec: []byte("- [ ] AC1 keeps it (covered: " + marker + ")\n"), Head: []byte(output), RedSHA: "abcdef12"})
+		return got.Lines()
+	}
+	t.Run("AC1 a backticked title is one name, resolved from the marker alone", func(t *testing.T) {
+		equal(t, "full title passes", report("`"+title+"`", "  ok  "+title+"\n"), "AC1 PASS covered green@head\n")
+		equal(t, "fragments are no proof", report("`"+title+"`", "  ok  a refused toggle shows the op_not_tested reason\n  ok  not \"Failed to update connection\"\n"), "AC1 FAIL covered head=missing\n")
+	})
+	t.Run("AC2 a mixed list resolves to three names", func(t *testing.T) {
+		marker := "`title, with comma`, TestB, `TestC`"
+		names, bad := coveredNames(marker, nil)
+		equal(t, "names", []any{names, bad}, []any{[]string{"title, with comma", "TestB", "TestC"}, ""})
+		all := "  ok  title, with comma\n  ok  TestB\n  ok  TestC\n"
+		equal(t, "all pass", report(marker, all), "AC1 PASS covered green@head\n")
+		equal(t, "one fails", report(marker, strings.Replace(all, "  ok  title, with comma", "FAIL  title, with comma", 1)), "AC1 FAIL covered head=fail (title, with comma)\n")
+		equal(t, "one missing", report(marker, "  ok  title, with comma\n  ok  TestC\n"), "AC1 FAIL covered head=missing (TestB)\n")
+	})
+	t.Run("AC3 ambiguous quoting is never proof", func(t *testing.T) {
+		for _, marker := range []string{"`TestA, TestB", "`TestA` then, TestB", "``", "Test`A`"} {
+			equal(t, marker, strings.HasPrefix(report(marker, "  ok  TestA\n  ok  TestB\n"), "AC1 FAIL covered"), true)
+			equal(t, marker+" spec-check", strings.HasPrefix(SpecCheck([]byte("- [ ] AC1 x (covered: "+marker+")\n"+testLine)).Line(), "spec-check: refused covered-ambiguous: AC1:"), true)
+		}
+		equal(t, "a quoted list is fine", SpecCheck([]byte("- [ ] AC1 x (covered: `a, b`, TestC)\n"+testLine)).Line(), "spec-check: ok")
+	})
+	t.Run("AC5 the frozen run looks up the same names", func(t *testing.T) {
+		table := ParseCriteria([]byte("- [ ] AC1 x (covered: `" + title + "`)\n"))
+		head := []byte("  ok  " + title + "\n")
+		frozen := frozenRun{table: table, head: head, red: head, frozen: []byte("  ok  a refused toggle shows the op_not_tested reason\nFAIL  older\n")}
+		names, _ := coveredNames(table.coveredMarker("AC1"), head)
+		equal(t, "one name", names, []string{title})
+		equal(t, "a title held at head but missing from the frozen run", frozen.unfinished(), true)
+	})
 	equal(t, "a retry is no further result", scanLabel("saves", []byte("  ✘  3 a › saves (2.0s)\n  ✓  4 a › saves (retry #1) (1.0s)\n"), nil).n, 1)
 }
 
@@ -664,6 +738,11 @@ func (r *fakeRepo) run(_ context.Context, cmd Command) (CommandResult, error) {
 		if strings.Contains(string(text), "broken") || strings.Contains(string(text), "renamed") && strings.Contains(string(feature), "renamed") {
 			out.WriteString("ERROR collecting " + cmd.Argv[i+1] + ": no such column: legacy_id\n")
 			code = 2
+			continue
+		}
+		// "trio" passes AC1, AC2 and AC6 at every commit.
+		if strings.Contains(string(text), "trio") {
+			out.WriteString("  ok  AC1 a\n  ok  AC2 b\n  ok  AC6 walk spec\n")
 			continue
 		}
 		if strings.Contains(string(text), "weak") || strings.Contains(string(feature), "hello") {
@@ -983,6 +1062,16 @@ func TestRedCheck(t *testing.T) {
 	equal(t, "collision action", got.Action(), RedCollision)
 	equal(t, "blocked spec", r.engine("no list", nil).RedCheck(context.Background(), "7", "").Action(), RedSpecFault)
 	equal(t, "a ref that is a flag", r.engine(greetSpec, nil).RedCheck(context.Background(), "7", "-x").ExitCode, ExitUsage)
+
+	t.Run("AC7 a walk is no kind mismatch", func(t *testing.T) {
+		trio := specHead + "- [ ] AC1 a (test)\n- [ ] AC2 b (test)\n- [ ] AC6 (walk) opens it. Walk: frontend/e2e/walks/example.spec.ts\n" + testLine
+		r := newRepo(t, map[string]string{greet: "trio"}, map[string]string{greet: "trio", "feature.txt": "hello"})
+		got := r.engine(trio, nil).RedCheck(context.Background(), "7", "")
+		equal(t, "walk skipped", got.Mismatches, []KindMismatch{{"AC1", KindSame}, {"AC2", KindSame}})
+		// The control: the same id as a (test) is a mismatch, so the walk kind is what spares it.
+		got = r.engine(strings.Replace(trio, "(walk)", "(test)", 1), nil).RedCheck(context.Background(), "7", "")
+		equal(t, "a test AC6", got.Mismatches, []KindMismatch{{"AC1", KindSame}, {"AC2", KindSame}, {"AC6", KindSame}})
+	})
 }
 
 func TestLabelCheckAndPlacement(t *testing.T) {

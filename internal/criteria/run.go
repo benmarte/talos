@@ -127,8 +127,11 @@ const (
 	ExitNoRunner    = 3
 	ExitSpec        = 4
 	ExitEnvironment = 5
-	ExitNoSlot      = 76
-	exitCancelled   = 130
+	// ExitNothingToRevise is revise-spec finding every finding already applied or
+	// aimed at a walk: no revised spec, and nothing wrong.
+	ExitNothingToRevise = 6
+	ExitNoSlot          = 76
+	exitCancelled       = 130
 )
 
 var configDefaults = map[string]string{
