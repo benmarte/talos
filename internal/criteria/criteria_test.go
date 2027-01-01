@@ -457,7 +457,7 @@ func TestCoveredNames(t *testing.T) {
 		equal(t, "one missing", report(marker, "  ok  title, with comma\n  ok  TestC\n"), "AC1 FAIL covered head=missing (TestB)\n")
 	})
 	t.Run("AC3 ambiguous quoting is never proof", func(t *testing.T) {
-		for _, marker := range []string{"`TestA, TestB", "`TestA` then, TestB", "``"} {
+		for _, marker := range []string{"`TestA, TestB", "`TestA` then, TestB", "``", "TestB, `title, with comma", "TestB, `t` extra", "`a, b`, TestB, `c` x"} {
 			equal(t, marker, strings.HasPrefix(report(marker, "  ok  TestA\n  ok  TestB\n"), "AC1 FAIL covered"), true)
 			equal(t, marker+" spec-check", strings.HasPrefix(SpecCheck([]byte("- [ ] AC1 x (covered: "+marker+")\n"+testLine)).Line(), "spec-check: refused covered-ambiguous: AC1:"), true)
 		}
@@ -465,6 +465,8 @@ func TestCoveredNames(t *testing.T) {
 		plain := "renders `null` as empty"
 		equal(t, "plain title with inline backticks", report(plain, "  ok  "+plain+"\n"), "AC1 PASS covered green@head\n")
 		equal(t, "plain title spec-check", SpecCheck([]byte("- [ ] AC1 x (covered: "+plain+")\n"+testLine)).Line(), "spec-check: ok")
+		mixedNames, mixedBad := ParseCoveredList("`a, b`, renders `null` as empty")
+		equal(t, "plain inline backticks after a quoted entry", []any{mixedNames, mixedBad}, []any{[]string{"a, b", "renders `null` as empty"}, ""})
 		equal(t, "a quoted list is fine", SpecCheck([]byte("- [ ] AC1 x (covered: `a, b`, TestC)\n"+testLine)).Line(), "spec-check: ok")
 	})
 	t.Run("AC5 the frozen run looks up the same names", func(t *testing.T) {

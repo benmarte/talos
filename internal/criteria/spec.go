@@ -341,31 +341,21 @@ func (t Table) coveredMarker(id string) string {
 
 const coveredBlanks = " \t\n\v\f\r"
 
-// ParseCoveredList reads a covered marker's text as a list of names. A
-// backticked entry is one literal title, commas included; a plain entry runs to
-// the next comma. bad is non-empty when the quoting is ambiguous: an unbalanced
-// or empty backtick pair, text after a backticked title before the next comma,
-// or a backtick inside a plain entry. Text with no backtick keeps the legacy
-// whole-text or comma-split reading, which the caller applies.
+// ParseCoveredList reads a covered marker's text as a list of names. An entry
+// that starts with a backtick is one literal title, commas included; a plain
+// entry runs to the next comma and may hold balanced inline backticks. bad is
+// non-empty when a backticked entry, wherever it sits, is ambiguous: an
+// unbalanced or empty pair, or text after the closing backtick before the next
+// comma. A marker with no backticked entry keeps the legacy whole-text or
+// comma-split reading, which the caller applies (nil, "").
 func ParseCoveredList(marker string) (names []string, bad string) {
-	names, bad = parseCoveredStrict(marker)
-	if bad != "" && !strings.HasPrefix(strings.TrimLeft(marker, coveredBlanks), "`") {
-		// A marker that does not start with a backtick keeps the legacy
-		// reading: a plain title may hold inline backticks.
-		return nil, ""
-	}
-	return names, bad
-}
-
-func parseCoveredStrict(marker string) (names []string, bad string) {
-	if !strings.Contains(marker, "`") {
-		return nil, ""
-	}
+	quoted := false
 	rest := marker
 	for {
 		rest = strings.TrimLeft(rest, coveredBlanks)
 		var name string
 		if strings.HasPrefix(rest, "`") {
+			quoted = true
 			end := strings.IndexByte(rest[1:], '`')
 			if end < 1 {
 				return nil, "unbalanced or empty backticks"
@@ -380,12 +370,12 @@ func parseCoveredStrict(marker string) (names []string, bad string) {
 				end = len(rest)
 			}
 			name, rest = strings.Trim(rest[:end], coveredBlanks), rest[end:]
-			if strings.Contains(name, "`") {
-				return nil, "a backtick inside a plain entry"
-			}
 		}
 		names = append(names, name)
 		if rest == "" {
+			if !quoted {
+				return nil, ""
+			}
 			return names, ""
 		}
 		rest = rest[1:]
