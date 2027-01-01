@@ -188,6 +188,50 @@ func TestEnvironmentRetryRefusesUnsafeAdmission1778(t *testing.T) {
 	}
 }
 
+// #1787 AC3: a QA verify that hit the harness's 600000 ms foreground cap, and a
+// checkout the environment blocked, are faults of the environment and not of the
+// pull request: the run ends reason=environment, no developer round starts and no
+// attempt is charged against the stage.
+func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
+	for _, tc := range []struct{ name, message string }{
+		{"the harness-cap verify timeout", "BLOCKED: verify: timed out after 600000 ms\nAC1 PASS\n"},
+		{"an environment checkout block", "BLOCKED: environment: qa-run could not check out the PR\n"},
+		{"an ordinary block still ends the stage", "BLOCKED: the issue is closed\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.commentsOn()
+			w.say("pr-head", headA)
+			w.say("record-attempt", "stage=qa count=1 total=1")
+			k := w.keeper(t)
+			run := StageRun{Issue: 42, PR: 57, Role: "qa", Head: headA, Message: []byte(tc.message)}
+			o := k.Resolve(t.Context(), run)
+			if o.Verdict != "BLOCKED" {
+				t.Fatalf("not blocked: %+v; %q", o, w.journal)
+			}
+			s := k.Settle(t.Context(), run, o, Result{OK: true, Next: "stop"})
+			if s.Kind != StepStop {
+				t.Fatalf("a round started: %+v; %q", s, w.journal)
+			}
+			if w.calls("record-attempt") != 0 {
+				t.Fatalf("an attempt was charged: %q", w.journal)
+			}
+			if strings.HasPrefix(tc.message, "BLOCKED: the issue") {
+				if !strings.Contains(s.Line, "reason=stage-blocked role=qa") {
+					t.Fatalf("an ordinary block lost its reason: %q", s.Line)
+				}
+				return
+			}
+			if !strings.Contains(s.Line, "reason=environment") {
+				t.Fatalf("not an environment stop: %q", s.Line)
+			}
+			if strings.Contains(s.Line, "reason=verify-timeout") {
+				t.Fatalf("the timeout kept its own reason: %q", s.Line)
+			}
+		})
+	}
+}
+
 func TestDeveloperEnvironmentFixRequiresTrustedCurrentQAAndGreenCI1778(t *testing.T) {
 	for _, mode := range []string{"green", "legacy", "short", "stale", "review", "superseded", "untrusted", "pending", "other-round", "question"} {
 		t.Run(mode, func(t *testing.T) {

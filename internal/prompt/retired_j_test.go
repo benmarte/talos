@@ -1029,3 +1029,59 @@ func TestRetiredJ_QuotingScannerControls(t *testing.T) {
 		}
 	}
 }
+
+// #1787 AC1: with verify.qa_mode=ci and the driver's qa-run already run, the QA
+// prompt takes that run as the head's verify evidence: it directs no separate
+// foreground verify (no targeted run, no full-suite gate) and no CI wait over
+// the claude harness's 600000 ms foreground cap.
+func TestRetiredJ_DriversQARunIsTheVerifyEvidence1787(t *testing.T) {
+	const evidence = "Verify evidence: the driver's `qa-run`"
+	render := func(t *testing.T, policy *QAPolicy, draft bool, status *int) string {
+		t.Helper()
+		b := newBench(t)
+		b.config = config{"merge.required_checks": []string{"ci / test"}, "verify.qa_mode": "ci",
+			"verify.timeout_ms": 2400000, "agents.runner": "claude"}
+		if draft {
+			b.client.answers["pr-is-draft"] = say("draft\n")
+		}
+		mustDir(t, filepath.Join(b.opt.Checkout, "tests"))
+		mustWrite(t, filepath.Join(b.opt.Checkout, "tests", "run-tests.sh"), "")
+		res, err := b.try(t, Request{Role: "qa", Issue: 9, PR: 12, QA: policy, QARunStatus: status, Worktree: b.opt.Checkout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(res.Prompt)
+	}
+	for _, tc := range []struct {
+		name   string
+		policy *QAPolicy
+		draft  bool
+	}{{"ci", &QAPolicy{}, false}, {"a draft with a local gate", &QAPolicy{ReadyGateLocal: true}, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := 0
+			text := render(t, tc.policy, tc.draft, &ran)
+			if !strings.Contains(text, evidence) {
+				t.Errorf("the prompt does not take the driver's qa-run as the verify evidence:\n%s", text)
+			}
+			for _, bad := range []string{"Targeted run skipped:", "Pre-CI gate", "pipeline-verify.sh --all"} {
+				if strings.Contains(text, bad) {
+					t.Errorf("a separate verify is still directed (%q):\n%s", bad, text)
+				}
+			}
+			for _, line := range strings.Split(text, "\n") {
+				n, ok := strings.CutPrefix(strings.TrimSpace(line), "--wait ")
+				if !ok {
+					continue
+				}
+				if wait, err := strconv.Atoi(strings.TrimSpace(n)); err != nil || wait > 600 {
+					t.Errorf("the CI wait is %q s, over the 600 s foreground cap", n)
+				}
+			}
+			// Without the driver's run the prompt keeps its own verify.
+			without := render(t, tc.policy, tc.draft, nil)
+			if strings.Contains(without, evidence) || !strings.Contains(without, "qa-run 9 12") {
+				t.Errorf("without the driver's qa-run the prompt changed shape:\n%s", without)
+			}
+		})
+	}
+}

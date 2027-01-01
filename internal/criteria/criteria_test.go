@@ -1216,3 +1216,51 @@ func TestVerbs(t *testing.T) {
 		equal(t, c.args+" exit", got.ExitCode, c.code)
 	}
 }
+
+// #1787 AC2: a Talos worktree of an earlier stage still holds the PR branch, so
+// `checkout-pr` cannot fetch into it. The provider's failure carries no git text
+// (only an exit status), so the held branch is read from the worktree list and
+// qa-run detaches at the PR head instead of ending "could not check out the PR".
+func TestQARunChecksOutWhenAWorktreeHoldsThePRBranch1787(t *testing.T) {
+	const held = "worktree /elsewhere\nHEAD " + headSHA + "\nbranch refs/heads/feat/greet\n"
+	for _, tc := range []struct {
+		name   string
+		err    error
+		list   string
+		detach bool
+	}{
+		{"a bare exit status", exitError(1), held, true},
+		{"git's own message", errors.New("fatal: refusing to fetch into branch 'refs/heads/feat/greet' checked out at '/elsewhere'"), held, true},
+		{"no worktree holds it", exitError(1), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: "check", "feature.txt": "hello"})
+			e := r.engine(greetSpec, nil)
+			e.Client.(*fakeClient).replies["checkout-pr 9"] = reply{err: tc.err}
+			e.Client.(*fakeClient).replies["pr-head-ref 9"] = reply{out: "feat/greet\n"}
+			r.hook = func(call string) *GitResult {
+				if call == "worktree list --porcelain" {
+					return &GitResult{Stdout: []byte(tc.list)}
+				}
+				// Back to the detached head after the red run, as git checkout <sha> does.
+				if call == "checkout -q "+headSHA {
+					r.put(r.dir, headSHA)
+					return &GitResult{}
+				}
+				if call == "fetch -q origin feat/greet" {
+					return &GitResult{}
+				}
+				return nil
+			}
+			got := qa(e, "")
+			if !tc.detach {
+				has(t, "blocked", got.Stdout, "qa-run: verdict FAIL could not check out the PR\n")
+				equal(t, "exit", got.ExitCode, ExitFail)
+				return
+			}
+			has(t, "detached", got.Stdout, "qa-run: PR #9's branch is held by another worktree; running detached at 22222222\n")
+			has(t, "red then green", got.Stdout, "AC1 red@11111111 green@head\n")
+			equal(t, "exit", got.ExitCode, ExitOK)
+		})
+	}
+}
