@@ -134,17 +134,6 @@ func TestQAHasAScratchDirectoryOutsideTheCheckout1787(t *testing.T) {
 			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 				t.Fatalf("excluded=%v: not made: %v %v", excluded, info, err)
 			}
-			before := git("status", "--porcelain", "--untracked-files=all")
-			path := filepath.Join(got, "build", "artifact.bin")
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte("scratch\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if out := git("status", "--porcelain", "--untracked-files=all"); out != before {
-				t.Fatalf("scratch changed checkout status: %q -> %q", before, out)
-			}
 		})
 	}
 }

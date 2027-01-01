@@ -2,7 +2,6 @@ package bookkeeping
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -212,13 +211,7 @@ func TestQAEnvironmentFaultsCostNoRound1787(t *testing.T) {
 			k := w.keeper(t)
 			run := StageRun{Issue: 42, PR: 57, Role: "qa", Head: headA, Message: []byte(tc.message + "\n")}
 			run.QARun = []byte(tc.result)
-			// A separate driver receipt lets the same fixture exercise builds
-			// that predate provenance and only see the raw result lines.
-			if tc.driver {
-				if err := json.Unmarshal([]byte(`{"QARunDriver":true}`), &run); err != nil {
-					t.Fatal(err)
-				}
-			}
+			run.QARunDriver = tc.driver
 			o := k.Resolve(t.Context(), run)
 			if o.Verdict != "BLOCKED" {
 				t.Fatalf("not blocked: %+v; %q", o, w.journal)

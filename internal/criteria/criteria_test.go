@@ -1330,12 +1330,8 @@ func TestQARunChecksOutWhenAWorktreeHoldsThePRBranch1787(t *testing.T) {
 		repo := t.TempDir()
 		owner := filepath.Join(t.TempDir(), "owner")
 		for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"} {
-			if _, set := os.LookupEnv(key); set {
-				t.Setenv(key, "")
-				if err := os.Unsetenv(key); err != nil {
-					t.Fatal(err)
-				}
-			}
+			t.Setenv(key, "")
+			os.Unsetenv(key)
 		}
 		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
