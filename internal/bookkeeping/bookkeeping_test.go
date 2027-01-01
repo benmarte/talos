@@ -694,6 +694,62 @@ func TestParkedQuestion(t *testing.T) {
 	}
 }
 
+// AC1 names every blocked outcome from structured evidence, keeps the name
+// across a restart, and never lets one parked issue stop a runnable sibling.
+func TestAC1ABlockerIsNamedNotCollapsed(t *testing.T) {
+	t.Run("AC1 prose is not evidence", func(t *testing.T) {
+		if _, ok := Read(&Judgment{Verdict: "ALREADY_FIXED"}); ok {
+			t.Error("AC1 a judgment with no head must be no evidence")
+		}
+		if got := Classify("validator", "", nil); got != DispEscalate {
+			t.Errorf("AC1 prose alone must escalate, got %q", got)
+		}
+	})
+
+	t.Run("AC1 six kinds come from structured evidence", func(t *testing.T) {
+		ev := Evidence{Verdict: "DUPLICATE", Head: headA}
+		rows := []struct {
+			role, reason string
+			e            *Evidence
+			want         Disposition
+		}{
+			{"validator", "", &ev, DispResolved},
+			{"validator", "", &Evidence{Verdict: "SECURITY_THREAT", Head: headA}, DispHold},
+			{"planner", "", &ev, DispDecompose},
+			{"developer", "provider-quota", &ev, DispRetry},
+			{"developer", "", &ev, DispFix},
+			{"reviewer", "", nil, DispEscalate},
+		}
+		for _, row := range rows {
+			if got := Classify(row.role, row.reason, row.e); got != row.want {
+				t.Errorf("AC1 %s reason=%q: got %q want %q", row.role, row.reason, got, row.want)
+			}
+		}
+	})
+
+	t.Run("AC1 the record survives a restart and leaves its sibling runnable", func(t *testing.T) {
+		w := newWorld(t)
+		k := w.keeper(t)
+		if !k.Keep(Record{Kind: DispHold, Reason: "owner-stop", Next: "wait for the owner"}, 11) {
+			t.Fatal("AC1 the hold was not persisted")
+		}
+		if !k.Keep(Record{Kind: DispRetry, Reason: "provider-quota", Next: "wait"}, 12) {
+			t.Error("AC1 a parked issue must not stop a runnable sibling")
+		}
+		held, ok := w.keeper(t).Disposition(11)
+		if !ok || held.Kind != DispHold || held.Reason != "owner-stop" {
+			t.Errorf("AC1 the hold must survive a restart, got %+v ok=%v", held, ok)
+		}
+		sibling, ok := w.keeper(t).Disposition(12)
+		if !ok || sibling.Kind != DispRetry {
+			t.Errorf("AC1 the sibling keeps its own disposition, got %+v ok=%v", sibling, ok)
+		}
+		if line := held.Line(); !strings.Contains(line, "disposition=hold") {
+			t.Errorf("AC1 run reporting must name the disposition, got %q", line)
+		}
+	})
+}
+
 func TestPlanIsCreatedInFullOrNotAtAll(t *testing.T) {
 	message := []byte("PLAN:\n1. First\nContext: a\n2. Second\nContext: b\nDepends on: 1\n")
 	run := StageRun{Role: "planner", Issue: 42, Message: message}

@@ -364,3 +364,57 @@ func TestAHoldStaysOnItsOwnPR(t *testing.T) {
 	w.keeper(t).Settle(context.Background(), run, Outcome{Verdict: "PR_OPENED", PR: 11, Message: run.Message}, Result{OK: true, Next: "continue"})
 	same(t, "a finished first developer ends a hold with no PR", ownerFile(t, w), "")
 }
+
+// AC5 diagnoses with what it is permitted to spend, then asks one question, and
+// never lifts a hold that belongs to the owner.
+func TestAC5BeforeAskingItSpendsAndNeverLifts(t *testing.T) {
+	t.Run("AC5 a permitted fallback diagnoses before the question", func(t *testing.T) {
+		permitted := Fallback{Available: true, Model: "opus", WithinBudget: true}
+		if !permitted.Diagnose() {
+			t.Error("AC5 a configured fallback inside the policy must be spent on the diagnosis")
+		}
+		for _, refused := range []Fallback{
+			{},
+			{Available: true, Model: "opus"},
+			{Model: "opus", WithinBudget: true},
+		} {
+			if refused.Diagnose() {
+				t.Errorf("AC5 no fallback may stand in for a missing one: %+v", refused)
+			}
+		}
+	})
+
+	t.Run("AC5 one concrete question, never a cap raised", func(t *testing.T) {
+		body := Escalation{
+			Question: "QA timed out three times on PR #57. Re-run QA, or fix the test?",
+			Evidence: []string{"verify-timeout at 600s, attempt 3 of 3"},
+			Options:  []string{"Re-run QA", "Fix the test"},
+			Advice:   "Fix the test",
+		}.Body()
+		for _, want := range []string{"QA timed out", "attempt 3 of 3", "1. Re-run QA", "Recommendation: Fix the test"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("AC5 the question is missing %q:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, blockedSecret) {
+			t.Error("AC5 the question must not carry a secret")
+		}
+	})
+
+	t.Run("AC5 a protected hold survives a restart and a repeat", func(t *testing.T) {
+		w := newWorld(t)
+		k := w.keeper(t)
+		for _, reason := range protectedReasons {
+			k.Keep(Record{Kind: DispHold, Reason: reason, Next: "wait for the owner"}, 42)
+			for _, later := range []Disposition{DispRetry, DispFix, DispResolved, DispEscalate} {
+				if k.Keep(Record{Kind: later, Reason: "provider-quota", Next: "wait"}, 42) {
+					t.Errorf("AC5 %q was lifted by %q", reason, later)
+				}
+			}
+			held, ok := w.keeper(t).Disposition(42)
+			if !ok || !Protected(held) || held.Reason != reason {
+				t.Errorf("AC5 %q did not survive a restart: %+v ok=%v", reason, held, ok)
+			}
+		}
+	})
+}

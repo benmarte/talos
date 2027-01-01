@@ -360,3 +360,47 @@ func TestRetryProviderAndQueueWait(t *testing.T) {
 		t.Fatalf("queue lost blocked siblings: %s", log)
 	}
 }
+
+// AC3 tells an infrastructure failure from a failure of the change under test,
+// and retries only the first, only inside the configured limits.
+func TestAC3OnlyTransientFailuresRetryInsideBudget(t *testing.T) {
+	budget := bookkeeping.RetryBudget{Attempts: 2, Seconds: 600, Spend: 100}
+	spent := bookkeeping.RetrySpent{Attempts: 1, Seconds: 60, Spend: 10}
+
+	t.Run("AC3 a transient failure retries", func(t *testing.T) {
+		if !bookkeeping.Retry(budget, spent, "provider-quota") {
+			t.Error("AC3 a provider quota failure must be retried")
+		}
+		if !bookkeeping.Retry(budget, spent, "verify-timeout") {
+			t.Error("AC3 a QA timeout is transient, not a failure of the change")
+		}
+	})
+
+	t.Run("AC3 a genuine failure is never replayed", func(t *testing.T) {
+		if bookkeeping.Retry(budget, spent, "test-failed") {
+			t.Error("AC3 a failing test must go back to the developer, not be replayed")
+		}
+		if bookkeeping.Retry(budget, spent, "") {
+			t.Error("AC3 a missing reason is a failed read, never a pass")
+		}
+	})
+
+	t.Run("AC3 the limits are the configuration, never hope", func(t *testing.T) {
+		for _, row := range []bookkeeping.RetrySpent{{Attempts: 2}, {Seconds: 600}, {Spend: 100}} {
+			if !bookkeeping.Retry(budget, row, "provider-quota") {
+				t.Errorf("AC3 at the limit a retry is still affordable: %+v", row)
+			}
+		}
+		for _, row := range []bookkeeping.RetrySpent{{Attempts: 3}, {Seconds: 601}, {Spend: 101}} {
+			if bookkeeping.Retry(budget, row, "provider-quota") {
+				t.Errorf("AC3 past the limit no retry: %+v", row)
+			}
+		}
+	})
+
+	t.Run("AC3 missing evidence is not a pass", func(t *testing.T) {
+		if _, ok := bookkeeping.Read(&bookkeeping.Judgment{Verdict: "CONFIRMED"}); ok {
+			t.Error("AC3 evidence without a head must not be read as a pass")
+		}
+	})
+}
