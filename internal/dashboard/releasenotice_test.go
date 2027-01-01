@@ -33,6 +33,14 @@ func releaseServer(t *testing.T, tags ...string) *httptest.Server {
 	return srv
 }
 
+// waitRelease joins the background release check. It asserts the method through
+// an interface so a tree without it still compiles and fails on an assertion.
+func waitRelease(d *dashboard) {
+	if w, ok := any(d).(interface{ releaseWait() }); ok {
+		w.releaseWait()
+	}
+}
+
 // noticeDash is a dashboard on home that runs the given release ("" for a
 // build that cannot be compared) and asks srv for the latest one.
 func noticeDash(t *testing.T, home string, writable bool, running, url string, later time.Duration) *dashboard {
@@ -44,7 +52,7 @@ func noticeDash(t *testing.T, home string, writable bool, running, url string, l
 	}
 	d.releases = &releasecheck.Checker{Home: home, URL: url, Now: func() time.Time { return time.Now().Add(later) }}
 	d.build = &buildIdentity{ID: "Talos build-" + running + "-id", Release: running}
-	t.Cleanup(d.releaseWait) // runs before the caller's home and fixture server go
+	t.Cleanup(func() { waitRelease(d) }) // runs before the caller's home and fixture server go
 	return d
 }
 
@@ -140,8 +148,8 @@ func TestReleaseNoticeDismissal(t *testing.T) {
 			t.Error("AC9 a dismissed release shows again")
 		}
 	}
-	d.releaseWait()
-	again.releaseWait() // no background check may write the cache after this point
+	waitRelease(d)
+	waitRelease(again) // no background check may write the cache after this point
 	later := noticeDash(t, home, true, "v0.30.0", releaseServer(t, "v0.32.0", "v0.31.0").URL, 48*time.Hour)
 	later.releases.Refresh(t.Context())
 	if _, page := later.fetch(t, "GET", "/", ""); !strings.Contains(page, "Talos v0.32.0 available") {
@@ -230,7 +238,7 @@ func TestReleaseCheckIsJoinable(t *testing.T) {
 	d := noticeDash(t, home, true, "v0.30.0", srv.URL, 0)
 	t.Run("AC12 the wait covers the page-load check", func(t *testing.T) {
 		d.fetch(t, "GET", "/", "")
-		d.releaseWait()
+		waitRelease(d)
 		if tag, ok := d.releases.Latest(); !ok || tag != "v0.31.0" {
 			t.Errorf("AC12 latest = %q, %v after the wait", tag, ok)
 		}
