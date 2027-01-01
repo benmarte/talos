@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): the pre-QA conflict check acts on a conflict only when it is proven against the head the run recorded: an unread `conflict-files` read, or a `pr-mergeable` failure without a confirmed `CONFLICTING` answer, holds the issue `conflict-check-unverified` with no base sync, and a conflict proven against a moved head stops `head-moved` instead of writing the branch (#1765).
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29
