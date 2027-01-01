@@ -38,6 +38,14 @@
     }
   },
   "verify": {
+    "targeted_commands": [
+      {
+        "match": "**/*_test.go",
+        "run": "go test -count=1 -v ./{dir}",
+        "pass": "^\\s*--- PASS: .*/AC{n}_",
+        "fail": "^\\s*--- FAIL: .*/AC{n}_"
+      }
+    ],
     "commands": [
       "go vet ./... && go test -timeout 9m -count=1 . ./internal/... ./qualification/...",
       "go test -timeout 9m -count=1 -run '^TestDriver' ./cmd/talos/",
