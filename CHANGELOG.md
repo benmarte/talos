@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(qa): a QA stage can run `qa-run` again, such as the documented `--ack-changed` rerun, without `unsafe or unwritable results file`: each call publishes its own result in a private per-dispatch directory and the driver reads only the latest call's.
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29
