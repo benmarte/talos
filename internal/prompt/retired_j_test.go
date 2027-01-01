@@ -1085,3 +1085,35 @@ func TestRetiredJ_DriversQARunIsTheVerifyEvidence1787(t *testing.T) {
 		})
 	}
 }
+
+// #1787 AC1: verify.ci_covers=false keeps the budgeted targeted run in both QA
+// forms, ci and the draft pre-ci one, with the driver's qa-run present.
+func TestRetiredJ_CiCoversFalseKeepsTargetedRun1787(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy *QAPolicy
+		draft  bool
+	}{{"AC1 ci form", &QAPolicy{}, false}, {"AC1 pre-ci form", &QAPolicy{ReadyGateLocal: true}, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBench(t)
+			b.config = config{"merge.required_checks": []string{"ci / test"}, "verify.qa_mode": "ci", "verify.ci_covers": "false",
+				"verify.timeout_ms": 2400000, "agents.runner": "claude"}
+			if tc.draft {
+				b.client.answers["pr-is-draft"] = say("draft\n")
+			}
+			mustDir(t, filepath.Join(b.opt.Checkout, "tests"))
+			mustWrite(t, filepath.Join(b.opt.Checkout, "tests", "run-tests.sh"), "")
+			ran := 0
+			res, err := b.try(t, Request{Role: "qa", Issue: 9, PR: 12, QA: tc.policy, QARunStatus: &ran, Worktree: b.opt.Checkout})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(res.Prompt)
+			for _, bad := range []string{"run no `tests/run-tests.sh` command of any form", "Step 2: none", "run no test command of your own."} {
+				if strings.Contains(text, bad) {
+					t.Errorf("the targeted run is forbidden (%q) although CI does not cover every command:\n%s", bad, text)
+				}
+			}
+		})
+	}
+}

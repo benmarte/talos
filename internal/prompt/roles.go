@@ -489,8 +489,16 @@ func (j *job) qaValues() error {
 	switch form {
 	case "pre-ci":
 		if driver {
-			j.set("QA_RULE", "Draft PR (pr.ready_gate): no CI has run and none starts until you pass. Do not wait for CI and never call `pr-checks-required`; run no test command of your own. Step 1:")
-			j.set("QA_GATE_STEP", "Step 2: none. The driver's `qa-run` is this head's verify evidence; post-approval stamps the head SHA it ran at.")
+			own := "run no test command of your own"
+			if keepTargeted {
+				own = "run no test command of your own except the budgeted targeted run in step 2 (`verify.ci_covers: false`)"
+			}
+			j.set("QA_RULE", "Draft PR (pr.ready_gate): no CI has run and none starts until you pass. Do not wait for CI and never call `pr-checks-required`; "+own+". Step 1:")
+			step := "Step 2: none. The driver's `qa-run` is this head's verify evidence; post-approval stamps the head SHA it ran at."
+			if keepTargeted {
+				step = "Step 2: the targeted run only (the `--changed ... --strict --budget-s` command; CI does not cover every verify command), never the full suite. The driver's `qa-run` is the rest of this head's verify evidence; post-approval stamps the head SHA it ran at."
+			}
+			j.set("QA_GATE_STEP", step)
 			break
 		}
 		j.part("QA_RULE", "_qa-precheck.md")
