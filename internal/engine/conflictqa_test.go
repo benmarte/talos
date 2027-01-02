@@ -97,59 +97,55 @@ func conflictForeground(t *testing.T, w *conflictWorld, issue int) (*foreground,
 // ever ran. A proven conflict the mechanical sync cannot resolve goes to QA,
 // which fails it and hands the developer the merge-base round.
 func TestBeforeQAProvenConflictGoesToQA(t *testing.T) {
-	t.Run("AC4 a proven conflict the sync cannot resolve goes to QA", func(t *testing.T) {
-		for _, syncErr := range []error{
-			fmt.Errorf("%w: src/app.go", landwork.ErrNotMechanical),
-			errors.New("merge failed"),
-		} {
-			for _, issue := range []int{0, 7} {
-				t.Run(fmt.Sprintf("%v issue=%d", syncErr, issue), func(t *testing.T) {
-					w := &conflictWorld{files: "src/app.go\n", syncErr: syncErr}
-					f, out := conflictForeground(t, w, issue)
-					req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
-					s := f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
-					if s.Kind != "" {
-						t.Errorf("step = %+v, want QA dispatched", s)
-					}
-					if w.syncs != 1 {
-						t.Errorf("syncs = %d, want 1", w.syncs)
-					}
-					if strings.Contains(out.String(), "conflict-check-unverified") {
-						t.Errorf("held: %q", out.String())
-					}
-				})
-			}
+	for _, syncErr := range []error{
+		fmt.Errorf("%w: src/app.go", landwork.ErrNotMechanical),
+		errors.New("merge failed"),
+	} {
+		for _, issue := range []int{0, 7} {
+			t.Run(fmt.Sprintf("AC4 %v issue=%d", syncErr, issue), func(t *testing.T) {
+				w := &conflictWorld{files: "src/app.go\n", syncErr: syncErr}
+				f, out := conflictForeground(t, w, issue)
+				req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+				s := f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+				if s.Kind != "" {
+					t.Errorf("step = %+v, want QA dispatched", s)
+				}
+				if w.syncs != 1 {
+					t.Errorf("syncs = %d, want 1", w.syncs)
+				}
+				if strings.Contains(out.String(), "conflict-check-unverified") {
+					t.Errorf("held: %q", out.String())
+				}
+			})
 		}
-	})
+	}
 }
 
 // A conflict check that cannot answer still holds: nothing is dispatched on an
 // unverified state, and the PR branch is never written on missing evidence.
 func TestBeforeQAUnverifiedConflictStillHolds(t *testing.T) {
-	t.Run("AC1 an unread conflict-files read holds without a base sync", func(t *testing.T) {
-		for _, syncErr := range []error{fmt.Errorf("%w: x", landwork.ErrNotMechanical), errors.New("merge failed")} {
-			t.Run(fmt.Sprint(syncErr), func(t *testing.T) {
-				w := &conflictWorld{unread: true, syncErr: syncErr}
-				f, out := conflictForeground(t, w, 0)
-				req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
-				s := f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
-				if s.Kind != bookkeeping.StepNext {
-					t.Errorf("untargeted step = %+v, want next", s)
-				}
-				if got, want := out.String(), "warn reason=issue-held issue=7 hold=transient detail=conflict-check-unverified\n"; got != want {
-					t.Errorf("output = %q, want %q", got, want)
-				}
-				if w.syncs != 0 {
-					t.Errorf("syncs = %d, want 0", w.syncs)
-				}
-				f, _ = conflictForeground(t, w, 7)
-				s = f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
-				if s.Kind != bookkeeping.StepStop || s.Line != "reason=conflict-check-unverified" || s.Exit != 1 {
-					t.Errorf("targeted step = %+v", s)
-				}
-			})
-		}
-	})
+	for _, syncErr := range []error{fmt.Errorf("%w: x", landwork.ErrNotMechanical), errors.New("merge failed")} {
+		t.Run("AC1 "+fmt.Sprint(syncErr), func(t *testing.T) {
+			w := &conflictWorld{unread: true, syncErr: syncErr}
+			f, out := conflictForeground(t, w, 0)
+			req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+			s := f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+			if s.Kind != bookkeeping.StepNext {
+				t.Errorf("untargeted step = %+v, want next", s)
+			}
+			if got, want := out.String(), "warn reason=issue-held issue=7 hold=transient detail=conflict-check-unverified\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+			if w.syncs != 0 {
+				t.Errorf("syncs = %d, want 0", w.syncs)
+			}
+			f, _ = conflictForeground(t, w, 7)
+			s = f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+			if s.Kind != bookkeeping.StepStop || s.Line != "reason=conflict-check-unverified" || s.Exit != 1 {
+				t.Errorf("targeted step = %+v", s)
+			}
+		})
+	}
 }
 
 // AC2: a pr-mergeable failure that is not a confirmed CONFLICTING answer is
