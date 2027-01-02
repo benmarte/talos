@@ -19,7 +19,6 @@ import (
 	"github.com/benmarte/talos/internal/leases"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/provider"
-	"github.com/benmarte/talos/internal/review"
 	"github.com/benmarte/talos/internal/router"
 	"github.com/benmarte/talos/internal/runner"
 )
@@ -1258,8 +1257,6 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 	req.QA = &prompt.QAPolicy{ReadyGateLocal: d.ReadyGate == "qa-local", CIParallel: d.ParallelCI, QueueCandidate: d.QueueCI == "candidate"}
 	args := []string{strconv.Itoa(req.PR)}
 	if _, err := f.e.Gate.Do(ctx, "pr-mergeable", args, nil); provider.ExitCode(err) == 1 {
-		// The proof as the verdict stood, read before the sync moves anything.
-		before, beforeErr := f.e.Gate.InputsProof(ctx, req.PR, "")
 		files, err := f.e.Gate.Do(ctx, "conflict-files", args, nil)
 		proven := err == nil && len(strings.TrimSpace(string(files))) != 0
 		if err != nil || proven {
@@ -1279,7 +1276,7 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 		// spec generation, policy, evidence and required checks -- is unchanged;
 		// otherwise re-dispatch QA and say why, never carrying a stale verdict
 		// forward (#1757).
-		if reused := f.afterBaseSync(ctx, req, before, beforeErr); reused.Kind != "" {
+		if reused := f.afterBaseSync(ctx, req); reused.Kind != "" {
 			return reused
 		}
 		// The synced head runs CI again: a sibling goes first (#1728).
@@ -1386,11 +1383,15 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 // and reports a concise reason, never carrying a stale verdict forward (#1757).
 // An unreadable proof is a change, so the verdict is never reused on a claim it
 // cannot trust. An empty step means QA runs again once the synced head's CI has.
-func (f *foreground) afterBaseSync(ctx context.Context, req *prompt.Request, before review.TrustedInputs, beforeErr error) bookkeeping.Step {
-	verdictHead, err := f.e.Gate.ApprovalHead(ctx, req.PR, "qa")
+func (f *foreground) afterBaseSync(ctx context.Context, req *prompt.Request) bookkeeping.Step {
+	// The new head's required checks are part of the proof: wait for them first.
+	if !f.e.Gate.RequiredChecksSettled(ctx, req.PR) {
+		fmt.Fprintf(f.opt.Stdout, "info reason=qa-reuse-pending pr=%d detail=required-checks\n", req.PR)
+		return bookkeeping.Step{}
+	}
 	changed := "proof-unreadable"
-	if err == nil && beforeErr == nil {
-		if changed, err = f.e.Gate.QAInputsChanged(ctx, req.PR, verdictHead, before); err != nil {
+	if verdictHead, err := f.e.Gate.ApprovalHead(ctx, req.PR, "qa"); err == nil {
+		if changed, err = f.e.Gate.QAInputsChanged(ctx, req.PR, verdictHead); err != nil {
 			changed = "proof-unreadable"
 		}
 	}

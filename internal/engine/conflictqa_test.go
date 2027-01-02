@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,20 +36,21 @@ type conflictWorld struct {
 	// The provider's answers for the proof reads: the pull request's head, base
 	// and labels, the comment markers that pin each approval, and the checks
 	// state. prReadErr fails the read that the trusted-inputs proof relies on.
-	head    string
-	base    string
-	labels  []string
-	comments []string
-	checks  []byte
-	checksErr error
-	prReadErr error
+	head        string
+	base        string
+	labels      []string
+	comments    []string
+	checks      []byte
+	checksErr   error
+	greenOnWait bool // a pending checks answer turns green once waited on
+	prReadErr   error
 
 	// Moved by the sync: comments that appear and a checks answer that turns.
 	syncComments  []string
 	syncChecksErr error
 }
 
-func (w *conflictWorld) Do(_ context.Context, verb string, _ []string, _ []byte) ([]byte, error) {
+func (w *conflictWorld) Do(_ context.Context, verb string, args []string, _ []byte) ([]byte, error) {
 	switch verb {
 	case "pr-mergeable":
 		return []byte("CONFLICTING\n"), queueLandStatus(1)
@@ -80,6 +82,10 @@ func (w *conflictWorld) Do(_ context.Context, verb string, _ []string, _ []byte)
 		return out, err
 	case "pr-checks-required":
 		if w.checksErr != nil {
+			if slices.Contains(args, "--wait") && w.greenOnWait {
+				w.checksErr = nil // CI finished while the driver waited on the new head
+				return nil, nil
+			}
 			return nil, w.checksErr
 		}
 		if w.checks != nil {
@@ -156,7 +162,7 @@ func qaWorld(t *testing.T) (*conflictWorld, string, string, func(...string) stri
 	w := &conflictWorld{
 		git: runner, dir: dir, files: "src/app.go\n",
 		head: git("rev-parse", "HEAD"), base: "main",
-		labels: []string{"qa:pass"},
+		labels:   []string{"qa:pass"},
 		comments: []string{"**Agent:** qa (talos)\n\nPASS\n\n<!-- talos:approval sha=" + verdictHead + " role=qa -->"},
 	}
 	return w, dir, verdictHead, git
@@ -167,18 +173,23 @@ func qaWorld(t *testing.T) (*conflictWorld, string, string, func(...string) stri
 // tree, spec generation, policy, evidence and required checks -- is unchanged
 // for the current revision, and records a concise reuse reason.
 func TestBeforeQAReusesVerdictWhenProofHolds(t *testing.T) {
-	t.Run("AC2 a synced head whose proof holds reuses the verdict and records why", beforeQAReusesVerdict)
+	t.Run("AC2 a synced head whose proof holds reuses the verdict and records why", func(t *testing.T) { beforeQAReusesVerdict(t, false) })
+	t.Run("AC2 required checks pending on the new head are waited for before reuse", func(t *testing.T) { beforeQAReusesVerdict(t, true) })
 }
 
-func beforeQAReusesVerdict(t *testing.T) {
+func beforeQAReusesVerdict(t *testing.T, pendingFirst bool) {
 	w, _, _, git := qaWorld(t)
-	// A base sync that spares the owned file leaves its merged content alone.
+	// A base sync that spares the owned file leaves its merged content alone, and
+	// moves the head: the verdict head is no longer the current head.
 	git("checkout", "-q", "main")
 	git("commit", "-q", "--allow-empty", "-m", "base tip moves")
 	git("update-ref", "refs/remotes/origin/main", "HEAD")
 	git("checkout", "-q", "feature")
-	// The head the proof reads is the synced head: own.go's blob is unchanged.
+	git("merge", "-q", "--no-edit", "main")
 	w.head = git("rev-parse", "HEAD")
+	if pendingFirst {
+		w.checksErr, w.greenOnWait = queueLandStatus(2), true
+	}
 
 	f, out := conflictForeground(t, w, 7)
 	req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
@@ -199,6 +210,16 @@ func beforeQAReusesVerdict(t *testing.T) {
 // The run fails closed rather than carrying a stale verdict forward.
 func TestBeforeQANeverReusesWhenProofBroken(t *testing.T) {
 	t.Run("AC3 a broken or unprovable proof revalidates QA with a reason", beforeQANeverReuses)
+	t.Run("AC3 checks still pending after the wait never reuse the verdict", func(t *testing.T) {
+		w, _, _, _ := qaWorld(t)
+		w.checksErr = queueLandStatus(2)
+		f, out := conflictForeground(t, w, 7)
+		req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+		f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+		if got := out.String(); strings.Contains(got, "qa-reused") || !strings.Contains(got, "reason=qa-reuse-pending") {
+			t.Errorf("pending checks were not held back from reuse: %q", got)
+		}
+	})
 }
 
 func beforeQANeverReuses(t *testing.T) {
@@ -225,6 +246,18 @@ func beforeQANeverReuses(t *testing.T) {
 			apply: func(t *testing.T, w *conflictWorld, git func(...string) string) {
 				git("checkout", "-q", "-B", "pushed", "HEAD")
 				gitCommit(t, git, "own.go", "force\n")
+				w.head = git("rev-parse", "HEAD")
+			},
+		},
+		{
+			name: "a changed policy file brought in by the base",
+			want: "policy",
+			apply: func(t *testing.T, w *conflictWorld, git func(...string) string) {
+				git("checkout", "-q", "main")
+				gitCommit(t, git, "talos.pipeline.json", "{\"merge\":{}}\n")
+				git("update-ref", "refs/remotes/origin/main", "HEAD")
+				git("checkout", "-q", "feature")
+				git("merge", "-q", "--no-edit", "main")
 				w.head = git("rev-parse", "HEAD")
 			},
 		},

@@ -77,7 +77,7 @@ func (g *Gate) InputsProof(ctx context.Context, pr int, head string) (TrustedInp
 	proof := TrustedInputs{}
 	proof.Tree = g.treeProof(ctx, snap)
 	proof.Generation = g.generationProof(ctx, snap)
-	proof.Policy = g.policyProof(ctx)
+	proof.Policy = g.policyProof(ctx, snap.Head)
 	proof.Evidence = g.evidenceProof(ctx, pr, snap)
 	proof.Checks = g.checksProof(ctx, pr)
 	return proof, nil
@@ -109,11 +109,13 @@ func (g *Gate) ApprovalHead(ctx context.Context, pr int, role string) (string, e
 // verdict may be reused. A missing verdict head, an unreadable proof or a moved
 // input all name themselves; none carries a stale verdict forward.
 //
-// before is the proof read while the verdict still stood, ahead of the base sync:
-// its spec generation, policy, evidence and checks are the verdict's, and the tree
-// is re-read at verdictHead. The current proof is compared against that record,
-// never against itself, so a later change to any input names itself.
-func (g *Gate) QAInputsChanged(ctx context.Context, pr int, verdictHead string, before TrustedInputs) (string, error) {
+// The verdict-time proof is derived from verdictHead, never from a read taken
+// later: the tree and the policy files are read from Git at that head. The spec
+// generation and evidence are judged where the verdict is judged (a marker the
+// current generation no longer honors, or a lost QA label, leaves the evidence
+// unproven), and required checks are proven only by green checks on the current
+// head. Each must be provable, so none is carried forward on a claim.
+func (g *Gate) QAInputsChanged(ctx context.Context, pr int, verdictHead string) (string, error) {
 	if !shaRE.MatchString(verdictHead) {
 		return "verdict head", nil
 	}
@@ -121,24 +123,23 @@ func (g *Gate) QAInputsChanged(ctx context.Context, pr int, verdictHead string, 
 	if err != nil {
 		return "", fmt.Errorf("trusted-inputs proof at the verdict head: %w", err)
 	}
-	snap.Head = verdictHead
-	verdict := before
-	verdict.Tree = g.treeProof(ctx, snap)
 	current, err := g.InputsProof(ctx, pr, "")
 	if err != nil {
 		return "", fmt.Errorf("trusted-inputs proof at the current head: %w", err)
 	}
+	snap.Head = verdictHead
+	verdict := current
+	verdict.Tree = g.treeProof(ctx, snap)
+	verdict.Policy = g.policyProof(ctx, verdictHead)
 	return current.ChangedInput(verdict), nil
 }
 
-// TreeUnchanged reports whether the merged content of the pull request's own
-// files at the snapshot's head equals that at sha, proven from local Git. An
-// unreadable tree is never unchanged.
-func (g *Gate) TreeUnchanged(ctx context.Context, snap Snapshot, sha string) bool {
-	at := snap
-	at.Head = sha
-	then, now := g.treeProof(ctx, at), g.treeProof(ctx, snap)
-	return then != "" && then == now
+// RequiredChecksSettled waits up to the configured CI budget for the required
+// checks on the current head, and reports false while they are still pending. A
+// reuse decision is evaluated only once the new head's checks have settled.
+func (g *Gate) RequiredChecksSettled(ctx context.Context, pr int) bool {
+	kind, _ := g.readCI(ctx, pr, g.ciWait())
+	return kind != ciPending
 }
 
 // treeProof is the merged content of the files the pull request changes: a
@@ -190,16 +191,38 @@ func (g *Gate) generationProof(ctx context.Context, snap Snapshot) string {
 	return judgments.epoch
 }
 
-// policyProof is the waiver and review policy the verdict was judged under.
-func (g *Gate) policyProof(ctx context.Context) string {
+// policyFiles are the repository files that carry review and verify policy.
+var policyFiles = []string{"talos.pipeline.json", "talos.pipeline.yml", "talos.pipeline.yaml", ".claude-pipeline.yaml"}
+
+// policyProof is the waiver and review policy in force at head: the configured
+// waiver entries and guide names, plus the blob of each file that carries the
+// repository's policy (the pipeline config and the guides) as it stands at head.
+// A policy edit on the pull request or its base moves a blob, so the proof read
+// at the verdict head differs from the one at the current head. An unreadable
+// file, or no local checkout, leaves the proof empty.
+func (g *Gate) policyProof(ctx context.Context, head string) string {
 	policy, _, err := g.waivers()
-	if err != nil {
+	if err != nil || g.opts.Git == nil || !shaRE.MatchString(head) {
 		return ""
 	}
-	var rows []string
-	rows = append(rows, policy.entries...)
+	rows := append([]string{}, policy.entries...)
+	files := append([]string{}, policyFiles...)
 	for guide := range policy.guides {
 		rows = append(rows, guide)
+		files = append(files, guide)
+	}
+	for _, file := range files {
+		out, exit, err := g.opts.Git.Git(ctx, "rev-parse", "--verify", "-q", head+":"+file)
+		switch {
+		case err != nil:
+			return ""
+		case exit == 0:
+			rows = append(rows, file+"="+strip(string(out)))
+		case exit == 1:
+			rows = append(rows, file+"=absent")
+		default:
+			return ""
+		}
 	}
 	sort.Strings(rows)
 	return hexDigest([]byte(strings.Join(rows, "\n")))

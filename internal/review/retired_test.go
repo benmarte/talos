@@ -70,12 +70,17 @@ func TestRetiredApprovalAcrossBaseMergeOfASharedFile(t *testing.T) {
 		{"a clean base merge into a shared file", merged, true},
 		{"a conflicting file resolved by hand", resolved, false},
 	} {
-		f := newFake()
-		f.head, f.labels = c.head, []string{"review:approved"}
-		f.say(testMe, approvalMarker(approved, "reviewer"))
-		check, err := newTestGate(t, f, nil, func(o *Options) { o.Git = runner }).CheckApproval(context.Background(), testPR, CheckOptions{})
-		if err != nil || check.Current != c.current {
-			t.Errorf("%s: current=%v stale=%+v err=%v", c.name, check.Current, check.Stale, err)
+		// A QA verdict is judged like any approval: a hand-resolved conflict that
+		// drops the base's edit leaves the own file's blob equal to the approved
+		// one, and must still be stale (#1757).
+		for role, label := range map[string]string{"reviewer": "review:approved", "qa": "qa:pass"} {
+			f := newFake()
+			f.head, f.labels = c.head, []string{label}
+			f.say(testMe, approvalMarker(approved, role))
+			check, err := newTestGate(t, f, nil, func(o *Options) { o.Git = runner }).CheckApproval(context.Background(), testPR, CheckOptions{})
+			if err != nil || check.Current != c.current {
+				t.Errorf("%s (%s): current=%v stale=%+v err=%v", c.name, role, check.Current, check.Stale, err)
+			}
 		}
 	}
 

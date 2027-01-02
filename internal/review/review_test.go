@@ -745,11 +745,18 @@ func trustedInputsProofTree(t *testing.T) {
 	if got := proof(git("rev-parse", "HEAD")); got != at {
 		t.Errorf("a base sync that spares the owned file moved the tree proof: %q != %q", got, at)
 	}
-	// The shared approval gate carries the QA verdict across that sync too.
-	synced := Snapshot{Base: "main", Head: git("rev-parse", "HEAD")}
-	if !gate.TreeUnchanged(context.Background(), synced, head) {
-		t.Error("the approval gate did not carry the verdict across a base sync that spares the owned file")
+	// The policy proof is read from Git at the head it names: a policy file edited
+	// after the verdict moves it, and the verdict head's proof stays put.
+	policy := func(head string) string { return gate.policyProof(context.Background(), head) }
+	synced := git("rev-parse", "HEAD")
+	if policy(head) == "" || policy(head) != policy(synced) {
+		t.Errorf("a base sync that spares the policy files moved the policy proof: %q != %q", policy(head), policy(synced))
 	}
+	commit("talos.pipeline.json", "{}\n")
+	if got := policy(git("rev-parse", "HEAD")); got == policy(synced) {
+		t.Error("a changed policy file left the policy proof unchanged")
+	}
+	git("reset", "-q", "--hard", synced)
 
 	// A base dependency that changes the merged content of an owned file moves
 	// the proof, and with it the QA verdict: the base moves the owned file to a
@@ -762,10 +769,6 @@ func trustedInputsProofTree(t *testing.T) {
 	git("merge", "-q", "--no-edit", "main")
 	if got := proof(git("rev-parse", "HEAD")); got == at {
 		t.Error("a base dependency that changed the owned file left the tree proof unchanged")
-	}
-	synced.Head = git("rev-parse", "HEAD")
-	if gate.TreeUnchanged(context.Background(), synced, head) {
-		t.Error("the approval gate carried the verdict across a changed owned file")
 	}
 }
 
