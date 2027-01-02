@@ -98,8 +98,17 @@ type resolution struct {
 // Coverage reports whether body holds exactly one Coverage line, bound to head,
 // that names a file and line for each of the four checks.
 func Coverage(body, head string) bool {
+	field, _ := CoverageProblem(body, head)
+	return field == ""
+}
+
+// CoverageProblem names the first thing wrong with the Coverage line of body
+// for head: the field ("head", "row", or one of the four check names) and a
+// fixed reason. Both are empty when the line is valid. It never returns text
+// taken from body.
+func CoverageProblem(body, head string) (field, reason string) {
 	if !shaRE.MatchString(head) {
-		return false
+		return "head", "the head is not a valid commit id"
 	}
 	var rows []string
 	for _, line := range splitLines(body) {
@@ -107,23 +116,45 @@ func Coverage(body, head string) bool {
 			rows = append(rows, line)
 		}
 	}
-	if len(rows) != 1 {
-		return false
+	switch {
+	case len(rows) == 0:
+		return "head", "there is no Coverage line"
+	case len(rows) > 1:
+		return "head", "there is more than one Coverage line; keep exactly one"
 	}
 	fields := strings.Split(rows[0], " | ")
-	if len(fields) != 1+len(coverageNames) || fields[0] != "Coverage "+head {
-		return false
+	if len(fields) > 0 && fields[0] != "Coverage "+head {
+		return "head", "the Coverage line is bound to another head; use the live head"
+	}
+	if len(fields) != 1+len(coverageNames) {
+		return "row", "the line needs exactly four fields separated by ' | '"
 	}
 	for i, name := range coverageNames {
 		rest, ok := strings.CutPrefix(fields[i+1], name+"=")
 		if !ok {
-			return false
+			return name, "the field must start with " + name + "="
 		}
 		if _, _, ok = matchSite(rest, coverageTail); !ok {
-			return false
+			return name, siteProblem(rest)
 		}
 	}
-	return true
+	return "", ""
+}
+
+var siteRefRE = regexp.MustCompile(lineReference)
+
+// siteProblem says why a field value is not one site followed by a result.
+func siteProblem(rest string) string {
+	loc := siteRefRE.FindStringIndex(rest)
+	switch {
+	case loc == nil:
+		return "needs a :<N> line number after the path"
+	case loc[1] < len(rest) && strings.ContainsRune(",;", rune(rest[loc[1]])):
+		return "a list is not accepted; give one path:N or path:N-M site and a result"
+	case strings.TrimSpace(rest[loc[1]:]) == "":
+		return "needs a result word after the site"
+	}
+	return "needs <path>:<N> or <path>:<N>-<M> and a result"
 }
 
 // CoverageFormat is the line an approval at head must carry.

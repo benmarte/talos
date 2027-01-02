@@ -452,6 +452,67 @@ func TestPostApproval(t *testing.T) {
 	wantCode(t, "label refused", err, 1)
 }
 
+func TestPostApprovalCoverageRefusals(t *testing.T) {
+	good := covered(shaA)
+	cases := []struct {
+		name, id, body string
+		field, reason  string
+		hidden         []string
+	}{
+		{"AC1 list in callers", "AC1", strings.Replace(good, "b.go:2 checked", "cfg.go:16,22-27 checked", 1), "callers", "list is not accepted", []string{"cfg.go", "16,22-27"}},
+		{"AC2 no result", "AC2", strings.Replace(good, "d.go:4 tried", "d.go:4", 1), "edges", "result", []string{"d.go"}},
+		{"AC2 no line number", "AC2", strings.Replace(good, "c.go:3 held", "zz.go held", 1), "boundary", "line number", []string{"zz.go"}},
+		{"AC2 no prefix", "AC2", strings.Replace(good, "boundary=", "bound=", 1), "boundary", "boundary=", []string{"bound="}},
+		{"AC2 no row", "AC2", "looks good", "head", "no Coverage line", nil},
+		{"AC2 two rows", "AC2", good + "\n" + good, "head", "more than one", nil},
+		{"AC2 other head", "AC2", covered(shaB), "head", "bound to another head", []string{shaB}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			gate := newTestGate(t, f, nil, nil)
+			_, err := gate.PostApproval(context.Background(), ApprovalRequest{PR: testPR, Role: "reviewer", Judgment: Judgment{Head: shaA}, Body: []byte(tc.body)})
+			wantCode(t, tc.id, err, 1)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			for _, want := range []string{"Coverage " + tc.field + ":", tc.reason} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("%s: message lacks %q: %s", tc.id, want, msg)
+				}
+			}
+			t.Run("AC3 malformed evidence with a bounded correction path", func(t *testing.T) {
+				for _, want := range []string{"not an environment or sign-in fault", "run post-approval again", "BLOCKED: coverage: " + tc.field} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("message lacks %q: %s", want, msg)
+					}
+				}
+			})
+			for _, bad := range tc.hidden {
+				if strings.Contains(msg, bad) {
+					t.Errorf("%s: message echoes %q: %s", tc.id, bad, msg)
+				}
+			}
+			same(t, tc.id+" no write", f.count("comment-pr")+f.count("label-pr"), 0)
+		})
+	}
+	t.Run("AC1 example is a single site", func(t *testing.T) {
+		body := strings.Replace(good, "b.go:2", "cfg.go:1,2", 1)
+		_, err := newTestGate(t, newFake(), nil, nil).PostApproval(context.Background(), ApprovalRequest{PR: testPR, Role: "reviewer", Judgment: Judgment{Head: shaA}, Body: []byte(body)})
+		if err == nil || !strings.Contains(err.Error(), "callers=src/a.go:12-30 ") {
+			t.Errorf("no example: %v", err)
+		}
+	})
+	t.Run("AC4 site and range mix is stamped", func(t *testing.T) {
+		body := "Coverage " + shaA + " | behavior=a.go:1 works | callers=src/guard.ts:15-27 checked | boundary=c.go:3 held | edges=d.go:4 tried"
+		res, err := newTestGate(t, newFake(), nil, nil).PostApproval(context.Background(), ApprovalRequest{PR: testPR, Role: "reviewer", Judgment: Judgment{Head: shaA}, Body: []byte(body)})
+		if err != nil || !res.Posted || !strings.HasSuffix(res.Line, "stamp ok") {
+			t.Errorf("AC4 %+v %v", res, err)
+		}
+	})
+}
+
 func TestQAFailBlocksUntilALaterPass(t *testing.T) {
 	f := newFake()
 	gate := newTestGate(t, f, nil, nil)
