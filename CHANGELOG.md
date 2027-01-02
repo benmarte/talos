@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): a claude stage that ends on Claude Code's `error_max_turns` result now stops as `dispatch-failed ... reason=turn-limit` with the reported turns, the `--max-turns` limit, runner, model, attempt and elapsed time, recorded in the stage events and `run --handoff` with the recovery step, instead of a bare `agent-failed rc=1`.
 - fix(qa): `talos criteria qa-run` no longer reports a criterion `weakened` when the red commit's test file fails at the head only because the base branch changed its shared setup or unrelated tests after the red commit; a genuinely loosened test is still flagged.
 - feat(dashboard): on phones, Fleet has a compact toolbar above the tabs. Open the account menu to change the theme.
 - feat(dashboard): Fleet groups lanes by repository and shows how many lanes each project holds. Runs waiting without a lane stay with their project.

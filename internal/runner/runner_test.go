@@ -1470,3 +1470,58 @@ func TestDrivenProviderSlots(t *testing.T) {
 		t.Errorf("the slot was kept: %v %v", free, err)
 	}
 }
+
+const turnResult = `{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":91,"usage":{"input_tokens":5,"output_tokens":7},` +
+	`"modelUsage":{"claude-sonnet-x":{"inputTokens":5,"outputTokens":7}}}`
+
+func TestClaudeTurnLimit(t *testing.T) {
+	attempt := func(t *testing.T, stdout, stderr string, exit int, args ...string) Attempt {
+		t.Helper()
+		h := newHarness(t)
+		h.runner.Config.Agents = Agents{Runner: Claude, RunnerArgs: args}
+		h.fake("claude", fake{Exit: exit, Stdout: stdout, Stderr: stderr})
+		result := h.run(h.request())
+		if len(result.Attempts) != 1 {
+			t.Fatalf("attempts: %d", len(result.Attempts))
+		}
+		return result.Attempts[0]
+	}
+	compaction := `{"type":"system","subtype":"compact_boundary"}`
+	t.Run("AC1 a turn-limit result ends the attempt as a task failure", func(t *testing.T) {
+		for _, stdout := range []string{turnResult, `[` + compaction + `,` + turnResult + `]`} {
+			a := attempt(t, stdout, "warning: noise\nmore noise", 1, "--max-turns", "90")
+			equal(t, "class", string(a.Class)+" "+a.Detail, "task turn-limit")
+			equal(t, "turns", figure(a.Turns), "91")
+			equal(t, "limit", figure(a.TurnLimit), "90")
+			equal(t, "model", a.Model, "claude-sonnet-x")
+			equal(t, "tokens", figure(a.Usage.Tokens), "12")
+			equal(t, "cache reads unknown, not 0", figure(a.Usage.CacheReadTokens), "unknown")
+		}
+		equal(t, "--max-turns=N", figure(attempt(t, turnResult, "", 1, "--max-turns=90").TurnLimit), "90")
+		equal(t, "no flag, no limit", figure(attempt(t, turnResult, "", 1).TurnLimit), "unknown")
+	})
+	t.Run("AC2 anything else keeps its class", func(t *testing.T) {
+		result := func(fields string) string { return `{"type":"result",` + fields + `}` }
+		for name, test := range map[string]struct {
+			stdout, stderr, want string
+			exit                 int
+		}{
+			"exit 0":         {turnResult, "", "ok ", 0},
+			"timeout":        {turnResult, "pipeline-agent: reason=stage-timeout role=developer after_s=1\n", "task timeout", 124},
+			"quota in errors": {result(`"subtype":"error_max_turns","is_error":true,"errors":["Claude AI usage limit reached"]`), "", "provider quota", 1},
+			"other subtype":  {result(`"subtype":"error_during_execution","is_error":true,"num_turns":3`), "", "task ", 1},
+			"truncated":      {turnResult[:len(turnResult)-10], "", "task ", 1},
+			"prose only":     {result(`"subtype":"success","is_error":true,"result":"error_max_turns"`), "", "task ", 1},
+			"stderr only":    {"", turnResult, "task ", 1},
+			"not a result":   {`{"type":"system","subtype":"error_max_turns","is_error":true}`, "", "task ", 1},
+			"is_error false": {result(`"subtype":"error_max_turns","is_error":false`), "", "task ", 1},
+		} {
+			a := attempt(t, test.stdout, test.stderr, test.exit, "--max-turns", "90")
+			equal(t, name, string(a.Class)+" "+a.Detail, test.want)
+		}
+		for _, turns := range []string{`"91"`, `91.5`, `-1`} {
+			a := attempt(t, result(`"subtype":"error_max_turns","is_error":true,"num_turns":`+turns), "", 1)
+			equal(t, turns, string(a.Class)+" "+a.Detail+" "+figure(a.Turns), "task turn-limit unknown")
+		}
+	})
+}
