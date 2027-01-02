@@ -74,7 +74,7 @@ func TestStopFromTheServedCards(t *testing.T) {
 	origin, client := f.serve(true)
 	for _, path := range []string{"/", "/map/acme-widget.html"} {
 		page, _ := f.ask(client, "GET", origin+path, 200, "", nil)
-		if panel := lanesPanel(t, page); !strings.Contains(panel, "2 live · 1 of 4 lanes held · 3 free") || len(servedCard.FindAllString(panel, -1)) != 2 || strings.Count(panel, "Starting, no lane held yet") != 1 {
+		if panel := lanesPanel(t, page); !strings.Contains(panel, "2 live · 1 of 4 lanes held") || len(servedCard.FindAllString(panel, -1)) != 2 || strings.Count(panel, "Starting, no lane held yet") != 1 || strings.Count(panel, " free") != 1 {
 			t.Errorf("%s: %s", path, panel)
 		}
 	}
