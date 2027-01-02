@@ -328,18 +328,24 @@ func TestProviderNamesAndLinks(t *testing.T) {
 }
 
 func TestHeaderFitsAPhone(t *testing.T) {
-	// The tabs of an admin are 600 px in one row, so the row has to break, and its place in the header to shrink.
-	at := strings.Index(webui.MissionCSS, "header [data-piece=tabs]{flex:0 1 auto}header .tabs{flex-wrap:wrap}")
-	if at < 0 || at < strings.LastIndex(webui.MissionCSS, "header [data-piece]{flex:none}") {
-		t.Error("the tabs stay in one row")
-	}
-	// The menu of an account hangs at the edge of the page's header, wherever its button lands in a header of several rows.
-	for _, want := range []string{"header:has(.tx-who):not(.top){position:relative}", ".tx-who,.tx-who[open]{position:static;",
-		".tx-who .mc-pop{position:absolute;z-index:31;top:calc(100% + 8px);right:32px;margin:0;width:min(300px,calc(100vw - 32px))}"} {
-		if !strings.Contains(webui.AccessCSS, want) {
-			t.Error("no rule", want)
+	t.Run("AC2 keeps the phone header, its spacer and its account menu on the page", func(t *testing.T) {
+		// The tabs of an admin are 600 px in one row, so the row has to break, and its place in the header to shrink.
+		at := strings.Index(webui.MissionCSS, "header [data-piece=tabs]{flex:0 1 auto}header .tabs{flex-wrap:wrap}")
+		if at < 0 || at < strings.LastIndex(webui.MissionCSS, "header [data-piece]{flex:none}") {
+			t.Error("the tabs stay in one row")
 		}
-	}
+		// The menu of an account hangs at the edge of the page's header, wherever its button lands in a header of several rows.
+		for _, want := range []string{"header:has(.tx-who):not(.top){position:relative}", ".tx-who,.tx-who[open]{position:static;",
+			".tx-who .mc-pop{position:absolute;z-index:31;top:calc(100% + 8px);right:32px;margin:0;width:min(300px,calc(100vw - 32px))}"} {
+			if !strings.Contains(webui.AccessCSS, want) {
+				t.Error("no rule", want)
+			}
+		}
+		// Without a picker nothing grows, so the pill keeps the spacer that ends the row.
+		if !strings.Contains(webui.MissionCSS, "header:not(:has([data-piece=switcher])) .livepill{margin-left:auto}") {
+			t.Error("a header without a picker loses the spacer that ends its row")
+		}
+	})
 }
 
 // A closed menu has no boxes. Chromium lays the content of a closed <details> out all the same, against a box

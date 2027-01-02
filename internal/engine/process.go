@@ -36,6 +36,7 @@ type RunOptions struct {
 type RunResult struct {
 	Line                string
 	Failure             string // why a stage could not be run, in one word
+	Detail              string // a turn-limit failure's key=value facts, else ""
 	Exit, Passes, Issue int
 }
 
@@ -453,6 +454,7 @@ func (p *runProcess) finish(parent context.Context, e *Engine, r RunResult) {
 			p.point.WIP = "unsaved"
 		}
 		end.Saved = p.point.Kept == "1"
+		p.point.Detail = r.Detail
 		p.point.Result = control.HandoffResult(strings.TrimPrefix(line, "stop "), r.Exit, r.Failure, p.driver.Aborted())
 		p.checkpoint()
 	}

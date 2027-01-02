@@ -4,6 +4,12 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(qa): a `verify.targeted_commands` result is credited only to the criterion that names the `Tests:` file which produced it, so a passing `AC1` in another Go package or sibling file no longer reads as vacuous proof. Go results count only for top-level tests declared in that file, an unnamed id reported by several files is flagged, a build failure at the red commit reads `(red: compile-only)`. The reference documents a Go `verify.targeted_commands` entry.
+- fix(run): a claude stage that ends on Claude Code's `error_max_turns` result now stops as `dispatch-failed ... reason=turn-limit` with the reported turns, the `--max-turns` limit, runner, model, attempt and elapsed time, recorded in the stage events and `run --handoff` with the recovery step, instead of a bare `agent-failed rc=1`.
+- fix(qa): `talos criteria qa-run` no longer reports a criterion `weakened` when the red commit's test file fails at the head only because the base branch changed its shared setup or unrelated tests after the red commit; a genuinely loosened test is still flagged.
+- feat(dashboard): on phones, Fleet has a compact toolbar above the tabs. Open the account menu to change the theme.
+- feat(dashboard): Fleet groups lanes by repository and shows how many lanes each project holds. Runs waiting without a lane stay with their project.
+- fix(criteria): a `(covered: ...)` test title that holds a comma goes in backticks and is read as one name, alone or mixed with plain entries (an ambiguous quoting is refused), and a `(walk)` criterion is its own kind that red-check never flips and revise-spec never rewrites, so a replayed or walk-only finding no longer stops the run.
+- fix(qa): a QA stage can run `qa-run` again, such as the documented `--ack-changed` rerun, without `unsafe or unwritable results file`: each call publishes its own result in a private per-dispatch directory and the driver reads only the latest call's.
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29

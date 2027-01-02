@@ -159,7 +159,7 @@ func TestLanesShowLiveRunsOnly(t *testing.T) {
 	o := everything(t)
 	check := func(lanes string) {
 		t.Helper()
-		wants(t, lanes, 7, "7 live · 2 of 4 lanes held · 2 free",
+		wants(t, lanes, 7, "7 live · 2 of 4 lanes held",
 			"acme/repo · Review", "acme/repo · Build", "Fix round 1", "388K tokens", `data-state="working"`,
 			"Stop requested, ends after this stage",
 			"Starting, no lane held yet", ">40s<", "Waiting for CI, no lane held", "Waiting for a person, no lane held", "See Needs you",
@@ -217,7 +217,7 @@ func TestLanesShowLiveRunsOnly(t *testing.T) {
 	saved := o
 	saved.Live, saved.Writable = false, false
 	lanes = panel(t, Build(t.Context(), saved).Dashboard())
-	wants(t, lanes, 2, `<span class="mc-note">2 of 4 lanes held · 2 free</span>`)
+	wants(t, lanes, 2, `<span class="mc-note">2 of 4 lanes held</span>`)
 	lacks(t, lanes, "live", "data-state", "data-run", "Stop", "Starting")
 }
 
@@ -239,7 +239,7 @@ func TestOneCardPerRun(t *testing.T) {
 			holdLane(t, o, o.State, "a", o.Root+"-lane-7", "qa", 9, os.Getpid())
 			id := record(t, o, runSpec{id: "one", slug: o.Only, pid: os.Getpid(), issue: c.issue, worktree: o.Root + c.tree, stage: c.stage, live: true})
 			lanes := panel(t, Build(t.Context(), o).Dashboard())
-			wants(t, lanes, 1, "1 live · 1 of 4 lanes held · 3 free", `data-state="`+c.state+`"`, fmt.Sprintf(`data-run="%s" data-seen="%d:%s"`, id, c.issue, c.stage))
+			wants(t, lanes, 1, "1 live · 1 of 4 lanes held", `data-state="`+c.state+`"`, fmt.Sprintf(`data-run="%s" data-seen="%d:%s"`, id, c.issue, c.stage))
 		})
 	}
 	t.Run("two lanes of one process", func(t *testing.T) {
@@ -249,7 +249,7 @@ func TestOneCardPerRun(t *testing.T) {
 		holdLane(t, o, o.State, "b", o.Root+"-lane-8", "docs", 9, os.Getpid())
 		record(t, o, runSpec{id: "one", slug: o.Only, pid: os.Getpid(), issue: 9, worktree: o.Root + "-lane-8", stage: "docs", live: true})
 		lanes := panel(t, Build(t.Context(), o).Dashboard())
-		wants(t, lanes, 2, "2 live · 2 of 4 lanes held · 2 free")
+		wants(t, lanes, 2, "2 live · 2 of 4 lanes held")
 		if strings.Count(lanes, "data-run=") != 1 || strings.Index(lanes, "data-run=") < strings.Index(lanes, `data-lane="2"`) {
 			t.Error("the run is drawn twice, or on the other lane")
 		}
@@ -258,14 +258,37 @@ func TestOneCardPerRun(t *testing.T) {
 		o := fixture(t)
 		o.Writable = true
 		record(t, o, runSpec{id: "other", slug: "acme/other", pid: 2147480001, issue: 3, worktree: "/x", live: true})
-		wants(t, panel(t, Build(t.Context(), o).Dashboard()), 0, "0 live · 0 of 4 lanes held · 4 free")
+		wants(t, panel(t, Build(t.Context(), o).Dashboard()), 0, "0 live · 0 of 4 lanes held")
 		o.Entries, o.Only = map[string]Entry{o.Only: {Root: o.Root, File: "acme-repo.html"}}, ""
-		wants(t, panel(t, Build(t.Context(), o).Fleet("")), 1, "1 live · 0 of 4 lanes held · 4 free", "acme/other")
+		wants(t, panel(t, Build(t.Context(), o).Fleet("")), 1, "1 live · 0 of 4 lanes held", "acme/other")
 		o.Remote = true // a project that is not on the list is not named beyond this machine
 		page := Build(t.Context(), o).Fleet("")
-		wants(t, panel(t, page), 0, "0 live · 0 of 4 lanes held · 4 free")
+		wants(t, panel(t, page), 0, "0 live · 0 of 4 lanes held")
 		lacks(t, page, "acme/other")
 	})
+}
+
+func TestFleetGroupsLanesAndUnplacedRunsByRepository(t *testing.T) {
+	o := fixture(t)
+	o.Writable, o.Only, o.Root, o.State = true, "", "", ""
+	for i, slug := range []string{"west/api", "east/api", "west/api"} {
+		tree := fmt.Sprintf("/srv/lane-%d", i)
+		issue := 42 + i/2
+		o.Shared = append(o.Shared, SharedLane{Repo: slug, Worktree: tree, Issue: issue, Stage: "qa", PID: os.Getpid(),
+			StartedAt: "2026-12-07T11:40:00Z", UpdatedAt: "2026-12-07T11:59:00Z"})
+		record(t, o, runSpec{id: tree, slug: slug, pid: os.Getpid(), issue: issue, worktree: tree, stage: "qa", live: true})
+	}
+	record(t, o, runSpec{id: "waiting", slug: "east/api", pid: 2147480001, issue: 51, stage: "wait-ci", live: true})
+	lanes := panel(t, Build(t.Context(), o).Fleet(""))
+	before, rest, east := strings.Cut(lanes, `role="group" aria-label="east/api"`)
+	first, second, west := strings.Cut(rest, `role="group" aria-label="west/api"`)
+	if !east || !west || strings.Contains(before, "data-issue=") {
+		t.Fatal("expected separate east/api and west/api groups in name order")
+	}
+	wants(t, first, 2, "1 lane · 1 run without a lane", `data-run="`+runKey("/srv/lane-1")+`"`, `data-run="`+runKey("waiting")+`"`, `data-issue="51"`, "Waiting for CI")
+	lacks(t, first, "west/api", `data-lane="free"`)
+	wants(t, second, 2, "2 lanes", `data-run="`+runKey("/srv/lane-0")+`"`, `data-run="`+runKey("/srv/lane-2")+`"`, `data-lane="free"`)
+	lacks(t, second, "east/api")
 }
 
 func TestLaneNumbersAndFailures(t *testing.T) {
@@ -275,7 +298,7 @@ func TestLaneNumbersAndFailures(t *testing.T) {
 	holdLane(t, o, o.State, "a", o.Root+"-lane-1", "qa", 1, os.Getpid())
 	holdLane(t, o, o.State, "b", o.Root+"-lane-2", "nobody-knows", 2, os.Getpid())
 	lanes := panel(t, Build(t.Context(), o).Dashboard())
-	wants(t, lanes, 2, "2 live · 2 of 1 lanes held · 0 free", "Nobody knows", "Lane held, stage not confirmed")
+	wants(t, lanes, 2, "2 live · 2 of 1 lanes held", "Nobody knows", "Lane held, stage not confirmed")
 	lacks(t, lanes, "mc-lane-free")
 	if _, rest, _ := strings.Cut(lanes, `data-issue="2"`); strings.Contains(rest, `class="at"`) || !strings.Contains(rest, ">—<") {
 		t.Error("a stage that the project does not list has a place in it")
@@ -286,7 +309,7 @@ func TestLaneNumbersAndFailures(t *testing.T) {
 	o.Writable = true
 	record(t, o, runSpec{id: "starting", slug: o.Only, pid: 2147480001, issue: 4, live: true})
 	page := Build(t.Context(), o).Dashboard()
-	wants(t, panel(t, page), 1, "1 live · 0 of 4 lanes held · 4 free")
+	wants(t, panel(t, page), 1, "1 live · 0 of 4 lanes held")
 	wants(t, page, 1, "a run is going without a lane")
 
 	// A known reason keeps its own words, once, and a newer run takes it away.
@@ -304,4 +327,65 @@ func TestLaneNumbersAndFailures(t *testing.T) {
 	lanes = panel(t, Build(t.Context(), o).Dashboard())
 	lacks(t, lanes, "<b>#20 · acme/repo</b> · Failed")
 	wants(t, lanes, 1, "<b>#21 · acme/repo</b> · Failed", "and 1 more failed run<")
+}
+
+// The spec asks for each figure once and for every title to stay with the
+// repository it came from, whatever the slug looks like.
+func TestFiguresSpeakOnceAndTitlesStayTheirs(t *testing.T) {
+	t.Run("AC1 shows free capacity once", func(t *testing.T) {
+		o := fixture(t)
+		o.Writable = true
+		holdLane(t, o, o.State, "a", o.Root+"-lane-1", "qa", 19, os.Getpid())
+		record(t, o, runSpec{id: "one", slug: o.Only, pid: os.Getpid(), issue: 19, worktree: o.Root + "-lane-1", stage: "qa", live: true})
+		page := Build(t.Context(), o).Dashboard()
+		wants(t, page, 1, "<b>3 lanes free</b>", "1 live · 1 of 4 lanes held")
+		lacks(t, page, "· 3 free", ">3 free</em>")
+		if n := strings.Count(page, "lanes free</b>"); n != 1 {
+			t.Errorf("%d figures say a lane is free", n)
+		}
+	})
+	t.Run("AC1 names what a run without a lane waits for", func(t *testing.T) {
+		o := fixture(t)
+		o.Writable = true
+		for i, lane := range []string{"a", "b", "c"} {
+			tree := fmt.Sprintf("%s-lane-%d", o.Root, i+1)
+			holdLane(t, o, o.State, lane, tree, "qa", 20+i, os.Getpid())
+			record(t, o, runSpec{id: lane, slug: o.Only, pid: os.Getpid(), issue: 20 + i, worktree: tree, stage: "qa", live: true})
+		}
+		record(t, o, runSpec{id: "ci", slug: o.Only, pid: 2147480001, issue: 30, stage: "wait-ci", live: true})
+		page := Build(t.Context(), o).Dashboard()
+		wants(t, page, 4, "4 live · 3 of 4 lanes held", "3 lanes, 1 run without a lane", "Waiting for CI, no lane held", "<b>1 lane free</b>")
+		lacks(t, page, "1 starting")
+	})
+	t.Run("AC2 gives the header one lanes ratio that the phone keeps", func(t *testing.T) {
+		o := fixture(t)
+		o.Writable = true
+		holdLane(t, o, o.State, "a", o.Root+"-lane-1", "qa", 19, os.Getpid())
+		chip := Build(t.Context(), o).LanesChip()
+		for _, want := range []string{`data-piece="lanes-live"`, `<span class="lane-slash">/</span>4`, `<span class="wide-label"> lanes live</span>`} {
+			if strings.Count(chip, want) != 1 {
+				t.Errorf("the header chip lacks %q once: %s", want, chip)
+			}
+		}
+	})
+	t.Run("AC1 keeps each title with the repository it came from", func(t *testing.T) {
+		for i, c := range []struct{ slug, want, other string }{
+			{"acme/api.v1", "Dotted api", "Underscored api"},
+			{"acme/api_v1", "Underscored api", "Dotted api"},
+		} {
+			one := fixture(t)
+			one.Writable = true
+			meta := filepath.Join(filepath.Dir(one.Home), ".cache", "talos", "meta")
+			put(t, filepath.Join(meta, "acme%2Fapi%2Ev1.issue.42"), "Dotted api\n")
+			put(t, filepath.Join(meta, "acme%2Fapi_v1.issue.42"), "Underscored api\n")
+			one.Only = c.slug
+			name := fmt.Sprintf("title%d", i)
+			tree := one.Root + "-lane-" + name
+			holdLane(t, one, one.State, name, tree, "qa", 42, os.Getpid())
+			record(t, one, runSpec{id: name, slug: c.slug, pid: os.Getpid(), issue: 42, worktree: tree, stage: "qa", live: true})
+			page := Build(t.Context(), one).Dashboard()
+			wants(t, page, 1, "<b>#42</b>", "<span>"+c.want+"</span>")
+			lacks(t, page, "<span>"+c.other+"</span>")
+		}
+	})
 }

@@ -243,6 +243,9 @@ func (f *foreground) finish(s bookkeeping.Step) RunResult {
 		fmt.Fprintf(f.opt.Stderr, "dispatch-failed role=%s reason=%s\n", f.role, s.Failure)
 		r.Line, r.Exit = "reason=dispatch-failed role="+f.role, 1
 		r.Failure, _, _ = strings.Cut(s.Failure, " ")
+		if r.Failure == "turn-limit" {
+			r.Detail = turnLimitFacts(s.Failure)
+		}
 	case bookkeeping.StepStop:
 		r.Line, r.Exit = "stop "+s.Line, s.Exit
 	default:

@@ -274,7 +274,7 @@ func TestNoticeGoldens(t *testing.T) {
 		}
 	}
 	// The third message names its PR but not the title: the private cache has it.
-	w.file(filepath.Join(w.home, ".cache/talos/meta/acme_widget.pr.3"), "fix: guard null session\n")
+	w.file(filepath.Join(w.home, ".cache/talos/meta/acme%2Fwidget.pr.3"), "fix: guard null session\n")
 	for _, sink := range []string{"slack-bot", "discord-bot", "buzz"} {
 		scenario("thread "+sink+": root, reply, reply", func() {
 			w.run(sink, nil, "dispatched", "#7", "kickoff", "7")

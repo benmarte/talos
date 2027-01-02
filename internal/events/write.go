@@ -478,6 +478,11 @@ type Stage struct {
 	Effort *string
 	// AttemptIndex numbers the runner launches of one dispatch, from 1.
 	AttemptIndex int64
+	// Failure is the closed word of a failed launch's cause: only turn-limit,
+	// with Turns (the reported count) and TurnLimit (the configured
+	// --max-turns), each absent when unknown.
+	Failure          string
+	Turns, TurnLimit *int64
 	// CIPending marks a QA FAIL that only waits for checks.
 	CIPending bool
 }
@@ -545,6 +550,14 @@ func PostStage(s Stage, id Identity, at time.Time) Event {
 	} {
 		if v := figure(n); v != nil {
 			e[key] = v
+		}
+	}
+	if launch && s.Failure == "turn-limit" {
+		e["failure"] = s.Failure
+		for key, n := range map[string]*int64{"turns": s.Turns, "turn_limit": s.TurnLimit} {
+			if v := figure(n); v != nil {
+				e[key] = v
+			}
 		}
 	}
 	if s.Pool == "api" || s.Pool == "plan" {

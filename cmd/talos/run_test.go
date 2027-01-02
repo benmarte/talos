@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -213,6 +214,42 @@ func TestQAResultsArePrivateSinglePublication(t *testing.T) {
 	if redirected, err := realDirectory(alias, t.TempDir()); err == nil {
 		redirected.Close()
 		t.Fatal("followed scratch directory symlink")
+	}
+}
+
+func TestQAResultsPerCall(t *testing.T) {
+	t.Run("AC1 an acknowledgement rerun publishes its own result", qaSecondCall)
+}
+
+func qaSecondCall(t *testing.T) {
+	results := filepath.Join(t.TempDir(), "qa.results")
+	if err := os.Mkdir(results, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := &criteria.Engine{Dir: t.TempDir()}
+	calls := 0
+	runQA = func(_ context.Context, _ *criteria.Engine, req criteria.QARunRequest) criteria.QARun {
+		calls++
+		return criteria.QARun{Results: "AC1 run " + strconv.Itoa(calls) + " " + req.AckChanged + "\n"}
+	}
+	t.Cleanup(func() { runQA = func(ctx context.Context, c *criteria.Engine, req criteria.QARunRequest) criteria.QARun { return c.QARun(ctx, req) } })
+	args := []string{"qa-run", "7", "8"}
+	if r := qaWithResults(t.Context(), c, args, results); r.ExitCode != 0 {
+		t.Fatalf("first call: %+v", r)
+	}
+	first, err := os.ReadFile(filepath.Join(results, "result.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := qaWithResults(t.Context(), c, append(args, "--ack-changed", "fixed a wrong assertion"), results); r.ExitCode != 0 || strings.Contains(r.Stderr, "unsafe") {
+		t.Fatalf("AC1 second call refused: %+v", r)
+	}
+	second, err := os.ReadFile(filepath.Join(results, "result.2"))
+	if err != nil || !strings.Contains(string(second), "fixed a wrong assertion") {
+		t.Fatalf("AC1 second result: %q %v", second, err)
+	}
+	if again, _ := os.ReadFile(filepath.Join(results, "result.1")); string(again) != string(first) {
+		t.Fatalf("AC1 first result changed: %q", again)
 	}
 }
 

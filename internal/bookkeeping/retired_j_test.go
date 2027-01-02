@@ -600,6 +600,34 @@ func TestRetiredJ_FailedReviseSpecIsSpecUnusable(t *testing.T) {
 	}
 }
 
+func TestRetiredJ_ReviseSpecWalkAndReplay(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		revise    Check
+		wantPosts int
+	}{
+		{"AC10 a revised spec is posted and the run continues", Check{Code: 0, Out: "**PM spec:** revised by the driver after red-check: AC1 is (same)\n\nbody\n"}, 1},
+		{"AC10 nothing to revise posts no comment and continues", Check{Code: 6, Err: "revise-spec: nothing to revise\n"}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.say("pr-head", headA)
+			w.env.RedCheck = func(context.Context, int, string) (Check, error) {
+				return Check{Code: 1, Out: "kind-mismatch AC1 want=same\nkind-mismatch AC2 want=same\nkind-mismatch AC6 want=same\nred-check: MISMATCH 3\n"}, nil
+			}
+			w.env.ReviseSpec = func(context.Context, int, []byte) (Check, error) { return c.revise, nil }
+			s := w.keeper(t).Settle(context.Background(), StageRun{Role: "developer", Issue: 9}, Outcome{Verdict: "PR_OPENED", PR: 12},
+				Result{OK: true, Next: "reviewer"})
+			if strings.Contains(s.Line, "revise-failed") || strings.Contains(s.Line, "state-unavailable") {
+				t.Errorf("settled as %+v", s)
+			}
+			if w.calls("comment-issue") != c.wantPosts || w.calls("label-issue 9 --add pipeline:blocked") != 0 || w.calls("label-pr 12 --add pipeline:blocked") != 0 {
+				t.Errorf("calls %v, want %d posts and no blocked label", w.journal, c.wantPosts)
+			}
+		})
+	}
+}
+
 // test-review-findings-one-issue.sh AC2 and AC4 (#1637): a PRE-EXISTING: or
 // FOLLOW-UP: line in a review summary is plain text, not a channel: settling
 // the stage files no issue, comments on no issue, and ends exactly as the same

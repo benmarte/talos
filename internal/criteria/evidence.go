@@ -313,28 +313,37 @@ func scanLabel(name string, output []byte, whole map[string]bool) labelScan {
 	return scan
 }
 
-// coveredNames are the names a marker stands for: the whole text when it holds
-// no comma or a line matches it, else each comma-separated name.
-func coveredNames(marker string, output []byte) []string {
+// coveredNames are the names a marker stands for. A marker with a backtick is a
+// literal list read from the marker alone (ParseCoveredList); bad names an
+// ambiguous quoting, which is never proof. Without a backtick it is the whole
+// text when it holds no comma or a line matches it, else each comma-separated
+// name.
+func coveredNames(marker string, output []byte) (names []string, bad string) {
+	if names, bad = ParseCoveredList(marker); names != nil || bad != "" {
+		return names, bad
+	}
 	if !strings.Contains(marker, ",") || scanLabel(marker, output, nil).state() != "" {
-		return []string{marker}
+		return []string{marker}, ""
 	}
-	names := strings.Split(marker, ",")
+	names = strings.Split(marker, ",")
 	for i, n := range names {
-		names[i] = strings.Trim(n, " \t\n\v\f\r`")
+		names[i] = strings.Trim(n, coveredBlanks)
 	}
-	return names
+	return names, ""
 }
 
-// coveredState is the marker's state: pass, fail or "" for the whole text; for a
+// coveredState is the marker's state: pass, fail or "" for a single name; for a
 // list, pass only when every name passes, else the first fault with its name.
 func coveredState(marker string, output []byte) string {
-	whole := scanLabel(marker, output, nil).state()
-	if whole != "" || !strings.Contains(marker, ",") {
-		return whole
+	names, bad := coveredNames(marker, output)
+	if bad != "" {
+		return "ambiguous (" + bad + ")"
+	}
+	if len(names) == 1 {
+		return scanLabel(names[0], output, nil).state()
 	}
 	missing, seen := "", false
-	for _, name := range coveredNames(marker, output) {
+	for _, name := range names {
 		if name == "" {
 			continue
 		}
@@ -377,6 +386,7 @@ const (
 	VerdictAcked      Verdict = "weakened-ack"
 	VerdictFlaky      Verdict = "fail-flaky"
 	VerdictHandChecks Verdict = "prose"
+	VerdictWalk       Verdict = "walk"
 )
 
 // CriterionResult is one criterion's report line.
@@ -494,8 +504,12 @@ func BuildReport(in ReportInput) (Report, error) {
 			add(c, VerdictHandChecks, "prose hand-checked")
 			continue
 		}
+		if c.Kind == KindWalk {
+			add(c, VerdictWalk, "walk outstanding (browser evidence)")
+			continue
+		}
 		if c.Kind == KindCovered {
-			name := table.CoveredName(c.ID)
+			name := table.coveredMarker(c.ID)
 			h, f := coveredState(name, in.Head), ""
 			if in.HasFrozen {
 				f = coveredState(name, in.Frozen)
@@ -700,7 +714,11 @@ func (f frozenRun) unfinished() bool {
 				}
 			}
 		case KindCovered:
-			for _, name := range coveredNames(f.table.CoveredName(c.ID), f.head) {
+			names, bad := coveredNames(f.table.coveredMarker(c.ID), f.head)
+			if bad != "" {
+				continue // never proof: no name to look up in the frozen run
+			}
+			for _, name := range names {
 				atHead, atRed := scanLabel(name, f.frozen, whole), scanLabel(name, f.red, whole)
 				if atHead.state() != "" {
 					found = true
@@ -848,6 +866,7 @@ var (
 		`AC[0-9]+ ` + reGreen + ` \(red: (?:missing|compile-only)\)`,
 		`AC[0-9]+ guard green@head \(green at red@` + reRed + `\)`,
 		`AC[0-9]+ prose hand-checked`,
+		`AC[0-9]+ walk outstanding \(browser evidence\)`,
 		`AC[0-9]+ PASS same red@` + reRed + ` ` + reGreen,
 		`AC[0-9]+ PASS same ` + reGreen + ` \(red: missing\)`,
 		`AC[0-9]+ PASS covered green@head`,

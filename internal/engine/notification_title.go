@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/provider"
 )
 
@@ -160,7 +161,7 @@ func (e *Engine) titleFile(repo, kind, num string) string {
 	if !filepath.IsAbs(base) || !noticeSlug.MatchString(repo) || !discordID.MatchString(num) {
 		return ""
 	}
-	return filepath.Join(base, "talos", "meta", noticeCacheKey.ReplaceAllString(repo, "_")+"."+kind+"."+num)
+	return filepath.Join(base, "talos", "meta", control.TitleKey(repo)+"."+kind+"."+num)
 }
 
 func privateDir(dir string) bool {

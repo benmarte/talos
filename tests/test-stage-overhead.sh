@@ -79,7 +79,7 @@ budget developer 16000
 budget qa 12250
 budget reviewer 8650
 budget security 8100
-budget pm 6500
+budget pm 6750
 budget validator 4500
 budget docs 4750
 budget adversarial 8200

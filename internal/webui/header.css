@@ -1,0 +1,39 @@
+header .lane-slash{margin-inline:.6em}
+@media (max-width:700px){
+  header.top,header:has(>.mc-contents){gap:0 4px;padding:6px 8px 0}
+  header .wide-label,header [data-piece=meta],header #status:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  header .brand{order:-3;justify-content:center;width:44px;margin:0}
+  header .brand svg{width:32px;height:32px}
+  header [data-piece=switcher]{order:-2;flex:1 1 0;min-width:44px;max-width:22rem}
+  header [data-piece=switcher]>summary{display:flex;width:100%;min-width:0;box-sizing:border-box;padding:0 9px;gap:6px;justify-content:space-between;font:600 .875rem var(--sans)}
+  header [data-piece=switcher]>summary :is(b,.nm){min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit}
+  header [data-piece=switcher] .caret{flex:none}
+  header .livepill{order:-1;margin-left:auto;min-height:32px;padding:0 8px;gap:5px;white-space:nowrap}
+  header .livepill i{width:6px;height:6px}
+  header .lane-slash{margin:0}
+  header .tx-who>summary .tx-main{display:none}
+  header .tx-who .tx-face{width:36px;height:36px}
+  header .theme-menu,header .theme-menu[open]{position:relative;flex:none}
+  header .theme-menu summary{display:grid;place-items:center;list-style:none;width:44px;height:44px;color:var(--muted);cursor:pointer}
+  header .theme-menu .mc-pop{position:absolute;right:0;top:100%;margin:0;width:max-content;padding:6px}
+  header .mc-pop .themes{display:flex;justify-content:space-evenly}
+  header .mc-pop .themes>*{flex:1}
+
+  /* Keep Settings in the navigation landmark, but place its cog in the toolbar. */
+  header .tabs{display:contents}
+  header .tabs::before{content:"";order:1;flex:0 0 100%}
+  header:is(.top,:has(>.mc-contents)) .tabs .tab{order:2;position:relative;justify-content:center;flex:1 0 auto;padding:0 4px;min-height:44px;font-size:.875rem}
+  header:is(.top,:has(>.mc-contents)) .tabs :is([data-tab=global],[data-tab=settings]){order:0;flex:0 0 44px;padding:0}
+  header .tab svg{width:20px;height:20px}
+  header :is([data-piece=profile],[data-piece=saves-to],.mc-contents>.pill,.btn.mini){order:3;max-width:100%;min-width:0;overflow-wrap:anywhere}
+  header .mc-contents>.pill{flex:1 1 6rem}
+  header:not(:has([data-piece=switcher],.livepill)) .brand{margin-right:auto}
+}
+@media (max-width:350px){
+  header.top,header:has(>.mc-contents){column-gap:0;padding-inline:4px}
+  header [data-piece=switcher]>summary{padding-inline:6px;gap:4px}
+  header .livepill{margin-inline:4px;padding-inline:6px}
+  header .livepill i{display:none}
+  /* Without a picker nothing grows, so the pill keeps the spacer that ends the row. */
+  header:not(:has([data-piece=switcher])) .livepill{margin-left:auto}
+}

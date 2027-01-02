@@ -165,6 +165,80 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
     }
     await page.setViewport(WIDE);
   }
+  // The theme switch rides the breakpoint both ways: one control, in a menu on the phone, back in the
+  // header on the desktop, and the open menu stays on the screen at 320 and 361 too.
+  async function themeRoundTrip(name) {
+    for (const [size, box, phone] of [['320', { width: 320, height: 700 }, true], ['361', { width: 361, height: 780 }, true], ['phone', PHONE, true], ['desktop', WIDE, false], ['phone again', PHONE, true], ['desktop again', WIDE, false]]) {
+      await page.setViewport(box);
+      await sleep(200);
+      const got = await read((phone) => {
+        const themes = [...document.querySelectorAll('header [data-piece="theme"]')];
+        const account = document.querySelector('header .tx-who');
+        const own = document.querySelector('header .theme-menu');
+        const menu = own || account;
+        let rect = null, pop = null;
+        if (phone && menu && themes[0]) {
+          menu.open = true;  // a closed details renders nothing, so the switch must be measured open
+          const r = themes[0].getBoundingClientRect(), p = menu.querySelector('.mc-pop'), b = p ? p.getBoundingClientRect() : null;
+          rect = { width: r.width, right: r.right };
+          if (b) pop = { width: b.width, left: b.left, right: b.right };
+          menu.open = false;
+        } else if (themes[0]) {
+          const r = themes[0].getBoundingClientRect();
+          rect = { width: r.width, right: r.right };
+        }
+        return {
+          n: themes.length,
+          inMenu: themes.every((el) => !!el.closest('.mc-pop')),
+          inAccount: themes.every((el) => !!account && account.contains(el)),
+          ownMenu: !!own,
+          rect, pop,
+          wide: document.documentElement.clientWidth,
+        };
+      }, phone);
+      const at = `${name}, ${size}`;
+      expect(`${at}: the theme switch is one control`, got.n === 1, got);
+      if (phone) {
+        expect(`${at}: it sits in a menu on the phone`, got.inMenu && (got.inAccount || got.ownMenu), got);
+        expect(`${at}: the open menu keeps the switch and itself on the screen`, !!got.rect && got.rect.width > 0 && got.rect.right <= got.wide + 1 && !!got.pop && got.pop.width > 0 && got.pop.left >= -1 && got.pop.right <= got.wide + 1, got);
+      } else {
+        expect(`${at}: it leaves the menu on the desktop`, !got.inMenu && !got.ownMenu && !!got.rect && got.rect.width > 0 && got.rect.right <= got.wide + 1, got);
+      }
+    }
+    await page.setViewport(WIDE);
+  }
+  // The phone header as approved: one toolbar row (picker, compact live ratio, settings gear, and the
+  // account or the theme menu) with the tabs on a row of their own below it, and nothing past the edge.
+  async function headerRows(name) {
+    for (const [size, box] of [['320', { width: 320, height: 700 }], ['361', { width: 361, height: 780 }], ['390', { width: 390, height: 844 }]]) {
+      await page.setViewport(box);
+      await sleep(200);
+      const got = await read(() => {
+        const rect = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
+        const one = (q) => document.querySelector(q);
+        const pick = (q) => { const el = one(q); return el ? rect(el) : null; };
+        const pill = one('header .livepill');
+        const gear = one('header .tabs [data-tab=global], header .tabs [data-tab=settings]');
+        const tabs = [...document.querySelectorAll('header .tabs .tab')].filter((el) => el !== gear).map(rect).filter((r) => r.w > 0 && r.h > 0);
+        const text = pill ? (() => { const c = pill.cloneNode(true); c.querySelectorAll('.wide-label').forEach((w) => w.remove()); return c.textContent; })() : '';
+        return { vw: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth,
+          picker: pick('header [data-piece=switcher] > summary'), pill: pill && rect(pill), pillText: text, gear: gear && rect(gear),
+          who: pick('header .tx-who > summary') || pick('header .theme-menu > summary'), tabs };
+      });
+      const at = `${name}, ${size}`;
+      const row = [got.picker, got.pill, got.gear, got.who];
+      const there = row.every((r) => r && r.w > 0 && r.h > 0) && got.tabs.length > 0;
+      expect(`${at}: picker, live ratio, gear, account or theme menu and tabs are all there`, there, got);
+      if (!there) continue;
+      const bottom = Math.max(...row.map((r) => r.b)), mid = (r) => (r.t + r.b) / 2;
+      expect(`${at}: picker, live ratio, gear and account or theme menu share the top row`, row.every((r) => Math.abs(mid(r) - mid(row[0])) <= 6), row);
+      expect(`${at}: the live ratio is the compact one`, /^\d+\/\d+$/.test(got.pillText.replace(/\s/g, '')), got.pillText);
+      expect(`${at}: the tabs sit below that row`, got.tabs.every((t) => t.t >= bottom - 1), { bottom, tabs: got.tabs });
+      expect(`${at}: the gear comes after the picker and the ratio`, got.gear.l >= got.picker.r - 1 && got.gear.l >= got.pill.r - 1, got);
+      expect(`${at}: nothing is cut off or wider than the screen`, got.scroll <= got.vw + 1 && [...row, ...got.tabs].every((r) => r.l >= -1 && r.r <= got.vw + 1), got);
+    }
+    await page.setViewport(WIDE);
+  }
   // The settings have tables that scroll inside a box of their own. The page around them does not.
   async function lookAround(name) {
     for (const [size, box] of [['wide', WIDE], ['phone', PHONE]]) {
@@ -321,6 +395,8 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       expect('the local Fleet has no sign out', await count('form[action="/signout"]') === 0);
       await look('local-fleet');
       await menus('local-fleet');
+      await themeRoundTrip('local-fleet');
+      await headerRows('local-fleet');
       await open('/global', local);
       expect('the global settings have Users & access', /Who can sign in/.test(await text()));
       await lookAround('local-global');
@@ -405,6 +481,8 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       await look('admin-fleet');
       await hierarchy('admin-fleet', true);
       await menus('admin-fleet');
+      await themeRoundTrip('admin-fleet');
+      await headerRows('admin-fleet');
       for (const [name, path] of [['admin-project', '/map/acme-widget.html'], ['admin-account', '/account'], ['admin-preview', '/access/preview']]) {
         await open(path);
         await look(name);

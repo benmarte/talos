@@ -114,6 +114,10 @@ func (l *stageLog) attempt(a runner.Attempt, final *runner.Result) {
 		ReportedModel: a.ReportedModel, ReportedModels: int64(a.ReportedModels), PromptBytes: a.PromptBytes,
 		Tokens: a.Usage.Tokens, ToolUses: a.Usage.ToolUses, InputTokens: a.Usage.InputTokens,
 		OutputTokens: a.Usage.OutputTokens, CacheWriteTokens: a.Usage.CacheWriteTokens, CacheReadTokens: a.Usage.CacheReadTokens}
+	if a.Detail == "turn-limit" {
+		s.Failure, s.Turns, s.TurnLimit = a.Detail, a.Turns, a.TurnLimit
+		s.DurationS = events.Count(max(1, int64(a.Elapsed/time.Second)))
+	}
 	if final != nil {
 		s.Event = "stage_complete"
 		s.DurationS = events.Count(max(1, int64(final.Elapsed/time.Second)))
@@ -209,7 +213,7 @@ func (l *stageLog) observe(event runner.Event) {
 		if a.Canceled || l.ctx.Err() != nil {
 			row, err := events.StageInterrupted(events.Interrupted{Role: l.req.Role, Issue: int64(l.req.Issue), PR: l.pr(),
 				AttemptIndex: int64(a.Index), Runner: string(a.Runner), DurationS: events.Count(int64(a.Elapsed / time.Second)),
-				PromptBytes: a.PromptBytes, WritesFile: event.WritesFile, QAResultsFile: envValue(l.env, "TALOS_QA_RESULTS")}, l.identity(), time.Now())
+				PromptBytes: a.PromptBytes, WritesFile: event.WritesFile, QAResultsFile: latestQAResultOf(envValue(l.env, "TALOS_QA_RESULTS"))}, l.identity(), time.Now())
 			if err == nil {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 2*time.Second)
 				defer cancel()
@@ -624,4 +628,14 @@ func (l *stageLog) finish() error {
 		return &prompt.Stop{Reason: "observer-error", Code: 1}
 	}
 	return l.ctx.Err()
+}
+
+// latestQAResultOf names the newest qa-run call's result in the results
+// directory, or "" when there is none.
+func latestQAResultOf(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	name, _ := latestQAResult(dir)
+	return name
 }

@@ -73,7 +73,6 @@ func (p *Project) setting(key string) string {
 }
 
 var scp = regexp.MustCompile(`^(?:[^/@:]+@)?([A-Za-z0-9.-]+):([^/].*)$`)
-var titleUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 // Never propagate userinfo, query strings or the SSH port into a slug, a
 // title-cache path, a registry field or the HTML. Keep escaped path segments
@@ -137,11 +136,7 @@ func (p *Project) locate(raw string) error {
 	if !validSlug(p.slug) {
 		return errors.New("map: no repository slug")
 	}
-	key := repo
-	if strings.Count(key, "/") != 1 {
-		key = strings.Join(parts[max(0, len(parts)-2):], "/")
-	}
-	p.titleKey = titleUnsafe.ReplaceAllString(cmp.Or(key, "cwd"), "_")
+	p.titleKey = control.TitleKey(p.slug)
 	switch provider {
 	case "github":
 		base := "https://" + cmp.Or(host, "github.com") + "/" + p.slug

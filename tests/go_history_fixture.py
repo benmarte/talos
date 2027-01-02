@@ -123,7 +123,8 @@ def fill(box, now):
     title = box / 'run/talos/meta'
     for i in range(64):
         issue, start, slug = 400 + i, now - 1800 * (i + 1) - 3600, 'acme/idle' if i % 4 == 1 else 'acme/widget'
-        parity.put(title / f'{slug.replace("/", "_")}.issue.{issue}', TITLES[i % 5] + (' <img src=x onerror=alert(1)>' if i == 2 else '') + '\n')
+        for key in (slug.replace('/', '_'), slug.replace('/', '%2F')):  # the release layout and the full-slug key
+            parity.put(title / f'{key}.issue.{issue}', TITLES[i % 5] + (' <img src=x onerror=alert(1)>' if i == 2 else '') + '\n')
         kind, pr, rows = i % 8, 500 + i, []
         rows += stage('planner', 5, 175, '1-1') + stage('developer', 200, 1020, '1-2', pr, 'PR_OPENED') + stage('qa', 1230, 360, '1-3', pr, 'FAIL')
         rows += stage('developer', 1600, 300, '1-4', pr, 'PASS') + stage('qa', 1910, 120, '1-5', pr, 'PASS') + stage('reviewer', 2040, 300, '1-6', pr, 'APPROVED')

@@ -297,6 +297,11 @@ func runCriteria(ctx context.Context, c *criteria.Engine, args []string, stdin *
 	return result.ExitCode
 }
 
+// runQA is the test seam for the one qa-run a call makes.
+var runQA = func(ctx context.Context, c *criteria.Engine, req criteria.QARunRequest) criteria.QARun {
+	return c.QARun(ctx, req)
+}
+
 // Verb projects QARun onto its transcript. When a driver needs the raw lines,
 // keep the typed result from the same invocation, never re-run a test command.
 func qaWithResults(ctx context.Context, c *criteria.Engine, args []string, path string) criteria.Transcript {
@@ -325,26 +330,30 @@ func qaWithResults(ctx context.Context, c *criteria.Engine, args []string, path 
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(c.Dir, path)
 	}
-	root, err := realDirectory(filepath.Dir(path), c.Dir)
+	// TALOS_QA_RESULTS names a private per-dispatch directory. Each call
+	// claims the next number before any test runs and publishes only to the
+	// result file of that claim, so a second call never meets the first's file.
+	root, err := realDirectory(path, c.Dir)
 	if err != nil {
 		return refuse
 	}
 	defer root.Close()
-	name := filepath.Base(path)
 	// Pin a private scratch directory before the PR's own commands run.
 	// No pre-existing file (including a link or stale result) is overwritten.
 	info, err := root.Stat(".")
 	if err != nil || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return refuse
 	}
-	if _, err := root.Lstat(name); !os.IsNotExist(err) {
+	call, err := claimQACall(root)
+	if err != nil {
 		return refuse
 	}
-	r := c.QARun(ctx, req)
+	result := filepath.Join(path, "result."+strconv.Itoa(call))
+	r := runQA(ctx, c, req)
 	if r.Results != "" {
 		// Tests can move the directory or relax its permissions. Don't
 		// report a verdict whose driver would consume a different file.
-		reopened, err := realDirectory(filepath.Dir(path), c.Dir)
+		reopened, err := realDirectory(path, c.Dir)
 		if err != nil {
 			return refuse
 		}
@@ -353,11 +362,43 @@ func qaWithResults(ctx context.Context, c *criteria.Engine, args []string, path 
 		if err != nil || !os.SameFile(info, current) || current.Mode().Perm()&0077 != 0 || current.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 			return refuse
 		}
-		if err := publishQAResults(root, path, r.Results); err != nil {
+		if err := publishQAResults(root, result, r.Results); err != nil {
 			return refuse
 		}
 	}
 	return r.Transcript
+}
+
+// claimQACall reserves the next call number with an exclusive, link-refusing
+// create. It runs before any test, so a killed call still counts as the latest.
+func claimQACall(root *os.Root) (int, error) {
+	for range 64 {
+		dir, err := root.Open(".")
+		if err != nil {
+			return 0, err
+		}
+		names, err := dir.Readdirnames(-1)
+		dir.Close()
+		if err != nil {
+			return 0, err
+		}
+		next := 1
+		for _, name := range names {
+			if n, ok := strings.CutPrefix(name, "call."); ok {
+				if v, err := strconv.Atoi(n); err == nil && v >= next {
+					next = v + 1
+				}
+			}
+		}
+		f, err := root.OpenFile("call."+strconv.Itoa(next), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+		if err == nil {
+			return next, f.Close()
+		}
+		if !os.IsExist(err) {
+			return 0, err
+		}
+	}
+	return 0, os.ErrExist
 }
 
 // Link the finished file, not an open writer. Unlike rename this fails if

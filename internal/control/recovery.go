@@ -163,6 +163,27 @@ func manyOr(named, words []string) string {
 	return strings.Join(words, "/")
 }
 
+// TitleKey is the one filename key every title-cache reader and writer agrees
+// on for a repository slug: every byte outside [A-Za-z0-9_-] is percent
+// encoded, so slugs a plain substitution would merge (acme/api.v1 with
+// acme/api_v1) stay distinct, a nested slug keeps every component, and the
+// key is safe as a file name.
+func TitleKey(slug string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(slug))
+	for i := 0; i < len(slug); i++ {
+		if c := slug[i]; (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[slug[i]>>4])
+		b.WriteByte(hex[slug[i]&0xF])
+	}
+	return b.String()
+}
+
 func pathWords(path string) []string {
 	return strings.FieldsFunc(path, func(char rune) bool { return char == '/' })
 }
@@ -932,6 +953,8 @@ var (
 
 	birthWord   = regexp.MustCompile(`^[0-9A-Za-z-]{0,120}$`)
 	modeWord    = regexp.MustCompile(`^(?:issue|refill|queue)$`)
+	// detailWord is the facts of a turn-limit failure: known keys only.
+	detailWord = regexp.MustCompile(`^(?:(?:rc|runner|model|attempt|elapsed_s|turns|limit)=[A-Za-z0-9._:-]{1,100}(?: |$)){0,8}$`)
 	runWord     = regexp.MustCompile(`^(?:[0-9a-f]{32})?$`)
 	resultWord  = regexp.MustCompile(`^(?:(?:ok|failed):[a-z][a-z0-9-]{0,79}|stop-requested|aborted|interrupted)?$`)
 	hostWord    = regexp.MustCompile(`^([0-9A-Za-z.-]{1,64})(?: |$)`)
@@ -979,6 +1002,7 @@ type Checkpoint struct {
 	Kept    string // "1" a ref holds saved work of the issue, "0" none does, "" not told
 	Parked  *Parked
 	Result  string // see HandoffResult; "" while the run goes on
+	Detail  string // the key=value facts of a turn-limit failure, see detailWord; "" otherwise
 }
 
 // Parked is an issue that a run left for later. Saved is nil when it is not told.
@@ -1009,6 +1033,7 @@ type handRecord struct {
 	time                   int64
 	refill                 []int
 	result                 string
+	detail                 string
 }
 
 // HandoffResult is the result code of a run's end for the status file: the reason
@@ -1263,6 +1288,7 @@ func (h Handoff) Put(c Checkpoint) error {
 			rec.run = c.Run
 		}
 		rec.settled, rec.time, rec.result = c.Settled, time.Now().Unix(), c.Result
+		rec.detail = c.Detail
 		rec.refill = append([]int(nil), c.Refill...)
 		if wrong := rec.wrong(); wrong != "" {
 			return nil, &refusal{"unusable field " + wrong, ErrInvalid}
@@ -1382,6 +1408,7 @@ func (r *handRecord) wrong() string {
 		{"wip", work},
 		{"time", r.time >= 0 && r.time < 100000000000},
 		{"result", resultWord.MatchString(r.result)},
+		{"detail", detailWord.MatchString(r.detail)},
 	} {
 		if !field.good {
 			return field.name
@@ -1405,6 +1432,9 @@ func encodeHand(records []handRecord) string {
 			{"detach", r.detach}, {"run", r.run}, {"issue", int64(r.issue)}, {"pr", int64(r.pr)}, {"stage", r.stage},
 			{"lane", r.lane}, {"tree", r.tree}, {"wip", r.wip}, {"parked", parked}, {"settled", r.settled},
 			{"time", r.time}, {"refill", refill}, {"result", r.result}}
+		if r.detail != "" {
+			rows[i] = append(rows[i].(object), member{"detail", r.detail})
+		}
 	}
 	return pythonJSON(rows)
 }
@@ -1453,6 +1483,11 @@ func decodeHand(fields object) (handRecord, bool) {
 		detach: flag("detach"), run: word("run"), issue: count(take("issue")), pr: count(take("pr")),
 		stage: word("stage"), lane: word("lane"), tree: word("tree"), wip: word("wip"), settled: flag("settled"),
 		time: whole(take("time")), result: word("result")}
+	for _, field := range fields { // optional: only a turn-limit failure has it
+		if field.key == "detail" {
+			r.detail = word("detail")
+		}
+	}
 	for _, item := range list("refill") {
 		r.refill = append(r.refill, count(item))
 	}
@@ -1712,6 +1747,32 @@ func (r *handRecord) inspect() []string {
 	return out
 }
 
+// turnLimit says what a stage that used every turn it was allowed reported, and
+// what to do. Talos never raises the limit by itself.
+func (r *handRecord) turnLimit() []string {
+	facts := map[string]string{}
+	for _, word := range strings.Fields(r.detail) {
+		key, value, _ := strings.Cut(word, "=")
+		facts[key] = value
+	}
+	or := func(key string) string {
+		if facts[key] == "" {
+			return "unknown"
+		}
+		return facts[key]
+	}
+	limit := "not set in the runner's args"
+	if facts["limit"] != "" {
+		limit = "limit " + facts["limit"]
+	}
+	return []string{
+		fmt.Sprintf("- Turn limit: %s turns reported, %s; runner %s, model %s, attempt %s, %s s",
+			or("turns"), limit, or("runner"), or("model"), or("attempt"), or("elapsed_s")),
+		"- Next action: the stage used every turn it was allowed. Raise `--max-turns` in that runner's profile args" +
+			" or narrow the issue, then run `talos run` again. Talos never raises it by itself.",
+	}
+}
+
 // entry is one run of the page. Paths and commands are indented code, so nothing
 // in them is read as markup.
 func (h Handoff) entry(r *handRecord) []string {
@@ -1731,6 +1792,9 @@ func (h Handoff) entry(r *handRecord) []string {
 		"- Last seen: stage " + r.stage + pr + ", " + clockText(r.time)}
 	if r.result != "" {
 		out = append(out, "- Stopped: "+strings.NewReplacer("ok:", "normally, reason ", ":", ", reason ").Replace(r.result))
+	}
+	if r.result == "failed:turn-limit" {
+		out = append(out, r.turnLimit()...)
 	}
 	out = append(out, "- Unfinished work: "+handoffWork[r.wip])
 	if r.mode == "refill" {

@@ -127,8 +127,11 @@ const (
 	ExitNoRunner    = 3
 	ExitSpec        = 4
 	ExitEnvironment = 5
-	ExitNoSlot      = 76
-	exitCancelled   = 130
+	// ExitNothingToRevise is revise-spec finding every finding already applied or
+	// aimed at a walk: no revised spec, and nothing wrong.
+	ExitNothingToRevise = 6
+	ExitNoSlot          = 76
+	exitCancelled       = 130
 )
 
 var configDefaults = map[string]string{
@@ -1440,9 +1443,12 @@ func (q *qaRun) body(torn bool) int {
 	prose := table.Count(KindProse)
 	if !q.spec.Tests.Found() {
 		for _, c := range table.Criteria {
-			q.say("%s prose hand-checked", c.ID)
-			q.result.Report.Criteria = append(q.result.Report.Criteria,
-				CriterionResult{c.ID, c.Kind, VerdictHandChecks, c.ID + " prose hand-checked"})
+			v, line := VerdictHandChecks, c.ID+" prose hand-checked"
+			if c.Kind == KindWalk {
+				v, line = VerdictWalk, c.ID+" walk outstanding (browser evidence)"
+			}
+			q.say("%s", line)
+			q.result.Report.Criteria = append(q.result.Report.Criteria, CriterionResult{c.ID, c.Kind, v, line})
 		}
 		q.unverifiable(prose)
 		q.verdict("PASS", "prose only")
@@ -1721,6 +1727,9 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 		}
 	}
 	if swapped {
+		for _, p := range changed {
+			q.rebaseFrozen(p)
+		}
 		q.arm(q.red)
 		q.outputs["frozen"], frozenStatus = q.runTests(changed)
 		q.disarm()
@@ -1736,6 +1745,53 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 		return stop(q.failRun("could not check out the red commit's test files for the frozen run"))
 	}
 	return note, changed, frozenStatus, redOfFrozen, 0, true
+}
+
+// rebaseFrozen brings the base branch's own changes to a test file into the
+// red commit's copy already checked out for the frozen run: a three-way merge
+// of the red commit's parent text (where the red copy forked from the base),
+// the red copy and the merge-base's text (the base the head has absorbed).
+// Without it a shared setup the base changed after the red commit fails the red
+// copy at the head and the criterion reads as weakened. Only drift the head
+// already holds comes in, so a branch behind the base gains nothing it lacks,
+// and the criterion's own test stays as the red commit wrote it, so a loosening
+// still shows. A file the merge cannot settle is left as the red commit wrote it.
+func (q *qaRun) rebaseFrozen(path string) {
+	// The base is the red commit's own parent, never a correction's parent
+	// (redRev): that one already holds the red commit's tests.
+	rev := q.red
+	if q.mergeBase == "" || q.redTests != "" || rev == "" || !q.exists(q.mergeBase, path) || !q.exists(rev+"^", path) {
+		return
+	}
+	ours, err := os.ReadFile(filepath.Join(q.top, path))
+	if err != nil {
+		return
+	}
+	base := q.git("show", rev+"^:"+path).Stdout
+	theirs := q.git("show", q.mergeBase+":"+path).Stdout
+	if bytes.Equal(base, theirs) {
+		return
+	}
+	dir, err := os.MkdirTemp(q.TempDir, "talos-drift.")
+	if err != nil || dir == "" {
+		return
+	}
+	defer os.RemoveAll(dir)
+	files := []struct {
+		name string
+		text []byte
+	}{{"ours", ours}, {"base", base}, {"theirs", theirs}}
+	args := []string{"merge-file", "-p"}
+	for _, f := range files {
+		file := filepath.Join(dir, f.name)
+		if os.WriteFile(file, f.text, 0o600) != nil {
+			return
+		}
+		args = append(args, file)
+	}
+	if res := q.git(args...); res.ExitCode == 0 {
+		_ = os.WriteFile(filepath.Join(q.top, path), res.Stdout, 0o644)
+	}
 }
 
 // judgement is everything the runs left to judge.

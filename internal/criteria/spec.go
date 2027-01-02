@@ -27,8 +27,10 @@ import (
 // Kind is how a criterion is proven.
 type Kind string
 
-// The four kinds a criterion's marker can name. An unmarked criterion is KindTest.
+// The kinds a criterion's marker can name. An unmarked criterion is KindTest.
+// A walk criterion is proven by QA's browser evidence, never by a test state.
 const (
+	KindWalk    Kind = "walk"
 	KindTest    Kind = "test"
 	KindSame    Kind = "same"
 	KindCovered Kind = "covered"
@@ -63,7 +65,7 @@ const wordClass = `\p{L}\p{N}_`
 var (
 	boxRe  = regexp.MustCompile(`^[ \t]*[-*][ \t]+\[[ xX]\][ \t]+`)
 	itemRe = regexp.MustCompile("^[ \\t]*[-*][ \\t]+\\[[ xX]\\][ \\t]+[*`]*(AC[0-9]+)")
-	markRe = regexp.MustCompile(`\((?:(test|prose|same)[:)]|(covered):)`)
+	markRe = regexp.MustCompile(`\((?:(test|prose|same|walk)[:)]|(covered):)`)
 	leadRe = regexp.MustCompile("^(?:[*`]*AC[0-9]+[*`]*[:.]?[ \\t]*)?")
 	tickRe = regexp.MustCompile("`[^`]*`")
 )
@@ -316,6 +318,68 @@ func (t Table) CoveredName(id string) string {
 		return pyStrip(strings.Trim(pyStrip(name[from:]), "`"))
 	}
 	return ""
+}
+
+// coveredMarker is the text of the id's (covered: ...) marker, backticks kept.
+func (t Table) coveredMarker(id string) string {
+	for _, c := range t.Criteria {
+		if c.ID != id || c.Kind != KindCovered {
+			continue
+		}
+		name := t.lines[c.Line]
+		if c.End > 0 {
+			name = name[:c.End-1]
+		}
+		from := c.Start + len("(covered:")
+		if from > len(name) {
+			from = len(name)
+		}
+		return pyStrip(name[from:])
+	}
+	return ""
+}
+
+const coveredBlanks = " \t\n\v\f\r"
+
+// ParseCoveredList reads a covered marker's text as a list of names. An entry
+// that starts with a backtick is one literal title, commas included; a plain
+// entry runs to the next comma and may hold balanced inline backticks. bad is
+// non-empty when a backticked entry, wherever it sits, is ambiguous: an
+// unbalanced or empty pair, or text after the closing backtick before the next
+// comma. A marker with no backticked entry keeps the legacy whole-text or
+// comma-split reading, which the caller applies (nil, "").
+func ParseCoveredList(marker string) (names []string, bad string) {
+	quoted := false
+	rest := marker
+	for {
+		rest = strings.TrimLeft(rest, coveredBlanks)
+		var name string
+		if strings.HasPrefix(rest, "`") {
+			quoted = true
+			end := strings.IndexByte(rest[1:], '`')
+			if end < 1 {
+				return nil, "unbalanced or empty backticks"
+			}
+			name, rest = rest[1:1+end], strings.TrimLeft(rest[end+2:], coveredBlanks)
+			if rest != "" && rest[0] != ',' {
+				return nil, "text after a backticked title"
+			}
+		} else {
+			end := strings.IndexByte(rest, ',')
+			if end < 0 {
+				end = len(rest)
+			}
+			name, rest = strings.Trim(rest[:end], coveredBlanks), rest[end:]
+		}
+		names = append(names, name)
+		if rest == "" {
+			if !quoted {
+				return nil, ""
+			}
+			return names, ""
+		}
+		rest = rest[1:]
+	}
 }
 
 // IDs is the `ids` verb's output, one `AC<n> <kind>` line per criterion.
@@ -704,6 +768,7 @@ const (
 	SlugTestsLineMissing   = "tests-line-missing"
 	SlugTestsLineOpen      = "tests-line-open"
 	SlugCriterionMultiFile = "criterion-multi-file"
+	SlugCoveredAmbiguous   = "covered-ambiguous"
 	SlugCriteriaMissing    = "criteria-missing"
 )
 
@@ -740,6 +805,8 @@ func (r SpecCheckResult) Comment() string {
 	switch r.Slug {
 	case SlugCriterionMultiFile:
 		how = "A criterion spanning test files stops red-check after a developer round, so no developer work has started. Each `(test)` or `(same)` criterion names exactly one test file, in its text and in any line that names only its id: split a behaviour that spans files into one criterion per file."
+	case SlugCoveredAmbiguous:
+		how = "A `(covered: ...)` marker must name each test unambiguously, so no developer work has started. Put a title that holds a comma in backticks, one pair per title, and separate entries with commas. Balance the backticks and put no text between a closing backtick and the next comma."
 	case SlugCriteriaMissing:
 		how = "QA reads criteria only from checklist lines, so no developer work has started. A plain bullet is not one: each criterion line starts `- [ ] `, then its id and marker, as in `- [ ] AC1 (test) <criterion>`, `- [ ] AC2 (same: <why>) <criterion>` or `- [ ] AC3 (prose: <why>) <criterion>`."
 	}
@@ -760,6 +827,14 @@ func SpecCheck(spec []byte) SpecCheckResult {
 	table := ParseCriteria(spec)
 	if len(table.Criteria) == 0 {
 		return refused(SlugCriteriaMissing, "%s", "no criteria checklist (write each criterion as `- [ ] AC1 (test) <criterion>`)")
+	}
+	for _, c := range table.Criteria {
+		if c.Kind != KindCovered {
+			continue
+		}
+		if _, bad := ParseCoveredList(table.coveredMarker(c.ID)); bad != "" {
+			return refused(SlugCoveredAmbiguous, "%s: ambiguous covered marker (%s); put a title that holds a comma in backticks, one pair per title", c.ID, bad)
+		}
 	}
 	n := table.Count(KindTest, KindSame, KindCovered)
 	if n > 0 && tests.Open != "" {
@@ -1116,7 +1191,9 @@ const (
 
 // ReviseSpec is the spec with each finding's kind marker flipped, led by the
 // line saying the driver revised it. Every other byte is unchanged. A finding
-// that names no flippable criterion is an error and nothing is applied.
+// that names no flippable criterion is an error and nothing is applied. A
+// finding for a walk criterion, or for a criterion already of the wanted kind,
+// is stale: when nothing is left to revise the result is "" with no error.
 func ReviseSpec(spec string, findings []KindMismatch) (string, error) {
 	if len(findings) == 0 {
 		return "", errors.New("revise-spec: no finding to apply")
@@ -1128,9 +1205,16 @@ func ReviseSpec(spec string, findings []KindMismatch) (string, error) {
 	lines := strings.Split(spec, "\n")
 	table := parseCriteria(lines)
 	done := map[string]bool{}
+	// A stale finding is no work: a walk is never flipped, and a criterion
+	// already of the wanted kind was revised by an earlier pass.
+	settled := map[string]bool{}
 	for _, c := range table.Criteria {
 		kind, wanted := want[c.ID]
-		if !wanted || done[c.ID] {
+		if !wanted || done[c.ID] || settled[c.ID] {
+			continue
+		}
+		if c.Kind == KindWalk || c.Kind == kind && c.Start >= 0 {
+			settled[c.ID] = true
 			continue
 		}
 		line := lines[c.Line]
@@ -1157,6 +1241,7 @@ func ReviseSpec(spec string, findings []KindMismatch) (string, error) {
 	var missed, why []string
 	for _, f := range findings {
 		switch {
+		case settled[f.ID] && !done[f.ID]:
 		case !done[f.ID]:
 			missed = append(missed, f.ID)
 		case f.Want == KindSame:
@@ -1167,6 +1252,9 @@ func ReviseSpec(spec string, findings []KindMismatch) (string, error) {
 	}
 	if len(missed) > 0 {
 		return "", errors.New("revise-spec: not a flippable criterion line: " + strings.Join(missed, " "))
+	}
+	if len(why) == 0 {
+		return "", nil
 	}
 	text := strings.Join(lines, "\n")
 	note := pmLead + " revised by the driver after red-check: " + strings.Join(why, ", ") + "\n\n"
