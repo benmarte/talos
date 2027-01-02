@@ -897,6 +897,33 @@ func TestHandoffKeepsWhatMatters(t *testing.T) {
 	}
 }
 
+func TestHandoffNamesTurnLimit(t *testing.T) {
+	t.Run("AC5 the handoff names the turn limit and its next action", func(t *testing.T) {
+		h := Handoff{Dir: t.TempDir(), Program: []string{"talos", "run"}}
+		put(t, h, Checkpoint{Since: 1, Issue: 7, Stage: "developer", WIP: "clean", Result: "failed:turn-limit",
+			Detail: "rc=1 runner=claude model=m-1 attempt=2 elapsed_s=12 turns=91 limit=90"})
+		put(t, h, Checkpoint{Since: 2, Issue: 8, Stage: "developer", WIP: "clean", Result: "failed:agent-failed"})
+		text, err := h.Show()
+		must(t, err)
+		for _, want := range []string{"- Stopped: failed, reason turn-limit", "91 turns reported, limit 90",
+			"runner claude, model m-1, attempt 2, 12 s", "Raise `--max-turns` in that runner's profile args", "Talos never raises it by itself"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the status file lacks %q:\n%s", want, text)
+			}
+		}
+		if n := strings.Count(text, "Turn limit:"); n != 1 {
+			t.Errorf("the cause shows %d times; a later failure of another kind must not share it:\n%s", n, text)
+		}
+		records, usable, err := h.load()
+		if err != nil || !usable || len(records) != 2 {
+			t.Fatalf("the detail does not round-trip: %d %v %v", len(records), usable, err)
+		}
+		if err := h.Put(Checkpoint{Since: 2, Issue: 8, Stage: "developer", Result: "failed:turn-limit", Detail: "turns=3 $(id)"}); err == nil {
+			t.Error("a detail with other words was kept")
+		}
+	})
+}
+
 func TestHandoffRefusesWhatItCannotTrust(t *testing.T) {
 	h := Handoff{Dir: t.TempDir()}
 	path := h.path(HandoffName)

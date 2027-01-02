@@ -50,6 +50,14 @@
     "qa_mode": "ci",
     "ci_scope": "changed",
     "timeout_ms": 600000,
+    "targeted_commands": [
+      {
+        "match": "**/*_test.go",
+        "run": "go test -count=1 -v ./{dir}",
+        "pass": "^\\s*--- PASS: .*/AC{n}_",
+        "fail": "^\\s*--- FAIL: .*/AC{n}_"
+      }
+    ],
     "dev_tests": [
       "go vet ./... && go test -timeout 9m . ./internal/... ./qualification/...",
       "go test -timeout 9m -run '^TestDriver' ./cmd/talos/",

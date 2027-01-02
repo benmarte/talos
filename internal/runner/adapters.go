@@ -729,12 +729,23 @@ func sum(counts ...*int64) *int64 {
 // summed over every model that ran. It is false for anything else, a truncated
 // object included, and then nothing is known of the usage.
 func ParseClaudeResult(raw []byte) (message string, usage Usage, ok bool) {
-	if len(raw) > claudeOutput {
+	result := claudeResultObject(raw)
+	message, ok = result.get("result").(string)
+	if !ok {
 		return "", Usage{}, false
+	}
+	return message, claudeUsage(result), true
+}
+
+// claudeResultObject is the result object of claude's JSON output: the object
+// itself, or the last type:result item of a list. It is nil for anything else.
+func claudeResultObject(raw []byte) *jsonObject {
+	if len(raw) > claudeOutput {
+		return nil
 	}
 	value, err := parseJSON(raw, false)
 	if err != nil {
-		return "", Usage{}, false
+		return nil
 	}
 	result, _ := value.(*jsonObject)
 	if list, isList := value.([]any); isList {
@@ -744,11 +755,30 @@ func ParseClaudeResult(raw []byte) (message string, usage Usage, ok bool) {
 			}
 		}
 	}
-	message, ok = result.get("result").(string)
-	if !ok {
-		return "", Usage{}, false
-	}
+	return result
+}
 
+// TurnLimit is what a failed claude attempt's structured result says about
+// running out of turns. Turns is the reported count, nil when it is not a
+// plain non-negative integer.
+type TurnLimit struct {
+	Turns *int64
+	Usage Usage
+}
+
+// ParseClaudeTurnLimit reads the result of a failed claude attempt. It reports
+// a turn limit only for a type:result object with subtype error_max_turns and
+// is_error true; model prose, stderr and anything malformed never count.
+func ParseClaudeTurnLimit(raw []byte) (TurnLimit, bool) {
+	result := claudeResultObject(raw)
+	if result == nil || result.get("type") != "result" || result.get("subtype") != "error_max_turns" || result.get("is_error") != true {
+		return TurnLimit{}, false
+	}
+	return TurnLimit{Turns: count(result.get("num_turns")), Usage: claudeUsage(result)}, true
+}
+
+// claudeUsage sums the usage of a result object over every model that ran.
+func claudeUsage(result *jsonObject) (usage Usage) {
 	names := [4]string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"}
 	entries, _ := result.get("usage").(*jsonObject)
 	sources := []*jsonObject{entries}
@@ -791,7 +821,7 @@ func ParseClaudeResult(raw []byte) (message string, usage Usage, ok bool) {
 	if slices.Contains(totals, nil) || !reportedModel.MatchString(usage.Model) {
 		usage.Model = ""
 	}
-	return message, usage, true
+	return usage
 }
 
 func (o *jsonObject) lookup(name string) (any, bool) {

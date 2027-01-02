@@ -10,11 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/benmarte/talos/internal/bookkeeping"
 	"github.com/benmarte/talos/internal/config"
 	"github.com/benmarte/talos/internal/control"
 	"github.com/benmarte/talos/internal/events"
 	"github.com/benmarte/talos/internal/landing"
+	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/router"
 	"github.com/benmarte/talos/internal/runner"
@@ -216,6 +219,46 @@ func TestFailedStageSaysHow(t *testing.T) {
 	if got := (control.End{Failure: r.Failure, ExitStatus: 1}).Result(false); got != "failed:agent-failed" {
 		t.Errorf("run --list would say %q", got)
 	}
+}
+
+func TestTurnLimitStopLine(t *testing.T) {
+	turns, limit := int64(91), int64(90)
+	stop := func(a runner.Attempt, saved string) bookkeeping.Step {
+		a.Detail, a.Class, a.Index, a.Elapsed = "turn-limit", runner.ClassTask, 2, 12*time.Second
+		x := Execution{Request: prompt.Request{Role: "developer"}, Result: runner.Result{ExitCode: 1, Class: runner.ClassTask,
+			FailedOutput: "/tmp/x.out", Attempts: []runner.Attempt{a}}}
+		if saved != "" {
+			x.saved = lanes.SaveResult{State: lanes.SaveDone, Ref: saved}
+		}
+		return executionStop(x, nil)
+	}
+	t.Run("AC3 names the turn limit with what is known", func(t *testing.T) {
+		full := stop(runner.Attempt{Runner: runner.Claude, Model: "m-1", Turns: &turns, TurnLimit: &limit}, "")
+		want := "turn-limit rc=1 runner=claude model=m-1 attempt=2 elapsed_s=12 turns=91 limit=90 /tmp/x.out"
+		if full.Failure != want || full.Exit != 1 {
+			t.Errorf("%+v, want %q", full, want)
+		}
+		bare := stop(runner.Attempt{Runner: runner.Claude, Turns: &turns}, "refs/talos/wip/1")
+		if want := "turn-limit rc=1 runner=claude attempt=2 elapsed_s=12 turns=91 /tmp/x.out ref=refs/talos/wip/1"; bare.Failure != want {
+			t.Errorf("%q, want %q", bare.Failure, want)
+		}
+		var out strings.Builder
+		f := foreground{role: "developer", opt: RunOptions{Stdout: &out, Stderr: &out}}
+		r := f.finish(full)
+		if !strings.Contains(out.String(), "dispatch-failed role=developer reason="+want+"\n") || r.Failure != "turn-limit" ||
+			r.Detail != "rc=1 runner=claude model=m-1 attempt=2 elapsed_s=12 turns=91 limit=90" {
+			t.Errorf("%+v %q", r, &out)
+		}
+		if got := (control.End{Failure: r.Failure, ExitStatus: 1}).Result(false); got != "failed:turn-limit" {
+			t.Errorf("run --list would say %q", got)
+		}
+		for _, other := range []string{"timeout", "canceled", ""} {
+			x := Execution{Result: runner.Result{ExitCode: 3, Class: runner.ClassTask, Attempts: []runner.Attempt{{Detail: other}}}}
+			if s := executionStop(x, nil); s.Failure != "agent-failed rc=3" {
+				t.Errorf("%q: %q", other, s.Failure)
+			}
+		}
+	})
 }
 
 // Events name the runner and model the checkout is configured with only when
