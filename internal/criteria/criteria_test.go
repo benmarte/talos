@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1357,5 +1358,57 @@ func TestQARunTargetedEvidencePerFile(t *testing.T) {
 			})
 			has(t, c.name, got.Stdout, c.want)
 		}
+	})
+}
+
+// AC7 runs the checked-in go entry through a real `go test` in a disposable
+// module whose two packages both hold an AC1 subtest.
+func TestQARunTargetedEvidenceRealGo(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go toolchain")
+	}
+	const aTest, bTest = "a/a_test.go", "b/b_test.go"
+	// The test files are the same at red and head; only a/a.go differs.
+	aSrc := "package a\n\nimport \"testing\"\n\nfunc TestCase(t *testing.T) {\n\tt.Run(\"AC1_case\", func(t *testing.T) {\n\t\tif !Right() {\n\t\t\tt.Fatal(\"wrong\")\n\t\t}\n\t})\n}\n"
+	bOK := "package b\n\nimport \"testing\"\n\nfunc TestCase(t *testing.T) {\n\tt.Run(\"AC1_case\", func(t *testing.T) {})\n}\n"
+	mod := "module scratch\n\ngo 1.21\n"
+	impl := func(ok string) string { return "package a\n\nfunc Right() bool { return " + ok + " }\n" }
+	run := func(t *testing.T, red, head map[string]string) QARun {
+		t.Helper()
+		with := func(over map[string]string) map[string]string {
+			all := map[string]string{"go.mod": mod, aTest: aSrc, bTest: bOK}
+			for k, v := range over {
+				all[k] = v
+			}
+			return all
+		}
+		r := newRepo(t, with(red), with(head))
+		r.touched = aTest + "\n"
+		e := r.engine(specHead+"- [ ] AC1 a is right (test) in `"+aTest+"`\n\n**Tests:** `"+aTest+"` `"+bTest+"`\n",
+			map[string]any{"verify.targeted_commands": repoTargetedCommands(t)})
+		e.Run = func(ctx context.Context, cmd Command) (CommandResult, error) {
+			if cmd.Kind != CommandTargeted {
+				return r.run(ctx, cmd)
+			}
+			c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...)
+			c.Dir = cmd.Dir
+			c.Env = append(os.Environ(), "GOWORK=off")
+			out, _ := c.CombinedOutput()
+			return CommandResult{Output: out}, nil
+		}
+		return qa(e, "")
+	}
+	fixed := map[string]string{"a/a.go": impl("true"), "feature.txt": "x"}
+	t.Run("AC1 a failing case in the named package is red, the other package's pass is not credited", func(t *testing.T) {
+		has(t, "proof", run(t, map[string]string{"a/a.go": impl("false")}, fixed).Stdout, "AC1 red@11111111 green@head\n")
+	})
+	t.Run("AC1 the named package green at red is vacuous", func(t *testing.T) {
+		green := map[string]string{"a/a.go": impl("true")}
+		has(t, "vacuous", run(t, green, fixed).Stdout, "AC1 FAIL vacuous (green at red@11111111)\n")
+	})
+	t.Run("AC2 a package that does not build at red is compile-only", func(t *testing.T) {
+		got := run(t, map[string]string{}, fixed).Stdout
+		has(t, "compile-only", got, "AC1 green@head (red: compile-only)\n")
+		lacks(t, "red proof", got, "AC1 red@")
 	})
 }
