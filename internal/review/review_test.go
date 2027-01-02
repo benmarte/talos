@@ -637,6 +637,121 @@ func TestApprovalSurvivesOnlyWaivedChanges(t *testing.T) {
 	wantCode(t, "a catch-all waiver", err, 1)
 }
 
+// TestTrustedInputsChangedInput is the naming half of the trusted-inputs proof
+// (#1757 AC1): an unchanged proof keeps a QA approval alive, and the first
+// input that moves -- or that cannot be proven -- names itself so the verdict is
+// spent instead of carried forward.
+func TestTrustedInputsChangedInput(t *testing.T) {
+	whole := TrustedInputs{Tree: "tree", Generation: "gen", Policy: "policy", Evidence: "evidence", Checks: "checks"}
+	if got := whole.ChangedInput(whole); got != "" {
+		t.Fatalf("an unchanged proof moved: %q", got)
+	}
+	// The spec generation is the one input a thread may legitimately lack; with
+	// it empty on both sides the proof still compares equal.
+	noSpec := TrustedInputs{Tree: "tree", Policy: "policy", Evidence: "evidence", Checks: "checks"}
+	if got := noSpec.ChangedInput(noSpec); got != "" {
+		t.Fatalf("two proofs without a spec generation moved: %q", got)
+	}
+	for _, c := range []struct {
+		name  string
+		moved TrustedInputs
+		want  string
+	}{
+		{"a changed tree", TrustedInputs{Generation: "gen", Policy: "policy", Evidence: "evidence", Checks: "checks"}, "tree"},
+		{"a changed spec generation", TrustedInputs{Tree: "tree", Policy: "policy", Evidence: "evidence", Checks: "checks"}, "spec generation"},
+		{"a changed policy", TrustedInputs{Tree: "tree", Generation: "gen", Evidence: "evidence", Checks: "checks"}, "policy"},
+		{"a changed evidence set", TrustedInputs{Tree: "tree", Generation: "gen", Policy: "policy", Checks: "checks"}, "evidence"},
+		{"a changed checks", TrustedInputs{Tree: "tree", Generation: "gen", Policy: "policy", Evidence: "evidence"}, "required checks"},
+		{"a missing tree", TrustedInputs{Generation: "gen", Policy: "policy", Evidence: "evidence", Checks: "checks"}, "tree"},
+		{"a missing policy", TrustedInputs{Tree: "tree", Generation: "gen", Evidence: "evidence", Checks: "checks"}, "policy"},
+		{"a missing evidence set", TrustedInputs{Tree: "tree", Generation: "gen", Policy: "policy", Checks: "checks"}, "evidence"},
+		{"a missing checks", TrustedInputs{Tree: "tree", Generation: "gen", Policy: "policy", Evidence: "evidence"}, "required checks"},
+		{"an unreadable proof proves nothing", TrustedInputs{}, "tree"},
+	} {
+		if got := whole.ChangedInput(c.moved); got != c.want {
+			t.Errorf("%s: ChangedInput = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestTrustedInputsProofTree is the Git half of AC1 (#1757): the tree proof is
+// the merged content of the files the pull request changes, so a base sync that
+// leaves that content alone keeps the proof -- and the QA approval -- alive,
+// while a base dependency that changes the merged content of an owned file, or
+// a force-push to different owned content, moves it.
+func TestTrustedInputsProofTree(t *testing.T) {
+	dir, git := repository(t)
+	commit := func(file, text string) string {
+		t.Helper()
+		full := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "-A")
+		git("commit", "-q", "-m", file)
+		return git("rev-parse", "HEAD")
+	}
+	commit("other.go", "x\n")
+	commit("own.go", "l1\nl2\n")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "-b", "feature")
+	head := commit("own.go", "n1\nl2\n") // the pull request changes own.go
+
+	// The runner must not inherit the test process's GIT_DIR (or any other Git
+	// env the test harness may set), so it gets a clean environment with the
+	// fixture's own overrides.
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	runner, err := OpenGit(context.Background(), dir, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := newTestGate(t, newFake(), nil, func(o *Options) { o.Git = runner })
+	proof := func(head string) string {
+		t.Helper()
+		return gate.treeProof(context.Background(), Snapshot{Base: "main", Head: head})
+	}
+
+	at := proof(head)
+	if at == "" {
+		t.Fatal("no tree proof at the pull request head")
+	}
+
+	// A force-push landing different owned content moves the proof.
+	git("checkout", "-q", "-B", "pushed", head)
+	commit("own.go", "force\n")
+	if got := proof(git("rev-parse", "HEAD")); got == at {
+		t.Error("a force-push with different owned content left the tree proof unchanged")
+	}
+	git("checkout", "-q", "feature")
+
+	// A base sync that spares the owned file leaves its merged content alone: the
+	// proof, and the approval it guards, hold.
+	git("checkout", "-q", "main")
+	commit("other.go", "y\n")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "feature")
+	git("merge", "-q", "--no-edit", "main")
+	if got := proof(git("rev-parse", "HEAD")); got != at {
+		t.Errorf("a base sync that spares the owned file moved the tree proof: %q != %q", got, at)
+	}
+
+	// A base dependency that changes the merged content of an owned file moves
+	// the proof, and with it the QA verdict: the base moves the owned file to a
+	// different line, and the merge takes the base's version because the pull
+	// request's edit and the base's are on different lines.
+	git("checkout", "-q", "main")
+	commit("own.go", "l1\nl2\nn2\n")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "feature")
+	git("merge", "-q", "--no-edit", "main")
+	if got := proof(git("rev-parse", "HEAD")); got == at {
+		t.Error("a base dependency that changed the owned file left the tree proof unchanged")
+	}
+}
+
 func changes(names ...string) []ChangedFile {
 	files := []ChangedFile{}
 	for _, name := range names {

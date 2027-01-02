@@ -3,8 +3,11 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,16 +18,30 @@ import (
 	"github.com/benmarte/talos/internal/review"
 )
 
-// conflictWorld fakes the provider's answers and the mechanical base sync.
+// conflictWorld fakes the provider's answers and the mechanical base sync. A
+// Git runner is optional: the trusted-inputs proof reads a real checkout, so a
+// world without one has no tree proof and can never reuse a verdict.
 type conflictWorld struct {
 	landing.Git
 	landing.Workspace
 	landing.Approvals
+	git     review.GitRunner // real checkout, nil when the world has no repository
 	dir     string
 	files   string // conflict-files output
 	unread  bool   // conflict-files cannot answer
 	syncErr error
 	syncs   int
+
+	// The provider's answers for the proof reads: the pull request's head, base
+	// and labels, the comment markers that pin each approval, and the checks
+	// state. prReadErr fails the read that the trusted-inputs proof relies on.
+	head    string
+	base    string
+	labels  []string
+	comments []string
+	checks  []byte
+	checksErr error
+	prReadErr error
 }
 
 func (w *conflictWorld) Do(_ context.Context, verb string, _ []string, _ []byte) ([]byte, error) {
@@ -36,6 +53,35 @@ func (w *conflictWorld) Do(_ context.Context, verb string, _ []string, _ []byte)
 			return nil, queueLandStatus(2)
 		}
 		return []byte(w.files), nil
+	case "current-user":
+		return []byte("talos-bot\n"), nil
+	case "view-pr":
+		labels := []map[string]string{}
+		for _, name := range w.labels {
+			labels = append(labels, map[string]string{"name": name})
+		}
+		out, err := json.Marshal(map[string]any{"headRefOid": w.head, "baseRefName": w.base, "labels": labels})
+		return out, err
+	case "pr-head":
+		return []byte(w.head + "\n"), nil
+	case "read-comments":
+		if w.prReadErr != nil {
+			return nil, w.prReadErr
+		}
+		rows := []map[string]any{}
+		for _, body := range w.comments {
+			rows = append(rows, map[string]any{"author": map[string]string{"login": "talos-bot"}, "body": body})
+		}
+		out, err := json.Marshal(map[string]any{"comments": rows})
+		return out, err
+	case "pr-checks-required":
+		if w.checksErr != nil {
+			return nil, w.checksErr
+		}
+		if w.checks != nil {
+			return w.checks, nil
+		}
+		return nil, queueLandStatus(2)
 	}
 	return nil, fmt.Errorf("unexpected verb %s", verb)
 }
@@ -53,7 +99,7 @@ func conflictForeground(t *testing.T, w *conflictWorld, issue int) (*foreground,
 		}
 		return nil, false
 	}
-	gate, err := review.NewGate(review.Options{Client: w, Config: cfg})
+	gate, err := review.NewGate(review.Options{Client: w, Config: cfg, Git: w.git})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +109,144 @@ func conflictForeground(t *testing.T, w *conflictWorld, issue int) (*foreground,
 	}
 	out := &bytes.Buffer{}
 	return &foreground{e: &Engine{Dir: t.TempDir(), Gate: gate, Landing: s}, opt: RunOptions{Issue: issue, Stdout: out}}, out
+}
+
+// qaWorld builds a conflict world whose mechanical base sync succeeds and whose
+// provider answers let the trusted-inputs proof run. The pull request owns
+// own.go; the QA verdict was earned at the verdict head.
+func qaWorld(t *testing.T) (*conflictWorld, string, string, func(...string) string) {
+	t.Helper()
+	dir, env, git := processCheckout(t)
+	commit := func(file, text string) string {
+		t.Helper()
+		full := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "-A")
+		git("commit", "-q", "-m", file)
+		return git("rev-parse", "HEAD")
+	}
+	commit("other.go", "x\n")
+	commit("own.go", "l1\nl2\n")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "-b", "feature")
+	verdictHead := commit("own.go", "n1\nl2\n") // the pull request changes own.go
+
+	runner, err := review.OpenGit(t.Context(), dir, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &conflictWorld{
+		git: runner, dir: dir, files: "src/app.go\n",
+		head: git("rev-parse", "HEAD"), base: "main",
+		labels: []string{"qa:pass"},
+		comments: []string{"**Agent:** qa (talos)\n\nPASS\n\n<!-- talos:approval sha=" + verdictHead + " role=qa -->"},
+	}
+	return w, dir, verdictHead, git
+}
+
+// AC2: a base sync that resolves a proven conflict reuses the QA verdict without
+// a second QA stage dispatch, because the trusted-inputs proof -- the merged
+// tree, spec generation, policy, evidence and required checks -- is unchanged
+// for the current revision, and records a concise reuse reason.
+func TestBeforeQAReusesVerdictWhenProofHolds(t *testing.T) {
+	w, _, _, git := qaWorld(t)
+	// A base sync that spares the owned file leaves its merged content alone.
+	git("checkout", "-q", "main")
+	git("commit", "-q", "--allow-empty", "-m", "base tip moves")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "feature")
+	// The head the proof reads is the synced head: own.go's blob is unchanged.
+	w.head = git("rev-parse", "HEAD")
+
+	f, out := conflictForeground(t, w, 7)
+	req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+	s := f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+	if s.Kind != bookkeeping.StepNext {
+		t.Errorf("step = %+v, want the verdict reused (next, not dispatched)", s)
+	}
+	if w.syncs != 1 {
+		t.Errorf("syncs = %d, want 1", w.syncs)
+	}
+	if got := out.String(); !strings.Contains(got, "reason=qa-reused") || !strings.Contains(got, "pr=12") {
+		t.Errorf("no concise reuse reason recorded: %q", got)
+	}
+}
+
+// AC3: a QA verdict is never reused -- and the QA stage is re-dispatched with a
+// concise reported reason -- when any trusted input changes or cannot be proven.
+// The run fails closed rather than carrying a stale verdict forward.
+func TestBeforeQANeverReusesWhenProofBroken(t *testing.T) {
+	cases := []struct {
+		name  string
+		want  string
+		apply func(t *testing.T, w *conflictWorld, git func(...string) string)
+	}{
+		{
+			name: "a base dependency changes the merged tree",
+			want: "tree",
+			apply: func(t *testing.T, w *conflictWorld, git func(...string) string) {
+				git("checkout", "-q", "main")
+				gitCommit(t, git, "own.go", "l1\nl2\nn3\n")
+				git("update-ref", "refs/remotes/origin/main", "HEAD")
+				git("checkout", "-q", "feature")
+				git("merge", "-q", "--no-edit", "main")
+				w.head = git("rev-parse", "HEAD")
+			},
+		},
+		{
+			name: "a force-push changes the owned content",
+			want: "tree",
+			apply: func(t *testing.T, w *conflictWorld, git func(...string) string) {
+				git("checkout", "-q", "-B", "pushed", "HEAD")
+				gitCommit(t, git, "own.go", "force\n")
+				w.head = git("rev-parse", "HEAD")
+			},
+		},
+		{
+			name: "a changed spec generation",
+			want: "proof-unreadable", // a new spec stamp the proof cannot verify fails closed
+			apply: func(t *testing.T, w *conflictWorld, _ func(...string) string) {
+				w.comments = append(w.comments, "spec: generation=2\n<!-- talos:spec -->")
+			},
+		},
+		{
+			name: "missing evidence",
+			want: "evidence",
+			apply: func(t *testing.T, w *conflictWorld, _ func(...string) string) {
+				w.labels = nil
+			},
+		},
+		{
+			name: "an unreadable proof fails closed",
+			want: "proof-unreadable",
+			apply: func(t *testing.T, w *conflictWorld, _ func(...string) string) {
+				w.prReadErr = queueLandStatus(2)
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w, _, _, git := qaWorld(t)
+			c.apply(t, w, git)
+			f, out := conflictForeground(t, w, 7)
+			req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+			s := f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+			if s.Kind == "" || s.Kind == bookkeeping.StepNext && strings.Contains(out.String(), "qa-reused") {
+				t.Errorf("step = %+v, want the synced head held for CI so QA runs again", s)
+			}
+			if w.syncs != 1 {
+				t.Errorf("syncs = %d, want 1", w.syncs)
+			}
+			if got := out.String(); !strings.Contains(got, "reason=qa-revalidate") || !strings.Contains(got, "detail="+c.want) {
+				t.Errorf("no concise reported reason for %q: %q", c.want, got)
+			}
+		})
+	}
 }
 
 // A downstream report: a GitHub PR with a real conflict ended every run
@@ -116,4 +300,20 @@ func TestBeforeQAUnverifiedConflictStillHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gitCommit(t *testing.T, git func(...string) string, file, text string) {
+	t.Helper()
+	// The checkout's working directory is the git command's directory, so write
+	// the file there and commit it.
+	dir := git("rev-parse", "--show-toplevel")
+	full := filepath.Join(dir, file)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", file)
 }

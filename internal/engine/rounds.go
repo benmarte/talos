@@ -1271,6 +1271,14 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 				return f.holdIssue(req.Issue, false, "conflict-check-unverified", loopError("conflict-check-unverified"))
 			}
 		}
+		// The mechanical sync moved the head. Reuse the QA verdict only when the
+		// trusted-inputs proof shows every input it depends on -- the merged tree,
+		// spec generation, policy, evidence and required checks -- is unchanged;
+		// otherwise re-dispatch QA and say why, never carrying a stale verdict
+		// forward (#1757).
+		if reused := f.afterBaseSync(ctx, req); reused.Kind != "" {
+			return reused
+		}
 		// The synced head runs CI again: a sibling goes first (#1728).
 		if held := f.holdIssue(req.Issue, false, "base-synced", bookkeeping.Step{}); held.Kind != "" {
 			return held
@@ -1366,6 +1374,29 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 	}
 	req.RequiredCIRed = &run.CIRed
 	return bookkeeping.Step{}
+}
+
+// afterBaseSync decides whether the QA verdict earned before a base sync still
+// covers the synced head. It reuses the verdict only when the trusted-inputs
+// proof -- the merged tree, spec generation, policy, evidence and required
+// checks -- is unchanged for the current revision; otherwise it re-dispatches QA
+// and reports a concise reason, never carrying a stale verdict forward (#1757).
+// An unreadable proof is a change, so the verdict is never reused on a claim it
+// cannot trust. An empty step means QA runs again once the synced head's CI has.
+func (f *foreground) afterBaseSync(ctx context.Context, req *prompt.Request) bookkeeping.Step {
+	verdictHead, err := f.e.Gate.ApprovalHead(ctx, req.PR, "qa")
+	changed := "proof-unreadable"
+	if err == nil {
+		if changed, err = f.e.Gate.QAInputsChanged(ctx, req.PR, verdictHead); err != nil {
+			changed = "proof-unreadable"
+		}
+	}
+	if changed != "" {
+		fmt.Fprintf(f.opt.Stdout, "info reason=qa-revalidate pr=%d detail=%s\n", req.PR, strings.ReplaceAll(changed, " ", "-"))
+		return bookkeeping.Step{}
+	}
+	fmt.Fprintf(f.opt.Stdout, "info reason=qa-reused pr=%d detail=trusted-inputs-unchanged\n", req.PR)
+	return loopNext()
 }
 
 func (f *foreground) parkQA(ctx context.Context, run bookkeeping.StageRun, gate, checks string) bookkeeping.Step {
