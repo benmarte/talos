@@ -42,7 +42,6 @@ type conflictWorld struct {
 	comments    []string
 	checks      []byte
 	checksErr   error
-	greenOnWait bool // a pending checks answer turns green once waited on
 	prReadErr   error
 	waits       int // pr-checks-required --wait calls
 
@@ -86,10 +85,6 @@ func (w *conflictWorld) Do(_ context.Context, verb string, args []string, _ []by
 			w.waits++
 		}
 		if w.checksErr != nil {
-			if slices.Contains(args, "--wait") && w.greenOnWait {
-				w.checksErr = nil // CI finished while the driver waited on the new head
-				return nil, nil
-			}
 			return nil, w.checksErr
 		}
 		if w.checks != nil {
@@ -177,11 +172,10 @@ func qaWorld(t *testing.T) (*conflictWorld, string, string, func(...string) stri
 // tree, spec generation, policy, evidence and required checks -- is unchanged
 // for the current revision, and records a concise reuse reason.
 func TestBeforeQAReusesVerdictWhenProofHolds(t *testing.T) {
-	t.Run("AC2 a synced head whose proof holds reuses the verdict and records why", func(t *testing.T) { beforeQAReusesVerdict(t, false) })
-	t.Run("AC2 required checks pending on the new head are waited for before reuse", func(t *testing.T) { beforeQAReusesVerdict(t, true) })
+	t.Run("AC2 a synced head whose proof holds reuses the verdict and records why", func(t *testing.T) { beforeQAReusesVerdict(t) })
 }
 
-func beforeQAReusesVerdict(t *testing.T, pendingFirst bool) {
+func beforeQAReusesVerdict(t *testing.T) {
 	w, _, _, git := qaWorld(t)
 	// A base sync that spares the owned file leaves its merged content alone, and
 	// moves the head: the verdict head is no longer the current head.
@@ -191,9 +185,6 @@ func beforeQAReusesVerdict(t *testing.T, pendingFirst bool) {
 	git("checkout", "-q", "feature")
 	git("merge", "-q", "--no-edit", "main")
 	w.head = git("rev-parse", "HEAD")
-	if pendingFirst {
-		w.checksErr, w.greenOnWait = queueLandStatus(2), true
-	}
 
 	f, out := conflictForeground(t, w, 7)
 	req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
@@ -224,14 +215,24 @@ func TestBeforeQANeverReusesWhenProofBroken(t *testing.T) {
 			t.Errorf("waits = %d, out = %q; want no CI wait and a revalidate", w.waits, out.String())
 		}
 	})
-	t.Run("AC3 checks still pending after the wait never reuse the verdict", func(t *testing.T) {
+	t.Run("AC3 an eligible verdict with pending checks yields the lane without waiting", func(t *testing.T) {
 		w, _, _, _ := qaWorld(t)
 		w.checksErr = queueLandStatus(2)
 		f, out := conflictForeground(t, w, 7)
 		req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
 		f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
-		if got := out.String(); strings.Contains(got, "qa-reused") || !strings.Contains(got, "reason=qa-reuse-pending") {
-			t.Errorf("pending checks were not held back from reuse: %q", got)
+		if got := out.String(); w.waits != 0 || strings.Contains(got, "qa-reused") || !strings.Contains(got, "reason=qa-reuse-pending") {
+			t.Errorf("waits = %d, out = %q; want a nonblocking pending yield, no reuse", w.waits, got)
+		}
+	})
+	t.Run("AC3 a spent verdict with pending checks revalidates without waiting", func(t *testing.T) {
+		w, _, _, _ := qaWorld(t)
+		w.checksErr, w.labels = queueLandStatus(2), nil
+		f, out := conflictForeground(t, w, 7)
+		req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+		f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+		if got := out.String(); w.waits != 0 || !strings.Contains(got, "reason=qa-revalidate") || !strings.Contains(got, "detail=evidence") {
+			t.Errorf("waits = %d, out = %q; want an evidence revalidate with no CI wait", w.waits, got)
 		}
 	})
 }

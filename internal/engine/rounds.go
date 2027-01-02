@@ -1384,17 +1384,19 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 // An unreadable proof is a change, so the verdict is never reused on a claim it
 // cannot trust. An empty step means QA runs again once the synced head's CI has.
 func (f *foreground) afterBaseSync(ctx context.Context, req *prompt.Request) bookkeeping.Step {
-	// No verdict means nothing to reuse: never hold the lane on the new head's CI.
+	// Never wait on CI here: the lane yields through the base-synced hold. The
+	// proof's non-CI inputs are compared first, so a verdict already spent on
+	// tree, policy or evidence is never held back by CI.
 	changed := "proof-unreadable"
 	if verdictHead, err := f.e.Gate.ApprovalHead(ctx, req.PR, "qa"); err == nil {
-		// The new head's required checks are part of the proof: wait for them,
-		// but only when a verdict exists to reuse.
-		if verdictHead != "" && !f.e.Gate.RequiredChecksSettled(ctx, req.PR) {
-			fmt.Fprintf(f.opt.Stdout, "info reason=qa-reuse-pending pr=%d detail=required-checks\n", req.PR)
-			return bookkeeping.Step{}
-		}
 		if changed, err = f.e.Gate.QAInputsChanged(ctx, req.PR, verdictHead); err != nil {
 			changed = "proof-unreadable"
+		}
+		if changed == "required checks" && f.e.Gate.RequiredChecksPending(ctx, req.PR) {
+			// Otherwise eligible: CI on the synced head is still running. Yield
+			// the lane; QA is reconsidered once it is green, with a fresh proof.
+			fmt.Fprintf(f.opt.Stdout, "info reason=qa-reuse-pending pr=%d detail=required-checks\n", req.PR)
+			return bookkeeping.Step{}
 		}
 	}
 	if changed != "" {

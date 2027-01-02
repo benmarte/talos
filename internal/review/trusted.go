@@ -134,12 +134,11 @@ func (g *Gate) QAInputsChanged(ctx context.Context, pr int, verdictHead string) 
 	return current.ChangedInput(verdict), nil
 }
 
-// RequiredChecksSettled waits up to the configured CI budget for the required
-// checks on the current head, and reports false while they are still pending. A
-// reuse decision is evaluated only once the new head's checks have settled.
-func (g *Gate) RequiredChecksSettled(ctx context.Context, pr int) bool {
-	kind, _ := g.readCI(ctx, pr, g.ciWait())
-	return kind != ciPending
+// RequiredChecksPending reports, without waiting, whether the required checks
+// on the current head are still pending.
+func (g *Gate) RequiredChecksPending(ctx context.Context, pr int) bool {
+	kind, _ := g.readCI(ctx, pr, -1)
+	return kind == ciPending
 }
 
 // treeProof is the merged content of the files the pull request changes: a
