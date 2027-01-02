@@ -357,6 +357,17 @@ func TestFiguresSpeakOnceAndTitlesStayTheirs(t *testing.T) {
 		wants(t, page, 4, "4 live · 3 of 4 lanes held", "3 lanes, 1 run without a lane", "Waiting for CI, no lane held", "<b>1 lane free</b>")
 		lacks(t, page, "1 starting")
 	})
+	t.Run("AC2 gives the header one lanes ratio that the phone keeps", func(t *testing.T) {
+		o := fixture(t)
+		o.Writable = true
+		holdLane(t, o, o.State, "a", o.Root+"-lane-1", "qa", 19, os.Getpid())
+		chip := Build(t.Context(), o).LanesChip()
+		for _, want := range []string{`data-piece="lanes-live"`, `<span class="lane-slash">/</span>4`, `<span class="wide-label"> lanes live</span>`} {
+			if strings.Count(chip, want) != 1 {
+				t.Errorf("the header chip lacks %q once: %s", want, chip)
+			}
+		}
+	})
 	t.Run("AC1 keeps each title with the repository it came from", func(t *testing.T) {
 		for i, c := range []struct{ slug, want, other string }{
 			{"acme/api.v1", "Dotted api", "Underscored api"},
