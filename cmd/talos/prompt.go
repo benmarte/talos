@@ -37,6 +37,7 @@ func renderPrompt(ctx context.Context, e *engine.Engine, req prompt.Request, tmp
 	if req.Role == "developer" && e.Lanes != nil {
 		_, err := e.Lanes.ReadHandoff(ctx, req.Issue)
 		req.Handoff = err == nil
+		req.Brief = e.BriefText(ctx, e.Lanes, req.Issue)
 	}
 	rendered, err := e.Render(ctx, req)
 	if err != nil {

@@ -924,6 +924,45 @@ func TestHandoffNamesTurnLimit(t *testing.T) {
 	})
 }
 
+func TestHandoffShowsTheDeveloperBrief(t *testing.T) {
+	briefs := map[int]Brief{
+		7: {WIP: "saved refs/talos/wip/7/developer abc", Evidence: "AC1: go test ./p rc=0", Pending: "the parser", Next: "run the parser test"},
+		8: {Reason: "spec-changed", WIP: "saved", Pending: "SECRET-PENDING-TEXT"},
+		9: {Reason: "none"},
+	}
+	h := Handoff{Dir: t.TempDir(), Program: []string{"talos", "run"}, Brief: func(issue int) Brief { return briefs[issue] }}
+	for i, issue := range []int{7, 8, 9} {
+		put(t, h, Checkpoint{Since: int64(i + 1), Issue: issue, Stage: "developer", WIP: "clean", Result: "failed:turn-limit"})
+	}
+	text, err := h.Show()
+	must(t, err)
+	t.Run("AC9 the turn-limit page lines stay as they are", func(t *testing.T) {
+		for _, want := range []string{"- Stopped: failed, reason turn-limit", "Talos never raises it by itself"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the page lacks %q", want)
+			}
+		}
+	})
+	t.Run("AC6 a compatible brief shows its status, evidence, pending work and next step as code", func(t *testing.T) {
+		for _, want := range []string{"      unfinished work: saved refs/talos/wip/7/developer abc", "      last check: AC1: go test ./p rc=0",
+			"      pending: the parser", "      next safe step: run the parser test"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the page lacks %q:\n%s", want, text)
+			}
+		}
+	})
+	t.Run("AC6 an incompatible brief is named by its reason and not shown, a missing one says none", func(t *testing.T) {
+		for _, want := range []string{"- Developer brief: not used, reason spec-changed", "- Developer brief: none"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the page lacks %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "SECRET-PENDING-TEXT") {
+			t.Error("the page shows an incompatible brief")
+		}
+	})
+}
+
 func TestHandoffRefusesWhatItCannotTrust(t *testing.T) {
 	h := Handoff{Dir: t.TempDir()}
 	path := h.path(HandoffName)

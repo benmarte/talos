@@ -449,6 +449,7 @@ func (x *Execution) restore(ctx context.Context, e *Engine, r *runner.Runner, di
 	if req.Role == router.StageDeveloper {
 		_, err := work.ReadHandoff(ctx, req.Issue)
 		req.Handoff = err == nil
+		req.Brief = e.BriefText(ctx, work, req.Issue)
 	}
 	if restored.State != lanes.RestoreDone {
 		r.Checkpoint = func(ctx context.Context, ask runner.Checkpoint) error {
@@ -720,12 +721,24 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	if err := check(ctx); err != nil {
 		return x, err
 	}
+	// Deferred first, so it runs after the save below and sees what became of the work.
+	var spec lanes.SpecID
+	var at lanes.BriefPosition
+	defer func() { x.writeBrief(ctx, e.Base, spec, at, err) }()
 	defer func() {
 		if err != nil && x.work != nil {
 			if saveErr := x.saveWork(ctx); saveErr != nil {
 				x.unsaved = true
 				err = errors.Join(err, saveErr)
 			}
+		}
+	}()
+	// Runs first of the three: saving moves the checkout off the issue branch.
+	defer func() {
+		if x.work != nil && req.Role == router.StageDeveloper {
+			held, cancel := context.WithTimeout(context.WithoutCancel(ctx), briefReserve)
+			defer cancel()
+			at, _ = x.work.Position(held, req.Issue)
 		}
 	}()
 	if err := x.restore(ctx, e, r, dir); err != nil {
@@ -800,6 +813,11 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	rendered, err := e.render(ctx, x.Request, &doc)
 	if err != nil {
 		return x, err
+	}
+	if req.Role == router.StageDeveloper {
+		if spec, _ = parseSpecIdentity(doc); spec.Hash == "" {
+			spec, _ = e.specIdentity(ctx, req.Issue)
+		}
 	}
 	for _, warning := range rendered.Warnings {
 		decisionWarning(e.Warn, warning)

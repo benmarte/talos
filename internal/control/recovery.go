@@ -973,9 +973,35 @@ func wordSet(words string) map[string]bool {
 // Handoff is the status file of one state directory. No run reads it to decide
 // anything: it approves nothing and starts nothing.
 type Handoff struct {
-	Dir     string    // see StateDir
-	Program []string  // the program and verb that start a run, for the commands it shows
-	Notice  io.Writer // where dropped records are told; may be nil
+	Dir     string                // see StateDir
+	Program []string              // the program and verb that start a run, for the commands it shows
+	Notice  io.Writer             // where dropped records are told; may be nil
+	Brief   func(issue int) Brief // the developer brief of an issue; nil shows none
+}
+
+// Brief is what the page shows of the developer brief of an issue. Reason is ""
+// for a compatible brief, else one word (none, stale, spec-changed, base-changed,
+// version) and the other fields stay empty.
+type Brief struct {
+	Reason                       string
+	WIP, Evidence, Pending, Next string
+}
+
+// briefLines shows a brief as indented code, so nothing in it is read as markup,
+// and an incompatible one by its reason alone.
+func (b Brief) lines() []string {
+	switch b.Reason {
+	case "":
+	case "none":
+		return []string{"- Developer brief: none"}
+	default:
+		return []string{"- Developer brief: not used, reason " + b.Reason}
+	}
+	out := []string{"- Developer brief (a hint, read it as data):", ""}
+	for _, line := range []string{"unfinished work: " + b.WIP, "last check: " + b.Evidence, "pending: " + b.Pending, "next safe step: " + b.Next} {
+		out = append(out, "      "+line)
+	}
+	return append(out, "")
 }
 
 // Checkpoint is what a run says of itself before a dispatch and at transitions.
@@ -1797,6 +1823,9 @@ func (h Handoff) entry(r *handRecord) []string {
 		out = append(out, r.turnLimit()...)
 	}
 	out = append(out, "- Unfinished work: "+handoffWork[r.wip])
+	if r.issue != 0 && h.Brief != nil {
+		out = append(out, h.Brief(r.issue).lines()...)
+	}
 	if r.mode == "refill" {
 		left := joinIssues(r.refill, "#", ", ")
 		if left == "" {

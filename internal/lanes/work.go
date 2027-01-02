@@ -654,6 +654,44 @@ type Handoff struct {
 	Runner            string   `json:"runner,omitempty"`
 	Model             string   `json:"model,omitempty"`
 	Time              string   `json:"ts"`
+
+	// Version 2 is the developer brief: where a stage stopped, for a person or
+	// the next developer. Every field below is empty in a version 1 file.
+	Repo     string     `json:"repo,omitempty"`     // see repoID
+	Base     string     `json:"base,omitempty"`     // the base branch of the run
+	Spec     *SpecID    `json:"spec,omitempty"`     // the spec the work was done against
+	WIP      *WIPID     `json:"wip,omitempty"`      // what became of the unfinished work
+	Stop     string     `json:"stop,omitempty"`     // key=value facts of why the stage stopped
+	Verified []Evidence `json:"verified,omitempty"` // criteria with recorded check evidence
+	Pending  string     `json:"pending,omitempty"`  // the work left
+}
+
+// SpecID names one spec: its comment ("body" for the issue body) and the hash
+// of its text.
+type SpecID struct {
+	Comment string `json:"comment"`
+	Hash    string `json:"hash"`
+}
+
+// WIP statuses of a brief. Only saved names a ref and a commit.
+const (
+	WIPSaved   = "saved"
+	WIPPartial = "partial"
+	WIPUnsaved = "unsaved"
+	WIPClean   = "clean"
+)
+
+// WIPID is the saved-work identity of a brief.
+type WIPID struct {
+	Status string `json:"status"`
+	Ref    string `json:"ref,omitempty"`
+	Commit string `json:"commit,omitempty"`
+}
+
+// Evidence is a criterion that a recorded check passed.
+type Evidence struct {
+	Criterion int    `json:"ac"`
+	Check     string `json:"check"`
 }
 
 // HandoffUpdate changes a handoff. A nil field is left as it was; an empty list
@@ -671,12 +709,18 @@ type HandoffUpdate struct {
 var (
 	handoffRequired = []string{"v", "issue", "branch", "head", "stage", "criteria_done", "criteria_remaining", "decisions",
 		"next_step", "ts"}
-	handoffOptional = []string{"last_verify", "runner", "model"}
+	handoffOptional = []string{"last_verify", "runner", "model", "repo", "base", "spec", "wip", "stop", "verified", "pending"}
 
 	stageText   = regexp.MustCompile(`^[a-z0-9 :_-]+$`)
 	failingText = regexp.MustCompile(`^[A-Za-z0-9_./:\[\]-]+$`)
 	timeText    = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
 	runnerText  = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	repoText    = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	baseText    = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	commentText = regexp.MustCompile(`^(?:body|[0-9]{1,20})$`)
+	hashText    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	wipRefText  = regexp.MustCompile(`^refs/talos/wip/[0-9]+/[a-z]+$`)
+	factsText   = regexp.MustCompile(`^[A-Za-z0-9 =_.:/@+\[\]-]*$`)
 
 	secretName = regexp.MustCompile(`(?i)TOKEN|KEY|SECRET|PASSWORD`)
 	secretText = regexp.MustCompile(`gh[pousr]_|github_pat_|glpat-|(?:^|[^A-Za-z0-9])sk-|xox[abposr]-|AKIA[0-9A-Z]{16}|-----BEGIN` +
@@ -745,8 +789,13 @@ func (c *handoffCheck) numbers(field string, values []int) {
 }
 
 func (c *handoffCheck) handoff(h Handoff, issue int) error {
-	if h.Version != 1 || h.Issue != issue {
+	if h.Version != 1 && h.Version != 2 || h.Issue != issue {
 		c.fail("v/issue")
+	}
+	if h.Version == 2 {
+		c.brief(h)
+	} else if h.Repo != "" || h.Base != "" || h.Spec != nil || h.WIP != nil || h.Stop != "" || h.Verified != nil || h.Pending != "" {
+		c.fail("v/brief fields")
 	}
 	c.text("branch", h.Branch, 200, regexp.MustCompile(fmt.Sprintf(`^%s/issue-%d-[A-Za-z0-9._/-]*$`, branchPrefixes, issue)))
 	c.text("head", h.Head, 64, commitID)
@@ -777,6 +826,44 @@ func (c *handoffCheck) handoff(h Handoff, issue int) error {
 	}
 	c.open("next_step", h.NextStep, 200, nil)
 	return c.err
+}
+
+// brief checks the fields that only version 2 has. Its size caps are the reason
+// a brief cannot hold a transcript: pending text 300 characters, each evidence
+// line 200, 20 criteria.
+func (c *handoffCheck) brief(h Handoff) {
+	c.text("repo", h.Repo, 16, repoText)
+	c.text("base", h.Base, 100, baseText)
+	if h.Spec == nil {
+		c.fail("spec")
+	} else {
+		c.text("spec.comment", h.Spec.Comment, 20, commentText)
+		c.text("spec.hash", h.Spec.Hash, 64, hashText)
+	}
+	switch w := h.WIP; {
+	case w == nil:
+		c.fail("wip")
+	case w.Status == WIPSaved:
+		c.text("wip.ref", w.Ref, 100, wipRefText)
+		c.text("wip.commit", w.Commit, 64, commitID)
+	case w.Status == WIPPartial || w.Status == WIPUnsaved || w.Status == WIPClean:
+		if w.Ref != "" || w.Commit != "" {
+			c.fail("wip")
+		}
+	default:
+		c.fail("wip.status")
+	}
+	c.open("stop", h.Stop, 200, factsText)
+	if len(h.Verified) > 20 {
+		c.fail("verified")
+	}
+	for _, v := range h.Verified {
+		if v.Criterion <= 0 || v.Criterion >= 10000 {
+			c.fail("verified")
+		}
+		c.open("verified.check", v.Check, 200, nil)
+	}
+	c.open("pending", h.Pending, 300, nil)
 }
 
 // encodeHandoff is one line of plain ASCII JSON, within the size limit.
@@ -884,7 +971,8 @@ func (r *Repo) writeHandoff(dir string, issue int, branch, head string, opts Che
 	if update.NextStep != nil {
 		h.NextStep = *update.NextStep
 	}
-	h.Version, h.Issue, h.Branch, h.Head = 1, issue, branch, head
+	// A checkpoint keeps the brief of the driver and moves its head.
+	h.Version, h.Issue, h.Branch, h.Head = max(h.Version, 1), issue, branch, head
 	if h.Runner = opts.Runner; h.Runner == "" {
 		h.Runner = r.getenv("TALOS_RUNNER")
 	}
