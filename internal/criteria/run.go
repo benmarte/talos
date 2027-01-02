@@ -1663,7 +1663,9 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 // and the criterion's own test stays as the red commit wrote it, so a loosening
 // still shows. A file the merge cannot settle is left as the red commit wrote it.
 func (q *qaRun) rebaseFrozen(path string) {
-	rev := q.redRev(path)
+	// The base is the red commit's own parent, never a correction's parent
+	// (redRev): that one already holds the red commit's tests.
+	rev := q.red
 	if q.mergeBase == "" || q.redTests != "" || rev == "" || !q.exists(q.mergeBase, path) || !q.exists(rev+"^", path) {
 		return
 	}

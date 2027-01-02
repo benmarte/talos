@@ -836,6 +836,18 @@ func TestQARunFrozenTests(t *testing.T) {
 		equal(t, "verdict", got.Verdict, "PASS")
 		lacks(t, "report", got.Stdout, "weakened")
 	})
+
+	t.Run("AC1 base drift with a red correction keeps the criterion's test", func(t *testing.T) {
+		pad := ".\n.\n.\n"
+		red := "stalesetup\n" + pad + "check\n"
+		r := correctedRepo(t, red, red+"#fixed\n", fixSHA+" Talos-Red-Correction: "+redSHA, greet)
+		r.commits[redSHA+"^"] = map[string]string{greet: "stalesetup\n" + pad}
+		r.commits[fixSHA+"^"] = map[string]string{greet: red}
+		r.commits[baseSHA][greet] = "freshsetup\n" + pad
+		got := qa(r.engine(greetSpec, nil), "")
+		lacks(t, "report", got.Stdout, "weakened")
+		lacks(t, "report", got.Stdout, "missing")
+	})
 }
 
 func frozenLoosened(t *testing.T) {
