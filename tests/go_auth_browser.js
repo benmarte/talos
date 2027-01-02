@@ -207,6 +207,38 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
     }
     await page.setViewport(WIDE);
   }
+  // The phone header as approved: one toolbar row (picker, compact live ratio, settings gear, and the
+  // account or the theme menu) with the tabs on a row of their own below it, and nothing past the edge.
+  async function headerRows(name) {
+    for (const [size, box] of [['320', { width: 320, height: 700 }], ['361', { width: 361, height: 780 }], ['390', { width: 390, height: 844 }]]) {
+      await page.setViewport(box);
+      await sleep(200);
+      const got = await read(() => {
+        const rect = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
+        const one = (q) => document.querySelector(q);
+        const pick = (q) => { const el = one(q); return el ? rect(el) : null; };
+        const pill = one('header .livepill');
+        const gear = one('header .tabs [data-tab=global], header .tabs [data-tab=settings]');
+        const tabs = [...document.querySelectorAll('header .tabs .tab')].filter((el) => el !== gear).map(rect).filter((r) => r.w > 0 && r.h > 0);
+        const text = pill ? [...pill.querySelectorAll('span')].filter((s) => !s.classList.contains('wide-label') && !s.querySelector('span')).map((s) => s.textContent).join('') : '';
+        return { vw: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth,
+          picker: pick('header [data-piece=switcher] > summary'), pill: pill && rect(pill), pillText: text, gear: gear && rect(gear),
+          who: pick('header .tx-who > summary') || pick('header .theme-menu > summary'), tabs };
+      });
+      const at = `${name}, ${size}`;
+      const row = [got.picker, got.pill, got.gear, got.who];
+      const there = row.every((r) => r && r.w > 0 && r.h > 0) && got.tabs.length > 0;
+      expect(`${at}: picker, live ratio, gear, account or theme menu and tabs are all there`, there, got);
+      if (!there) continue;
+      const bottom = Math.max(...row.map((r) => r.b)), mid = (r) => (r.t + r.b) / 2;
+      expect(`${at}: picker, live ratio, gear and account or theme menu share the top row`, row.every((r) => Math.abs(mid(r) - mid(row[0])) <= 6), row);
+      expect(`${at}: the live ratio is the compact one`, /^\d+\/\d+$/.test(got.pillText.replace(/\s/g, '')), got.pillText);
+      expect(`${at}: the tabs sit below that row`, got.tabs.every((t) => t.t >= bottom - 1), { bottom, tabs: got.tabs });
+      expect(`${at}: the gear comes after the picker and the ratio`, got.gear.l >= got.picker.r - 1 && got.gear.l >= got.pill.r - 1, got);
+      expect(`${at}: nothing is cut off or wider than the screen`, got.scroll <= got.vw + 1 && [...row, ...got.tabs].every((r) => r.l >= -1 && r.r <= got.vw + 1), got);
+    }
+    await page.setViewport(WIDE);
+  }
   // The settings have tables that scroll inside a box of their own. The page around them does not.
   async function lookAround(name) {
     for (const [size, box] of [['wide', WIDE], ['phone', PHONE]]) {
@@ -364,6 +396,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       await look('local-fleet');
       await menus('local-fleet');
       await themeRoundTrip('local-fleet');
+      await headerRows('local-fleet');
       await open('/global', local);
       expect('the global settings have Users & access', /Who can sign in/.test(await text()));
       await lookAround('local-global');
@@ -449,6 +482,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       await hierarchy('admin-fleet', true);
       await menus('admin-fleet');
       await themeRoundTrip('admin-fleet');
+      await headerRows('admin-fleet');
       for (const [name, path] of [['admin-project', '/map/acme-widget.html'], ['admin-account', '/account'], ['admin-preview', '/access/preview']]) {
         await open(path);
         await look(name);
