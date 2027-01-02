@@ -1,11 +1,13 @@
 package criteria
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -708,6 +710,15 @@ func (r *fakeRepo) git(_ context.Context, dir string, args []string) (GitResult,
 			r.write(dir, name, r.commits[r.sha(dir, args[at-1])][name])
 		}
 		return ok("")
+	case is("merge-file "):
+		var out bytes.Buffer
+		cmd := exec.Command("git", args...)
+		cmd.Stdout = &out
+		code := 0
+		if cmd.Run() != nil {
+			code = 1
+		}
+		return GitResult{Stdout: out.Bytes(), ExitCode: code}, nil
 	case is("reset "):
 		r.put(dir, r.at[dir])
 		return ok("")
@@ -752,6 +763,12 @@ func (r *fakeRepo) run(_ context.Context, cmd Command) (CommandResult, error) {
 		if strings.Contains(string(text), "broken") || strings.Contains(string(text), "renamed") && strings.Contains(string(feature), "renamed") {
 			out.WriteString("ERROR collecting " + cmd.Argv[i+1] + ": no such column: legacy_id\n")
 			code = 2
+			continue
+		}
+		// "stalesetup" is a shared setup the base branch has since replaced.
+		if strings.Contains(string(text), "stalesetup") {
+			out.WriteString(badGreet)
+			code = 1
 			continue
 		}
 		// "trio" passes AC1, AC2 and AC6 at every commit.
@@ -818,6 +835,16 @@ func TestQARunFrozenTests(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.dir, ".talos/qa-run-9")); !os.IsNotExist(err) {
 		t.Error("a passing run left the earlier raw output")
 	}
+
+	t.Run("AC1 base drift in the same test file is not weakened", func(t *testing.T) {
+		pad := ".\n.\n.\n"
+		r := newRepo(t, map[string]string{greet: "stalesetup\n" + pad + "check\n"}, map[string]string{greet: "freshsetup\n" + pad + "check\n", "feature.txt": "hello"})
+		r.commits[baseSHA][greet] = "stalesetup\n" + pad
+		r.commits["origin/main"] = map[string]string{greet: "freshsetup\n" + pad}
+		got := qa(r.engine(greetSpec, nil), "")
+		equal(t, "verdict", got.Verdict, "PASS")
+		lacks(t, "report", got.Stdout, "weakened")
+	})
 
 	// An older case the red copy still holds fails on the new code: named, not judged.
 	r = newRepo(t, map[string]string{greet: "check old"}, map[string]string{greet: "check", "feature.txt": "hello"})
