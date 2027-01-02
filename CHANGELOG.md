@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(qa): `talos criteria qa-run` no longer reports a criterion `weakened` when the red commit's test file fails at the head only because the base branch changed its shared setup or unrelated tests after the red commit; a genuinely loosened test is still flagged.
 - feat(dashboard): on phones, Fleet has a compact toolbar above the tabs. Open the account menu to change the theme.
 - feat(dashboard): Fleet groups lanes by repository and shows how many lanes each project holds. Runs waiting without a lane stay with their project.
 - fix(criteria): a `(covered: ...)` test title that holds a comma goes in backticks and is read as one name, alone or mixed with plain entries (an ambiguous quoting is refused), and a `(walk)` criterion is its own kind that red-check never flips and revise-spec never rewrites, so a replayed or walk-only finding no longer stops the run.
