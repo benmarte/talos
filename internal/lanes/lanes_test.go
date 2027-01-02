@@ -1061,6 +1061,99 @@ func TestCheckpointAndHandoff(t *testing.T) {
 	}
 }
 
+func TestDeveloperBrief(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.git(f.l1, "checkout", "-q", issueBranch)
+	r := f.open(f.l1)
+	hash := strings.Repeat("a", 64)
+	in := BriefInput{Base: "main", Spec: SpecID{Comment: "42", Hash: hash}, WIP: WIPID{Status: WIPUnsaved},
+		Stop: "turn-limit rc=1 turns=unknown", Pending: "the parser"}
+	stage, step := "developer", "run the parser test"
+	_, err := r.Checkpoint(ctx, 9, CheckpointOptions{Local: true, Update: HandoffUpdate{Stage: &stage, CriteriaDone: []int{1},
+		CriteriaRemaining: []int{2}, LastVerify: &Verify{Cmd: "go test ./p", RC: 0}, NextStep: &step}})
+	check(t, err)
+	state, err := r.StateDir(ctx)
+	check(t, err)
+	file := filepath.Join(state, "handoff", "9.json")
+
+	t.Run("AC1 a version 2 brief round-trips and stays private", func(t *testing.T) {
+		v1, err := r.ReadHandoff(ctx, 9)
+		check(t, err)
+		equal(t, "a v1 file is read", v1.Version, 1)
+		check(t, r.WriteBrief(ctx, 9, in))
+		h, why := r.ReadBrief(ctx, 9, BriefNow{Base: "main", Spec: &in.Spec})
+		equal(t, "compatible", why, "")
+		id, _ := r.repoID(ctx)
+		equal(t, "fields", fmt.Sprintf("%d %t %d %s %s %v %v|%s|%v|%s|%s", h.Version, h.Repo == id, h.Issue, h.Stage, h.Base, *h.Spec, *h.WIP,
+			h.Stop, h.Verified, h.Pending, h.NextStep),
+			"2 true 9 developer main {42 "+hash+"} {unsaved  }|turn-limit rc=1 turns=unknown|[{1 go test ./p rc=0}]|the parser|run the parser test")
+		info, err := os.Stat(file)
+		check(t, err)
+		equal(t, "mode", info.Mode().Perm(), os.FileMode(0o600))
+		_, err = r.ReadHandoff(ctx, 9)
+		check(t, err)
+	})
+
+	t.Run("AC2 an incompatible brief is refused with one word", func(t *testing.T) {
+		other := SpecID{Comment: "43", Hash: hash}
+		for name, c := range map[string]struct {
+			now  BriefNow
+			want string
+		}{"spec": {BriefNow{Spec: &other}, "spec-changed"}, "hash": {BriefNow{Spec: &SpecID{"42", strings.Repeat("b", 64)}}, "spec-changed"},
+			"base": {BriefNow{Base: "dev"}, "base-changed"}} {
+			_, why := r.ReadBrief(ctx, 9, c.now)
+			equal(t, name, why, c.want)
+		}
+		_, why := r.ReadBrief(ctx, 8, BriefNow{})
+		equal(t, "missing", why, "none")
+		data, err := os.ReadFile(file)
+		check(t, err)
+		for name, c := range map[string]struct{ from, to, want string }{
+			"version": {`"v":2`, `"v":3`, "version"}, "repo": {`"repo":"`, `"repo":"0`, "stale"},
+			"partial file": {`"stage"`, `"sta`, "stale"}, "head": {`"head":"`, `"head":"0000`, "stale"}} {
+			write(t, file, strings.Replace(string(data), c.from, c.to, 1))
+			_, why := r.ReadBrief(ctx, 9, BriefNow{})
+			equal(t, name, why, c.want)
+		}
+		write(t, file, string(data))
+		partial := in
+		partial.WIP = WIPID{Status: WIPPartial}
+		check(t, r.WriteBrief(ctx, 9, partial))
+		h, why := r.ReadBrief(ctx, 9, BriefNow{})
+		equal(t, "partial stays partial", h.WIP.Status+why, WIPPartial)
+		saved := in
+		saved.WIP = WIPID{Status: WIPSaved, Ref: "refs/talos/wip/9/developer", Commit: f.base}
+		check(t, r.WriteBrief(ctx, 9, saved))
+		h, _ = r.ReadBrief(ctx, 9, BriefNow{})
+		equal(t, "saved identity", *h.WIP, saved.WIP)
+	})
+
+	t.Run("AC3 a brief with a secret, a control character or an oversize field is refused", func(t *testing.T) {
+		check(t, r.WriteBrief(ctx, 9, in))
+		before, err := os.ReadFile(file)
+		check(t, err)
+		bad := map[string]func(*BriefInput){
+			"secret":  func(b *BriefInput) { b.Pending = "use ghp_abc" },
+			"control": func(b *BriefInput) { b.Pending = "a\x1b[31mb" },
+			"long":    func(b *BriefInput) { b.Pending = strings.Repeat("x", 301) },
+			"stop":    func(b *BriefInput) { b.Stop = strings.Repeat("x", 201) },
+			"status":  func(b *BriefInput) { b.WIP = WIPID{Status: "saved-ish"} },
+			"newline": func(b *BriefInput) { b.Stop = "a\nb" },
+		}
+		for name, mutate := range bad {
+			b := in
+			mutate(&b)
+			if err := r.WriteBrief(ctx, 9, b); !errors.Is(err, ErrHandoffRejected) || strings.Contains(err.Error(), "ghp_") {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		after, err := os.ReadFile(file)
+		check(t, err)
+		equal(t, "the previous brief is kept", string(after), string(before))
+	})
+}
+
 func TestForbiddenFiles(t *testing.T) {
 	judge := func(rule ForbiddenFiles, paths ...string) string {
 		forbidden, rejected := rule.Judge(paths)

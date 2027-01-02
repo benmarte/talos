@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/benmarte/talos"
 	"github.com/benmarte/talos/internal/events"
+	"github.com/benmarte/talos/internal/lanes"
 	"github.com/benmarte/talos/internal/prompt"
 	"github.com/benmarte/talos/internal/runner"
 )
@@ -257,6 +259,78 @@ func sealedFixture(t *testing.T, dir string, env []string, git func(...string) s
 		t.Fatal(reason)
 	}
 	return e
+}
+
+func TestDeveloperBriefAtStageEnd(t *testing.T) {
+	e := executionFixture(t, `{"runner":"custom","runner_cmd":"/bin/cat"}`, "")
+	cmd := exec.CommandContext(t.Context(), "git", "checkout", "-q", "-b", "fix/issue-9-x")
+	cmd.Dir, cmd.Env = e.Dir, e.Env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git checkout: %v: %s", err, out)
+	}
+	at, err := e.Lanes.Position(t.Context(), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := lanes.SpecID{Comment: "42", Hash: strings.Repeat("c", 64)}
+	ref := "refs/talos/wip/9/developer"
+	limited := func(turns, limit *int64, attempts int) runner.Result {
+		r := runner.Result{ExitCode: 1}
+		for i := 1; i <= attempts; i++ {
+			r.Attempts = append(r.Attempts, runner.Attempt{Index: i, Runner: runner.Claude, Detail: "turn-limit", Class: runner.ClassTask, Turns: turns, TurnLimit: limit})
+		}
+		return r
+	}
+	ninetyOne, ninety := int64(91), int64(90)
+	brief := func(x Execution, ctx context.Context) (lanes.Handoff, string) {
+		t.Helper()
+		x.work, x.Request = e.Lanes, prompt.Request{Role: "developer", Issue: 9}
+		x.writeBrief(ctx, nil, "main", spec, at, errors.New("stage developer: runner exited 1"))
+		return e.Lanes.ReadBrief(t.Context(), 9, lanes.BriefNow{})
+	}
+	t.Run("AC4 a turn-limit stop leaves its facts and the saved work", func(t *testing.T) {
+		h, why := brief(Execution{Result: limited(&ninetyOne, &ninety, 1), saved: lanes.SaveResult{State: lanes.SaveDone, Ref: ref, Commit: at.Head}}, t.Context())
+		if why != "" || !strings.Contains(h.Stop, "turn-limit") || !strings.Contains(h.Stop, "turns=91 limit=90") ||
+			*h.WIP != (lanes.WIPID{Status: lanes.WIPSaved, Ref: ref, Commit: at.Head}) || len(h.Verified) != 0 {
+			t.Fatalf("%q: %+v %+v", why, h, h.WIP)
+		}
+	})
+	t.Run("AC4 turns are the runner's count, unknown when it reports none", func(t *testing.T) {
+		h, _ := brief(Execution{Result: limited(nil, nil, 3)}, t.Context())
+		if !strings.Contains(h.Stop, "turns=unknown") || strings.Contains(h.Stop, "turns=3") || strings.Contains(h.Stop, "limit=") {
+			t.Errorf("turns taken from the attempts: %q", h.Stop)
+		}
+	})
+	t.Run("AC4 a failed or partial save is named, never saved", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			x    Execution
+			want string
+		}{
+			"unsaved": {Execution{unsaved: true, saved: lanes.SaveResult{State: lanes.SaveDone, Ref: ref, Commit: at.Head}}, lanes.WIPUnsaved},
+			"skipped": {Execution{saved: lanes.SaveResult{State: lanes.SaveDone, Ref: ref, Commit: at.Head, Skipped: []string{"key.pem"}}}, lanes.WIPPartial},
+			"nested":  {Execution{saved: lanes.SaveResult{State: lanes.SaveUnsupported}}, lanes.WIPPartial},
+			"nothing": {Execution{}, lanes.WIPClean},
+		} {
+			c.x.Result = limited(nil, nil, 1)
+			if h, _ := brief(c.x, t.Context()); h.WIP == nil || *h.WIP != (lanes.WIPID{Status: c.want}) {
+				t.Errorf("%s: %+v", name, h.WIP)
+			}
+		}
+	})
+	t.Run("AC5 a cancelled stage still writes, and only a developer does", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, why := brief(Execution{Result: limited(nil, nil, 1)}, ctx); why != "" {
+			t.Fatalf("a cancelled stage wrote no brief: %s", why)
+		}
+		before, _ := e.Lanes.ReadBrief(t.Context(), 9, lanes.BriefNow{})
+		x := Execution{work: e.Lanes, Request: prompt.Request{Role: "docs", Issue: 9}, Result: runner.Result{ExitCode: 1}}
+		x.writeBrief(t.Context(), nil, "main", spec, at, errors.New("x"))
+		after, _ := e.Lanes.ReadBrief(t.Context(), 9, lanes.BriefNow{})
+		if after.Time != before.Time || after.Stop != before.Stop {
+			t.Error("a docs stage wrote a brief")
+		}
+	})
 }
 
 func TestExecutionSealedDriverCapturesOnlyFinalMessage(t *testing.T) {

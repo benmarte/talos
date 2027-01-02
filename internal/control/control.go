@@ -1632,7 +1632,7 @@ func (c CLI) handoff(ctx context.Context) int {
 	if err != nil {
 		return c.refuse("scratch-unavailable", 1)
 	}
-	text, err := Handoff{Dir: state, Program: c.Program, Notice: c.Stderr}.Show()
+	text, err := Handoff{Dir: state, Program: c.Program, Notice: c.Stderr, Brief: c.brief(ctx)}.Show()
 	io.WriteString(c.Stdout, text)
 	if err != nil {
 		fmt.Fprintf(c.Stderr, "%s: %v\n", HandoffName, err)

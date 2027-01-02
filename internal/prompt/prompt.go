@@ -190,6 +190,9 @@ type Request struct {
 	CandidateSHA string
 	// Handoff says an earlier run of the issue left a checkpoint.
 	Handoff bool
+	// Brief is the compatible developer brief of the issue as plain lines; the
+	// prompt shows it as untrusted data. "" says there is none that fits.
+	Brief string
 
 	Dispatch Dispatch
 	// ResultContext is the identity of a driver-owned judgment
