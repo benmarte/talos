@@ -15,6 +15,8 @@ import (
  "strings"
  "syscall"
  "time"
+
+ "github.com/benmarte/talos/internal/control"
 )
 
 // Open each component without following links. State artifacts can be
@@ -59,10 +61,9 @@ func(p *project)readObservers(){
  take:=func(path string,n int,role,name string){data,t:=artifact(path,8<<20);var v struct{Role,Observer string;Findings []json.RawMessage};if json.Unmarshal(data,&v)!=nil||v.Findings==nil{return};role,name=cmp.Or(role,v.Role),cmp.Or(v.Observer,name);key:=observerKey{n,role,name};count:=len(v.Findings);if !t.Before(p.observers[key].time){p.observers[key]=finding{t,count}};if !t.Before(last[name]){last[name]=t;words,tone:="clean","mint";if count>0{words,tone=plural(count,"finding"),"amber"};p.ObserverLast[name]=[2]string{fmt.Sprintf("%s · #%d %s",words,n,role),tone}}}
  for _,id:=range names(root){n,err:=strconv.Atoi(id);if err!=nil||n<=0{continue};for _,role:=range names(filepath.Join(root,id)){dir:=filepath.Join(root,id,role);if role=="last.json"{take(dir,n,"","");continue};dir=filepath.Join(dir,"results");for _,file:=range names(dir){if name,ok:=strings.CutSuffix(file,".json");ok{take(filepath.Join(dir,file),n,role,name)}}}}
 }
-var titleUnsafe=regexp.MustCompile(`[^A-Za-z0-9_-]`)
 var scp=regexp.MustCompile(`^(?:[^/@:]+@)?([A-Za-z0-9.-]+):([^/].*)$`)
 func(p *project)links(env []string,home string){
- dir:=envValue(env,"XDG_RUNTIME_DIR");if dir==""&&home!=""{dir=filepath.Join(home,".cache")};if filepath.IsAbs(dir){parts:=strings.Split(p.slug,"/");p.titlePrefix=filepath.Join(dir,"talos/meta",titleUnsafe.ReplaceAllString(strings.Join(parts[max(0,len(parts)-2):],"/"),"_")+".issue.")}
+ dir:=envValue(env,"XDG_RUNTIME_DIR");if dir==""&&home!=""{dir=filepath.Join(home,".cache")};if filepath.IsAbs(dir){p.titlePrefix=filepath.Join(dir,"talos/meta",control.TitleKey(p.slug)+".issue.")}
  raw,_:=artifact(filepath.Join(filepath.Dir(p.state),"config"),1<<20);origin:=false;remote:=""
  for line:=range strings.SplitSeq(string(raw),"\n"){line=strings.TrimSpace(line);if strings.HasPrefix(line,"["){origin=strings.EqualFold(line,`[remote "origin"]`);continue};k,v,ok:=strings.Cut(line,"=");if ok&&origin&&strings.EqualFold(strings.TrimSpace(k),"url"){remote=strings.Trim(strings.TrimSpace(v),`"`)}}
  if m:=scp.FindStringSubmatch(remote);m!=nil{remote="ssh://"+m[1]+"/"+m[2]}
