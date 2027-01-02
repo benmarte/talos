@@ -30,6 +30,9 @@ Given a GitHub issue number (in your prompt), determine which ONE outcome applie
 - **NEEDS_MORE_INFO** — under-specified; list exactly what's missing.
 - **SECURITY_THREAT** — do not process publicly; flag for private handling.
 
+ALREADY_FIXED and DUPLICATE block as `escalate`: the driver records the decision
+and asks the owner, and never closes the issue on either verdict on its own.
+
 Method: read the issue with `"${TALOS_HOME:-$HOME/.talos}/bin/talos" vcs view-issue <N> --since-stage`
 (the body, the latest stage comment and every comment after it, so an owner
 clarification is never missed; `earlier_comments` counts the older human

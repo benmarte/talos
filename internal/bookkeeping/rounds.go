@@ -163,6 +163,8 @@ func (g *gating) run(ctx context.Context) error {
 			return stop("label-failed")
 		}
 		g.warn("unblock-failed")
+	} else {
+		g.lift(a.Issue)
 	}
 	card, err := g.moveBoard(ctx, a.Issue, "In progress")
 	if card.TokenNeeded != "" {
@@ -1662,6 +1664,8 @@ func (c *call) parkedRound(ctx context.Context, pr, issue int, answered, leased,
 		}
 		if !c.vcs(ctx, "label-issue", num(issue), "--remove", LabelBlocked).ok() {
 			c.warn("label-failed")
+		} else {
+			c.lift(issue)
 		}
 		c.release(ctx, issue)
 		return Step{Kind: StepNext}, nil
@@ -2260,11 +2264,13 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 		Draft: run.Draft, CIPending: o.CIPending, Tokens: run.Tokens, ToolUses: run.ToolUses,
 		DurationS: run.DurationS, Model: run.Model, Dispatch: run.ID, Driver: true,
 		FixRound: run.Shape == "fix-round", Fix: o.Fix, StampRecord: run.StampRecord, Resume: run.Resume,
+		Head: run.Head, Reason: blockReason(run.Role, o.Verdict, o.Message),
 	}
 	// The same ready head is about to run QA again. Converting it to a
-	// draft would park it behind the very CI gate it just passed.
+	// draft would park it behind the very CI gate it just passed, and nothing
+	// is parked, so nothing is decided.
 	if retryableQA(&run, &o) {
-		d.Draft = false
+		d.Draft, d.Retrying = false, true
 	}
 	if run.OwnerRetry && run.Role == "qa" && !o.CIPending && (o.Verdict == "PASS" || o.Verdict == "FAIL") {
 		d.ownerRetryHead = run.Head

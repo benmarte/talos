@@ -64,6 +64,16 @@ type Done struct {
 
 	ownerRetryHead string
 
+	// Reason is the driver's own read of what went wrong, from the stage's
+	// opening line; Head is the head a PR stage was read at. Both are empty
+	// when unread, and neither is ever taken from the stage's prose.
+	Reason string
+	Head   string
+
+	// Retrying marks a QA environment failure the driver runs again on the same
+	// head at once: the issue is not parked, so no decision is kept for it.
+	Retrying bool
+
 	// Resume says that an earlier call with these arguments may have been cut
 	// off. Comments are then looked for before they are posted.
 	Resume bool
@@ -93,6 +103,9 @@ type Result struct {
 
 	Spend    string
 	Warnings []string
+
+	// Decision is the run line of the decision kept for a blocked outcome.
+	Decision string
 
 	// Held are the writes whose outcome is not known.
 	Held []Held
@@ -295,7 +308,7 @@ func (k *Keeper) done(ctx context.Context, d Done) Result {
 		c.emit("next", next)
 	}
 	lines, line, code := c.finish(err)
-	r := Result{OK: err == nil, Stop: line, Held: c.held, Output: Render(lines), Exit: code}
+	r := Result{OK: err == nil, Stop: line, Held: c.held, Output: Render(lines), Exit: code, Decision: c.decision}
 	if r.OK {
 		r.Next, r.SpecCheck = next, slug
 		r.Spend, r.Warnings = value(lines, "spend"), c.warnings()
@@ -669,6 +682,10 @@ func (s *closing) recordSection(ctx context.Context) {
 func (s *closing) announce(ctx context.Context, reasons []string) {
 	d := &s.d
 	column, text, event := outcome(d)
+	var decided *Decision
+	if event == "blocked" {
+		decided = s.decide() // kept before the label that parks the issue
+	}
 	if d.Verdict == "BLOCKED" {
 		s.blockLabels(ctx, d.Issue, d.PR)
 	}
@@ -686,6 +703,10 @@ func (s *closing) announce(ctx context.Context, reasons []string) {
 			why = text + "; " + why
 		}
 		text = why
+	}
+	if decided != nil {
+		text = strings.TrimSpace(text + "; " + decided.Fields())
+		s.showDecision(ctx, decided)
 	}
 	model := d.Model
 	if model != "" && !modelArg.MatchString(model) {
