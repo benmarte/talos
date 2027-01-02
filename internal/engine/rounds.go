@@ -407,6 +407,9 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 	if err := f.e.DispatchBudget(ctx, req.Issue); err != nil {
 		return executionStop(Execution{Request: req}, err)
 	}
+	if req.Role != router.StageDocs {
+		f.keeper.LiftDecision(ctx, req.Issue, req.PR) // a verified owner unblock ends a stale hold
+	}
 	if req.Shape == prompt.SpecRepair {
 		// The PM renders against the issue. Keep the PR on run so Done can
 		// resume its correction instead of starting another developer.
@@ -755,8 +758,10 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 		if r.Spend != "" {
 			io.WriteString(f.opt.Stdout, bookkeeping.Render([]bookkeeping.Line{{Key: "spend", Value: r.Spend}}))
 		}
+		f.showDecision(r)
 		s := f.observe(ctx, f.keeper.Settle(recordCtx, run, o, r))
 		f.refreshMap(ctx, nil)
+		s = f.parkedWithDecision(run.Issue, r, s)
 		if f.opt.WaitRetry && s.Kind == bookkeeping.StepStop && s.Exit == 0 && s.Line == verifySlotWait && run.Role == router.StageDeveloper && run.PR == 0 && o.Verdict == "PR_OPENED" {
 			return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "verify-slot", PR: o.PR, Issue: run.Issue, RetryAfter: 60})
 		}
