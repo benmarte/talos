@@ -204,7 +204,8 @@ def seed(box, oracle):
     for name, observer, role, ids in [('103/reviewer/results/lint', 'lint', 'reviewer', 'ab'),
                                        ('104/last', 'lint', 'developer', 'cde'), ('103/last', 'fmt', 'qa', '')]:
         put(state / f'observers/{name}.json', json.dumps(dict(observer=observer, role=role, findings=[dict(id=i) for i in ids])))
-    put(box / 'run/talos/meta/acme_widget.issue.103', 'Cache the widget list\n')
+    for key in ('acme_widget', 'acme%2Fwidget'):  # the release layout and the full-slug key
+        put(box / f'run/talos/meta/{key}.issue.103', 'Cache the widget list\n')
     for scope in (repo, tool):
         put(scope / 'skills/house-style/SKILL.md', 'x\n')
     put(tool / 'maps/index.json', json.dumps(registry, indent=1))

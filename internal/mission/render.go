@@ -144,7 +144,7 @@ func stageName(s string) string {
 }
 func tone(s string) string { return cmp.Or(stages[s][1], "cyan") }
 func (d *Deck) LanesChip() string {
-	return fmt.Sprintf(`<span class="livepill" data-piece="lanes-live"><i></i>%d / %d lanes live</span>`, len(d.lanes), d.maxLanes)
+	return fmt.Sprintf(`<span class="livepill" data-piece="lanes-live"><i></i><span>%d<span class="lane-slash">/</span>%d<span class="wide-label"> lanes live</span></span></span>`, len(d.lanes), d.maxLanes)
 }
 func (d *Deck) HeaderExtras() string {
 	return `<span data-piece="meta"><span class="meta">updated ` + d.opt.Now.Format("02 Jan 15:04") + `</span></span>` + d.LanesChip()
@@ -330,7 +330,7 @@ func (d *Deck) kpis() string {
 	live := held + len(d.loose)
 	starting := ""
 	if len(d.loose) > 0 {
-		starting = ", " + strconv.Itoa(len(d.loose)) + " starting"
+		starting = ", " + plural(len(d.loose), "run") + " without a lane"
 	}
 	laneNote := note
 	if queued > 0 {
@@ -339,7 +339,7 @@ func (d *Deck) kpis() string {
 	}
 	return part("kpis", "mc-kpis", `<h2 class="mc-sr">Now</h2>`+
 		tile("live", "cyan", "Live now", strconv.Itoa(live), "", status, plural(held, "lane")+starting, slots(held, d.maxLanes))+
-		tile("lanes", "blue", "Lanes held", fmt.Sprintf("%d of %d", held, d.maxLanes), "", fmt.Sprintf("%d free", max(0, d.maxLanes-held)), laneNote, slots(held, d.maxLanes))+
+		tile("lanes", "blue", "Lanes held", fmt.Sprintf("%d of %d", held, d.maxLanes), "", "", laneNote, slots(held, d.maxLanes))+
 		tile("merged", "mint", "Merged · 7d", strconv.Itoa(merged), "PRs", delta(merged, sum(d.merges[16:23])), fmt.Sprintf("best day this week: %d", slices.Max(week)), spark(week))+
 		tile("tokens", "violet", "Tokens · 7d", value, unit, delta(tokens, sum(d.tokens[16:23])), per, spark(tw)))
 }
