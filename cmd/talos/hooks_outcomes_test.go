@@ -26,7 +26,7 @@ func TestHookTitleCacheExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := promptFile(t, dir, "talos/meta/owner_project.issue.7", "old title\n")
+	path := promptFile(t, dir, "talos/meta/owner%2Fproject.issue.7", "old title\n")
 	for _, age := range []time.Duration{6*time.Hour - time.Second, 6 * time.Hour} {
 		stamp := time.Unix(1700000000, 0).Add(-age)
 		if err := os.Chtimes(path, stamp, stamp); err != nil {

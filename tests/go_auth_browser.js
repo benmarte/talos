@@ -165,6 +165,48 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
     }
     await page.setViewport(WIDE);
   }
+  // The theme switch rides the breakpoint both ways: one control, in a menu on the phone, back in the
+  // header on the desktop, and the open menu stays on the screen at 320 and 361 too.
+  async function themeRoundTrip(name) {
+    for (const [size, box, phone] of [['320', { width: 320, height: 700 }, true], ['361', { width: 361, height: 780 }, true], ['phone', PHONE, true], ['desktop', WIDE, false], ['phone again', PHONE, true], ['desktop again', WIDE, false]]) {
+      await page.setViewport(box);
+      await sleep(200);
+      const got = await read((phone) => {
+        const themes = [...document.querySelectorAll('header [data-piece="theme"]')];
+        const account = document.querySelector('header .tx-who');
+        const own = document.querySelector('header .theme-menu');
+        const menu = own || account;
+        let rect = null, pop = null;
+        if (phone && menu && themes[0]) {
+          menu.open = true;  // a closed details renders nothing, so the switch must be measured open
+          const r = themes[0].getBoundingClientRect(), p = menu.querySelector('.mc-pop'), b = p ? p.getBoundingClientRect() : null;
+          rect = { width: r.width, right: r.right };
+          if (b) pop = { width: b.width, left: b.left, right: b.right };
+          menu.open = false;
+        } else if (themes[0]) {
+          const r = themes[0].getBoundingClientRect();
+          rect = { width: r.width, right: r.right };
+        }
+        return {
+          n: themes.length,
+          inMenu: themes.every((el) => !!el.closest('.mc-pop')),
+          inAccount: themes.every((el) => !!account && account.contains(el)),
+          ownMenu: !!own,
+          rect, pop,
+          wide: document.documentElement.clientWidth,
+        };
+      }, phone);
+      const at = `${name}, ${size}`;
+      expect(`${at}: the theme switch is one control`, got.n === 1, got);
+      if (phone) {
+        expect(`${at}: it sits in a menu on the phone`, got.inMenu && (got.inAccount || got.ownMenu), got);
+        expect(`${at}: the open menu keeps the switch and itself on the screen`, !!got.rect && got.rect.width > 0 && got.rect.right <= got.wide + 1 && !!got.pop && got.pop.width > 0 && got.pop.left >= -1 && got.pop.right <= got.wide + 1, got);
+      } else {
+        expect(`${at}: it leaves the menu on the desktop`, !got.inMenu && !got.ownMenu && !!got.rect && got.rect.width > 0 && got.rect.right <= got.wide + 1, got);
+      }
+    }
+    await page.setViewport(WIDE);
+  }
   // The settings have tables that scroll inside a box of their own. The page around them does not.
   async function lookAround(name) {
     for (const [size, box] of [['wide', WIDE], ['phone', PHONE]]) {
@@ -321,6 +363,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       expect('the local Fleet has no sign out', await count('form[action="/signout"]') === 0);
       await look('local-fleet');
       await menus('local-fleet');
+      await themeRoundTrip('local-fleet');
       await open('/global', local);
       expect('the global settings have Users & access', /Who can sign in/.test(await text()));
       await lookAround('local-global');
@@ -405,6 +448,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
       await look('admin-fleet');
       await hierarchy('admin-fleet', true);
       await menus('admin-fleet');
+      await themeRoundTrip('admin-fleet');
       for (const [name, path] of [['admin-project', '/map/acme-widget.html'], ['admin-account', '/account'], ['admin-preview', '/access/preview']]) {
         await open(path);
         await look(name);

@@ -330,7 +330,7 @@ func (d *Deck) kpis() string {
 	live := held + len(d.loose)
 	starting := ""
 	if len(d.loose) > 0 {
-		starting = ", " + strconv.Itoa(len(d.loose)) + " starting"
+		starting = ", " + plural(len(d.loose), "run") + " without a lane"
 	}
 	laneNote := note
 	if queued > 0 {
@@ -339,7 +339,7 @@ func (d *Deck) kpis() string {
 	}
 	return part("kpis", "mc-kpis", `<h2 class="mc-sr">Now</h2>`+
 		tile("live", "cyan", "Live now", strconv.Itoa(live), "", status, plural(held, "lane")+starting, slots(held, d.maxLanes))+
-		tile("lanes", "blue", "Lanes held", fmt.Sprintf("%d of %d", held, d.maxLanes), "", fmt.Sprintf("%d free", max(0, d.maxLanes-held)), laneNote, slots(held, d.maxLanes))+
+		tile("lanes", "blue", "Lanes held", fmt.Sprintf("%d of %d", held, d.maxLanes), "", "", laneNote, slots(held, d.maxLanes))+
 		tile("merged", "mint", "Merged · 7d", strconv.Itoa(merged), "PRs", delta(merged, sum(d.merges[16:23])), fmt.Sprintf("best day this week: %d", slices.Max(week)), spark(week))+
 		tile("tokens", "violet", "Tokens · 7d", value, unit, delta(tokens, sum(d.tokens[16:23])), per, spark(tw)))
 }

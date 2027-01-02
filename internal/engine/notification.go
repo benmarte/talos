@@ -29,7 +29,6 @@ var noticeActions = map[string]string{"pr-opened": "PR opened", "merged": "merge
 var noticeColors = map[string]int{"merged": 0x2ecc71, "issue-closed": 0x2ecc71, "qa": 0x2ecc71, "blocked": 0xe74c3c, "security": 0xe67e22, "reviewer": 0x9b59b6}
 var noticeSlug = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 var noticeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(?::[0-9]+)?$`)
-var noticeCacheKey = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 var noticeFence = regexp.MustCompile("`{3,}")
 
 // Only the exported fields go to notifications.cmd. Template substitution

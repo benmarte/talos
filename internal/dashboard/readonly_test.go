@@ -412,7 +412,7 @@ func TestWritableEditorKeepsItsControlsBesideTheRemoteView(t *testing.T) {
 	origin, local := f.serve(true)
 	fleet, _ := f.ask(local, "GET", origin+"/", 200, "", nil)
 	for _, want := range []string{`href="/global"`, webui.Gear, `src="/app.js"`, `data-csrf="`, `data-files="{`, `data-stop="now"`, `data-stop="graceful"`, `data-forget="acme/widget"`, `data-forget="acme/gone"`,
-		`id="add"`, `id="unlinked"`, `action="/shutdown"`, `href="/project/acme/widget">Settings</a>`, "Stop after this stage", "Stop now…", `data-label="acme/widget #19 · QA · run ` + strings.Repeat("a", 32)[:8] + `"`, "1 live · 1 of 4 lanes held · 3 free", "Run the queue", "Runs start in a terminal"} {
+		`id="add"`, `id="unlinked"`, `action="/shutdown"`, `href="/project/acme/widget">Settings</a>`, "Stop after this stage", "Stop now…", `data-label="acme/widget #19 · QA · run ` + strings.Repeat("a", 32)[:8] + `"`, "1 live · 1 of 4 lanes held", "Run the queue", "Runs start in a terminal"} {
 		if !strings.Contains(fleet, want) {
 			t.Errorf("the editor's Fleet lost %q", want)
 		}

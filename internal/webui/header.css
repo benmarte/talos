@@ -34,4 +34,6 @@ header .lane-slash{margin-inline:.6em}
   header [data-piece=switcher]>summary{padding-inline:6px;gap:4px}
   header .livepill{margin-inline:4px;padding-inline:6px}
   header .livepill i{display:none}
+  /* Without a picker nothing grows, so the pill keeps the spacer that ends the row. */
+  header:not(:has([data-piece=switcher])) .livepill{margin-left:auto}
 }

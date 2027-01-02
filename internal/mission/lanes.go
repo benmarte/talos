@@ -475,7 +475,7 @@ func (d *Deck) lanesHTML() string {
 	if free > 0 {
 		fmt.Fprintf(&cards, `<p class="mc-lane-free" data-lane="free"><b>%s free</b> <span>New issues start here by themselves.</span></p>`, plural(free, "lane"))
 	}
-	note := show(d.opt.Live, strconv.Itoa(live)+" live · ") + fmt.Sprintf("%d of %d lanes held · %d free", held, d.maxLanes, free)
+	note := show(d.opt.Live, strconv.Itoa(live)+" live · ") + fmt.Sprintf("%d of %d lanes held", held, d.maxLanes)
 	foot := show(strings.Contains(cards.String(), `data-figure="tokens"`), `<p class="mc-foot">Tokens count finished stages; the running stage reports when it ends.</p>`)
 	return part("lanes", "mc-panel wide", head("Lanes", note)+d.status()+`<div class="mc-lanes">`+cards.String()+`</div>`+foot)
 }
