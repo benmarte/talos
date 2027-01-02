@@ -42,6 +42,7 @@ type Execution struct {
 	Request         prompt.Request
 	StampRecord     *string
 	QARun           []byte
+	QARunDriver     bool // The driver's own qa-run left results; QA can later replace QARun.
 	work            *lanes.Repo
 	workEnv         []string
 	slotState       string
@@ -49,6 +50,7 @@ type Execution struct {
 	saved           lanes.SaveResult // what saveWork kept, for its report
 	keptRef         string
 	proofDir        string // QA's run-owned proof directory, outside the checkout (#1763)
+	qaScratch       string // QA's run-owned scratch directory, TALOS_QA_SCRATCH (#1787)
 	interruptedHead string // local tip before saving an interrupted developer fix
 }
 
@@ -495,7 +497,7 @@ func (x *Execution) preQA(ctx context.Context, e *Engine) error {
 	if result.Head != "" && result.Head != req.Dispatch.SHA {
 		return &prompt.Stop{Reason: "head-moved", Code: 1}
 	}
-	x.QARun = []byte(result.Results)
+	x.QARun, x.QARunDriver = []byte(result.Results), result.Results != ""
 	req.QARunStatus = &result.ExitCode
 	return writeStageFile(e.Dir, "qa-run-"+pr+".out", []byte(result.Stdout+result.Stderr))
 }
@@ -814,6 +816,9 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	if x.proofDir, err = proofDir(ctx, dir, common, req, x.Dispatch.ID); err != nil {
 		return x, err
 	}
+	if x.qaScratch, err = qaScratchDir(common, req, x.Dispatch.ID); err != nil {
+		return x, err
+	}
 	env = x.stageEnv(e.Env, dir, program)
 	plan := stagePlan{runner: r, ask: ask, primary: primary, rendered: rendered, dir: dir, common: common, program: program, scripts: scripts, env: env, profile: profile}
 	if prepared != nil {
@@ -973,7 +978,7 @@ func (x *Execution) stageEnv(base []string, dir, program string) []string {
 			"TALOS_ADMISSION_HELD", "TALOS_ADMISSION_WAIT_DIR", "TALOS_ADMISSION_DIRECT", "TALOS_ADMISSION_ISSUE",
 			"TALOS_RESULT_EFFECT", "TALOS_RESULT_DIGEST", "TALOS_QA_RESULTS", "TALOS_RUN_STAGE", "TALOS_WRITE_LOG", "TALOS_BIN",
 			"TALOS_ROLE", "TALOS_ISSUE", "TALOS_ISSUE_NUMBER", "TALOS_PR", "TALOS_WORKTREE_PATH", "MODEL_FROM_TOKEN", "CLAUDE_API_CREDITS_KEY",
-			"TALOS_PROOF_DIR":
+			"TALOS_PROOF_DIR", "TALOS_QA_SCRATCH":
 			continue
 		}
 		env = append(env, entry)
@@ -983,6 +988,9 @@ func (x *Execution) stageEnv(base []string, dir, program string) []string {
 	}
 	if x.proofDir != "" {
 		env = append(env, "TALOS_PROOF_DIR="+x.proofDir)
+	}
+	if x.qaScratch != "" {
+		env = append(env, "TALOS_QA_SCRATCH="+x.qaScratch)
 	}
 	return append(env, "TALOS_BIN="+program, "TALOS_ROLE="+req.Role, "TALOS_ISSUE="+strconv.Itoa(req.Issue), "TALOS_PR="+pr,
 		"TALOS_ISSUE_NUMBER="+strconv.Itoa(req.Issue), "TALOS_WORKTREE_PATH="+dir, "TALOS_RUN_STAGE="+dir,
@@ -1004,6 +1012,26 @@ func proofDir(ctx context.Context, checkout, common string, req prompt.Request, 
 	if req.Role != router.StageQA {
 		return "", nil
 	}
+	name := runDirName(req, dispatch)
+	root, parts := common, []string{"talos", "proof"}
+	if proofIgnored(ctx, checkout, ".talos/proof/"+name) {
+		root, parts = checkout, []string{".talos", "proof"}
+	}
+	return runOwnedDir(root, parts, name)
+}
+
+// qaScratchDir is QA's writable scratch directory (#1787), TALOS_QA_SCRATCH:
+// build output and temporary files the walk needs, so QA never writes them into
+// the checkout's tracked tree. It is always under the git directory, so it shows
+// in no `git status`, and is made like the proof directory. Other roles get none.
+func qaScratchDir(common string, req prompt.Request, dispatch string) (string, error) {
+	if req.Role != router.StageQA {
+		return "", nil
+	}
+	return runOwnedDir(common, []string{"talos", "scratch"}, runDirName(req, dispatch))
+}
+
+func runDirName(req prompt.Request, dispatch string) string {
 	name := fmt.Sprintf("%d-%s", req.Issue, req.Role)
 	if id := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
@@ -1013,10 +1041,11 @@ func proofDir(ctx context.Context, checkout, common string, req prompt.Request, 
 	}, dispatch); id != "" {
 		name += "-" + id
 	}
-	root, parts := common, []string{"talos", "proof"}
-	if proofIgnored(ctx, checkout, ".talos/proof/"+name) {
-		root, parts = checkout, []string{".talos", "proof"}
-	}
+	return name
+}
+
+// runOwnedDir makes name under root/parts as a new directory the run owns.
+func runOwnedDir(root string, parts []string, name string) (string, error) {
 	parent := filepath.Join(append([]string{root}, parts...)...)
 	if err := worktreeDirs(root, parts...); err != nil {
 		return "", err
