@@ -1655,31 +1655,24 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 
 // rebaseFrozen brings the base branch's own changes to a test file into the
 // red commit's copy already checked out for the frozen run: a three-way merge
-// of the merge-base's text, the red copy and the base branch's tip. Without it
-// a shared setup the base changed after the red commit fails the red copy at
-// the head and the criterion reads as weakened. Only the base's drift comes in:
-// the criterion's own test stays as the red commit wrote it, so a loosening
+// of the red commit's parent text (where the red copy forked from the base),
+// the red copy and the merge-base's text (the base the head has absorbed).
+// Without it a shared setup the base changed after the red commit fails the red
+// copy at the head and the criterion reads as weakened. Only drift the head
+// already holds comes in, so a branch behind the base gains nothing it lacks,
+// and the criterion's own test stays as the red commit wrote it, so a loosening
 // still shows. A file the merge cannot settle is left as the red commit wrote it.
 func (q *qaRun) rebaseFrozen(path string) {
-	if q.mergeBase == "" || !q.exists(q.mergeBase, path) {
-		return
-	}
-	tip := ""
-	for _, ref := range []string{"origin/" + q.baseRef, q.baseRef} {
-		if q.exists(ref, path) {
-			tip = ref
-			break
-		}
-	}
-	if tip == "" {
+	rev := q.redRev(path)
+	if q.mergeBase == "" || q.redTests != "" || rev == "" || !q.exists(q.mergeBase, path) || !q.exists(rev+"^", path) {
 		return
 	}
 	ours, err := os.ReadFile(filepath.Join(q.top, path))
 	if err != nil {
 		return
 	}
-	base := q.git("show", q.mergeBase+":"+path).Stdout
-	theirs := q.git("show", tip+":"+path).Stdout
+	base := q.git("show", rev+"^:"+path).Stdout
+	theirs := q.git("show", q.mergeBase+":"+path).Stdout
 	if bytes.Equal(base, theirs) {
 		return
 	}

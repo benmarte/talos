@@ -828,8 +828,10 @@ func TestQARunFrozenTests(t *testing.T) {
 	t.Run("AC1 base drift in the same test file is not weakened", func(t *testing.T) {
 		pad := ".\n.\n.\n"
 		r := newRepo(t, map[string]string{greet: "stalesetup\n" + pad + "check\n"}, map[string]string{greet: "freshsetup\n" + pad + "check\n", "feature.txt": "hello"})
-		r.commits[baseSHA][greet] = "stalesetup\n" + pad
-		r.commits["origin/main"] = map[string]string{greet: "freshsetup\n" + pad}
+		r.commits[redSHA+"^"] = map[string]string{greet: "stalesetup\n" + pad}
+		r.commits[baseSHA][greet] = "freshsetup\n" + pad
+		// A base tip the head has not absorbed must not come into the frozen copy.
+		r.commits["origin/main"] = map[string]string{greet: "stalesetup\n" + pad + "newer\n"}
 		got := qa(r.engine(greetSpec, nil), "")
 		equal(t, "verdict", got.Verdict, "PASS")
 		lacks(t, "report", got.Stdout, "weakened")
