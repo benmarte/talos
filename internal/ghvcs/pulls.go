@@ -2298,14 +2298,14 @@ func (r *run) runExcerpt() (string, string) {
 	// read as "not a run of this repository" (#1762).
 	doc, err := decodeJSON(res.body)
 	id, hasID := intOf(field(doc, "id"))
-	if err != nil || !hasID {
+	full, state := text(field(field(doc, "repository"), "full_name")), text(field(doc, "status"))
+	if err != nil || !hasID || full == "" || state == "" {
 		return "", "the answer for run " + runID + " could not be read"
 	}
-	if strconv.FormatInt(id, 10) != runID ||
-		!strings.EqualFold(text(field(field(doc, "repository"), "full_name")), r.repository()) {
+	if strconv.FormatInt(id, 10) != runID || !strings.EqualFold(full, r.repository()) {
 		return "", "run " + runID + " is not a run of this repository"
 	}
-	if text(field(doc, "status")) != "completed" {
+	if state != "completed" {
 		return "", "run " + runID + " has not finished"
 	}
 	conclusion := text(field(doc, "conclusion"))
@@ -2324,7 +2324,11 @@ func (r *run) runExcerpt() (string, string) {
 	if err != nil {
 		return "", "the job list of run " + runID + " could not be read"
 	}
-	total, _ := intOf(field(jobsDoc, "total_count"))
+	total, hasTotal := intOf(field(jobsDoc, "total_count"))
+	jobList, isList := field(jobsDoc, "jobs").([]any)
+	if !hasTotal || !isList {
+		return "", "the job list of run " + runID + " could not be read"
+	}
 	partial := total > runJobPage
 	var logs []*jobLog
 	why := "run " + runID + " has no failed job (conclusion " + safeWord(conclusion) + "); that is not proof the reported failure is gone"
@@ -2332,7 +2336,8 @@ func (r *run) runExcerpt() (string, string) {
 		why = "run " + runID + " has " + strconv.FormatInt(total, 10) + " jobs and this read covers only the first " + strconv.Itoa(runJobPage) +
 			"; none of those failed (conclusion " + safeWord(conclusion) + "); that is not proof the reported failure is gone"
 	}
-	for _, j := range listOf(field(jobsDoc, "jobs")) {
+	found := false
+	for _, j := range jobList {
 		id, _ := intOf(field(j, "id"))
 		job := failedJob{name: text(field(j, "name")), run: runID, job: strconv.FormatInt(id, 10)}
 		if jobID != "" && job.job != jobID {
@@ -2341,6 +2346,7 @@ func (r *run) runExcerpt() (string, string) {
 		if run, _ := intOf(field(j, "run_id")); strconv.FormatInt(run, 10) != runID {
 			continue
 		}
+		found = true
 		switch text(field(j, "conclusion")) {
 		case "failure", "timed_out", "startup_failure":
 		default:
@@ -2362,10 +2368,13 @@ func (r *run) runExcerpt() (string, string) {
 		logs = append(logs, &jobLog{failedJob: job, log: r.s.redact(log), lines: lines})
 	}
 	if jobID != "" && len(logs) == 0 && strings.HasPrefix(why, "run ") {
-		if partial {
-			why = "job " + jobID + " is not among the first " + strconv.Itoa(runJobPage) + " jobs of run " + runID + "; the rest were not read"
-		} else {
+		switch {
+		case found:
 			why = "job " + jobID + " is not a failed job of run " + runID
+		case partial:
+			why = "job " + jobID + " is not among the first " + strconv.Itoa(runJobPage) + " jobs of run " + runID + "; the rest were not read"
+		default:
+			why = "job " + jobID + " is not among the jobs listed for the latest attempt of run " + runID + "; that says nothing about it"
 		}
 	}
 	if len(logs) == 0 {
@@ -2377,6 +2386,9 @@ func (r *run) runExcerpt() (string, string) {
 	}
 	var b strings.Builder
 	b.WriteString("run " + runID + " conclusion=" + safeWord(conclusion) + " head=" + safeWord(firstRunes(text(field(doc, "head_sha")), 12)) + "\n")
+	if partial {
+		b.WriteString("partial: run " + runID + " has " + strconv.FormatInt(total, 10) + " jobs; only the first " + strconv.Itoa(runJobPage) + " were read\n")
+	}
 	for _, l := range logs {
 		b.WriteString("job " + r.jobName(l.name) + " (" + l.job + "):\n" + strings.Join(l.lines, "\n") + "\n")
 	}
@@ -2392,7 +2404,7 @@ func (r *run) runExcerpt() (string, string) {
 // carry removed, and the length bounded (#1762). Redaction runs before the cut,
 // so a credential cannot survive its own partial form.
 func (r *run) jobName(name string) string {
-	return logQuote.Replace(firstRunes(redactLine(controls.ReplaceAllString(r.s.redact(name), "")), 100))
+	return logQuote.Replace(firstRunes(redactLine(controls.ReplaceAllString(r.s.redact(strings.ReplaceAll(name, "\t", " ")), "")), 100))
 }
 
 func idDigits(s string) bool { return len(s) > 0 && len(s) <= 20 && allDigits(s) && s[0] != '0' }

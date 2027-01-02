@@ -319,7 +319,11 @@ func (j *job) excerptOf(target string) string {
 // The id groups capture id-shaped text, whole or not: completeID rejects a
 // partial id below, so runs/5draft is no link at all (#1762). RE2 has no
 // lookahead, so the check lives in code after the looser capture.
-var actionsRun = regexp.MustCompile(`https://github\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})/actions/runs/([0-9A-Za-z]{1,21})(?:/(?:job|jobs)/([0-9A-Za-z]{1,21}))?`)
+var actionsRun = regexp.MustCompile("https://github\\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})/actions/runs/([^/?#\\s)>\\]\"'`<]*)(?:/(?:job|jobs)/([^/?#\\s)>\\]\"'`<]*))?")
+
+// idSegment is a captured path segment without the sentence punctuation that
+// may trail a link in prose.
+func idSegment(s string) string { return strings.TrimRight(s, ".,;:!") }
 
 // completeID is true for a whole GitHub Actions run or job id: 1 to 20 digits
 // with no leading zero, the shape the provider answers with.
@@ -347,9 +351,16 @@ const linkedRuns = 2
 // (#1762).
 func (j *job) linkedCI() string {
 	var links [][]string
-	for _, m := range actionsRun.FindAllStringSubmatch(string(j.req.IssueText), 20) {
-		if completeID(m[3]) && (m[4] == "" || completeID(m[4])) {
-			links = append(links, m)
+	// Invalid candidates are skipped without spending the budget: only valid
+	// links count against the 20 kept.
+	for _, m := range actionsRun.FindAllStringSubmatch(string(j.req.IssueText), -1) {
+		m[3], m[4] = idSegment(m[3]), idSegment(m[4])
+		// A job path that is present but malformed rejects the whole link.
+		hasJob := strings.Contains(m[0][strings.Index(m[0], "/runs/"):], "/job")
+		if completeID(m[3]) && (!hasJob || completeID(m[4])) {
+			if links = append(links, m); len(links) == 20 {
+				break
+			}
 		}
 	}
 	if len(links) == 0 {

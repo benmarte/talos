@@ -1646,10 +1646,24 @@ func TestValidatorLinkedCIEvidence(t *testing.T) {
 		b.client.answers["resolve-repo"] = say("acme/widget\n")
 		b.client.answers["ci-failure-excerpt"] = say("--- FAIL: TestNightly\n")
 		text := string(b.render(t, Request{Role: "pm", Issue: 468, IssueText: []byte(
-			"see https://github.com/acme/widget/actions/runs/5draft and https://github.com/acme/widget/actions/runs/5/job/42x")}).Prompt)
+			"see https://github.com/acme/widget/actions/runs/5draft and https://github.com/acme/widget/actions/runs/5/job/42x"+
+				" and https://github.com/acme/widget/actions/runs/5-draft and https://github.com/acme/widget/actions/runs/5/job/42_old"+
+				" and https://github.com/acme/widget/actions/runs/5/job/-42")}).Prompt)
 		hasNot(t, text, "Linked CI evidence")
 		if n := b.client.count("resolve-repo") + b.client.count("ci-failure-excerpt"); n != 0 {
 			t.Errorf("a malformed link sent %d reads", n)
+		}
+	})
+
+	t.Run("placeholders-before-run invalid links do not use the link budget", func(t *testing.T) {
+		b := newBench(t)
+		b.client.answers["resolve-repo"] = say("acme/widget\n")
+		b.client.answers["ci-failure-excerpt"] = say("--- FAIL: TestNightly\n")
+		junk := strings.Repeat("https://github.com/acme/widget/actions/runs/RUN_ID ", 25)
+		text := string(b.render(t, Request{Role: "pm", Issue: 468, IssueText: []byte(junk + "https://github.com/acme/widget/actions/runs/5.")}).Prompt)
+		has(t, text, "--- FAIL: TestNightly")
+		if n := b.client.count("ci-failure-excerpt"); n != 1 {
+			t.Errorf("want one read of run 5, got %d", n)
 		}
 	})
 }

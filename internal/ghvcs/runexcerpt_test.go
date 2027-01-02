@@ -47,7 +47,7 @@ func TestLinkedRunExcerpt(t *testing.T) {
 	// inside it must not reach the prompt.
 	masked := base()
 	masked.on("GET "+repoPath+"/actions/runs/5/jobs?filter=latest&per_page=100", ok(
-		`{"total_count":1,"jobs":[{"id":42,"run_id":5,"name":"nightly password=hunter2token","conclusion":"failure"}]}`))
+		`{"total_count":1,"jobs":[{"id":42,"run_id":5,"name":"nightly\tpassword=hunter2token","conclusion":"failure"}]}`))
 	masked.on("GET "+repoPath+"/actions/jobs/42/logs", ok("FAIL  TestNightly\n"))
 	got = do(t, masked.adapter(t.TempDir()), "", "ci-failure-excerpt", "--run", "5")
 	if got.code != 0 || !strings.Contains(got.out, "job nightly password=[redacted] (42):") || strings.Contains(got.out, "hunter2token") {
@@ -102,6 +102,16 @@ func TestLinkedRunExcerpt(t *testing.T) {
 		{"job beyond the partial list", func(f *fixture) {
 			f.on("GET "+repoPath+"/actions/runs/5/jobs?filter=latest&per_page=100", ok(partial))
 		}, []string{"--run", "5", "--job", "120"}, "job 120 is not among the first 100 jobs of run 5"},
+		{"passing job on the partial page", func(f *fixture) {
+			f.on("GET "+repoPath+"/actions/runs/5/jobs?filter=latest&per_page=100", ok(partial))
+		}, []string{"--run", "5", "--job", "100"}, "job 100 is not a failed job of run 5"},
+		{"run answer without repository", func(f *fixture) {
+			f.on("GET "+repoPath+"/actions/runs/5", ok(`{"id":5,"status":"completed"}`))
+		}, []string{"--run", "5"}, "the answer for run 5 could not be read"},
+		{"job list without jobs", func(f *fixture) {
+			f.on("GET "+repoPath+"/actions/runs/5/jobs?filter=latest&per_page=100", ok(`{"total_count":1,"jobs":null}`))
+		}, []string{"--run", "5"}, "the job list of run 5 could not be read"},
+		{"job absent from the latest attempt", func(*fixture) {}, []string{"--run", "5", "--job", "99"}, "job 99 is not among the jobs listed for the latest attempt of run 5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := base()
