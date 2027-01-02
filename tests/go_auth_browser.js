@@ -220,7 +220,7 @@ async ({ page: given, prepare = async () => {} }, options = {}) => {
         const pill = one('header .livepill');
         const gear = one('header .tabs [data-tab=global], header .tabs [data-tab=settings]');
         const tabs = [...document.querySelectorAll('header .tabs .tab')].filter((el) => el !== gear).map(rect).filter((r) => r.w > 0 && r.h > 0);
-        const text = pill ? [...pill.querySelectorAll('span')].filter((s) => !s.classList.contains('wide-label') && !s.querySelector('span')).map((s) => s.textContent).join('') : '';
+        const text = pill ? (() => { const c = pill.cloneNode(true); c.querySelectorAll('.wide-label').forEach((w) => w.remove()); return c.textContent; })() : '';
         return { vw: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth,
           picker: pick('header [data-piece=switcher] > summary'), pill: pill && rect(pill), pillText: text, gear: gear && rect(gear),
           who: pick('header .tx-who > summary') || pick('header .theme-menu > summary'), tabs };
