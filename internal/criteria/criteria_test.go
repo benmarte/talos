@@ -1134,6 +1134,28 @@ func TestRedCheck(t *testing.T) {
 	equal(t, "blocked spec", r.engine("no list", nil).RedCheck(context.Background(), "7", "").Action(), RedSpecFault)
 	equal(t, "a ref that is a flag", r.engine(greetSpec, nil).RedCheck(context.Background(), "7", "-x").ExitCode, ExitUsage)
 
+	twoSpec := strings.Replace(greetSpec, "`tests/test-greet.sh`", "`tests/test-greet.sh` `tests/test-two.sh`", 1)
+	t.Run("AC1 a data string is no label to collide with", func(t *testing.T) {
+		data := "check\nx := T{Evidence: \"AC1: go test ./p rc=0\"}\nwant := \"AC1: go test ./p rc=0\"\n"
+		r := newRepo(t, map[string]string{greet: "check\nt.Run(\"AC1 x\", f)\n", "tests/test-two.sh": data}, impl)
+		got := r.engine(twoSpec, nil).RedCheck(context.Background(), "7", "")
+		if strings.Contains(got.Stdout, "id-collision") {
+			t.Errorf("AC1 collided on fixture text: %q", got.Stdout)
+		}
+		equal(t, "AC1 not a collision", got.Action() == RedCollision, false)
+	})
+	t.Run("AC2 real duplicate labels still collide, AC10 is not AC1", func(t *testing.T) {
+		spec5 := strings.ReplaceAll(twoSpec, "AC1", "AC5")
+		r := newRepo(t, map[string]string{greet: "check\n{\"AC5 a row\", in, want},\n", "tests/test-two.sh": "check\nt.Run(\"AC5 b\", f)\n"}, impl)
+		got := r.engine(spec5, nil).RedCheck(context.Background(), "7", "")
+		has(t, "AC2 first file", got.Stdout, "id-collision AC5 file=tests/test-greet.sh\n")
+		has(t, "AC2 second file", got.Stdout, "id-collision AC5 file=tests/test-two.sh\n")
+		has(t, "AC2 count", got.Stdout, "red-check: COLLISION 2\n")
+		r = newRepo(t, map[string]string{greet: "check\nt.Run(\"AC10 a\", f)\n", "tests/test-two.sh": "check\nt.Run(\"AC1 b\", f)\n"}, impl)
+		got = r.engine(twoSpec, nil).RedCheck(context.Background(), "7", "")
+		equal(t, "AC2 AC10 vs AC1", strings.Contains(got.Stdout, "id-collision"), false)
+	})
+
 	t.Run("AC7 a walk is no kind mismatch", func(t *testing.T) {
 		trio := specHead + "- [ ] AC1 a (test)\n- [ ] AC2 b (test)\n- [ ] AC6 (walk) opens it. Walk: frontend/e2e/walks/example.spec.ts\n" + testLine
 		r := newRepo(t, map[string]string{greet: "trio"}, map[string]string{greet: "trio", "feature.txt": "hello"})
@@ -1161,12 +1183,30 @@ func TestLabelCheckAndPlacement(t *testing.T) {
 	equal(t, "label gap", e.LabelCheck(context.Background(), "7").Stdout,
 		"missing-label AC5\nlabel-check: tests/test-greet.sh: a passing line must start with: ok  AC<n>\nlabel-check: GAP 1\n")
 	equal(t, "placement gap", e.Placement(context.Background(), "7").Stdout, "AC5 not-in-tests-files\nplacement: GAP 1\n")
+
+	// A data string earns no placement credit; a name-keyed field does.
+	for _, c := range []struct{ name, body, want string }{
+		{"AC3 fixture text earns no credit", "check\nwant := \"AC1 greets\"\n", "AC1 not-in-tests-files\nplacement: GAP 1\n"},
+		{"AC5 a name-keyed field is a label", "check\n{name: \"AC1 x\", in: 1}\n", "placement: ok\n"},
+	} {
+		r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: c.body, "feature.txt": "hello"})
+		r.hook = func(call string) *GitResult {
+			if strings.HasPrefix(call, "--literal-pathspecs diff --quiet") {
+				return &GitResult{}
+			}
+			return nil
+		}
+		equal(t, c.name, r.engine(greetSpec, nil).Placement(context.Background(), "7").Stdout, c.want)
+	}
 }
 
 func TestVerifyRunnerArguments(t *testing.T) {
 	source := []byte("func TestA(t *testing.T) {\n\tt.Run(\"AC1 x\", f)\n\tt.Run(\"AC12 old\", f)\n}\nfunc TestB(t *testing.T) {\n\tt.Run(\"AC2 y\", f)\n\tt.Run(\"AC3 z\", f)\n}\n")
 	equal(t, "go", caseSelectors("go", []string{"AC1", "AC2", "AC3"}, nil, source),
 		[]caseSelector{{"-run", "^TestA$/^AC1([^0-9]|$)"}, {"-run", "^TestB$/^(AC2|AC3)([^0-9]|$)"}})
+	equal(t, "AC4 a data string selects no test", caseSelectors("go", []string{"AC1"}, nil,
+		[]byte("func TestA(t *testing.T) {\n\t_ = T{Evidence: \"AC1: go test ./p rc=0\"}\n}\nfunc TestB(t *testing.T) {\n\tt.Run(\"AC1 x\", f)\n}\n")),
+		[]caseSelector{{"-run", "^TestB$/^AC1([^0-9]|$)"}})
 	equal(t, "out of scope runs whole", caseSelectors("go", []string{"AC1"}, map[int]bool{6: true}, source), []caseSelector(nil))
 	equal(t, "js", caseSelectors("t", []string{"AC1", "AC2"}, nil, []byte("it('AC1 a')\nit('AC2 b')\n")), []caseSelector{{"-t", `\bAC1\b|\bAC2\b`}})
 
