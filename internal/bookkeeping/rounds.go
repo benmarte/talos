@@ -2975,6 +2975,10 @@ func (c *call) revise(ctx context.Context, pr, issue int, record *string, findin
 		c.k.redDone(pr)
 		return end("reason=spec-unusable detail=revise-failed issue=" + num(issue) + " pr=" + num(pr))
 	}
+	if revised.Code == 6 { // nothing to revise: a replayed or walk-only finding
+		c.k.redDone(pr)
+		return c.specUsable(ctx, pr, issue)
+	}
 	body := strings.TrimRight(revised.Out, "\n")
 	if revised.Code != 0 || body == "" || !c.say(ctx, "comment-issue", issue, body) {
 		return stop("state-unavailable")
