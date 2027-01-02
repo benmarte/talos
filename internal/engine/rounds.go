@@ -1302,20 +1302,34 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 	req.Worktree = f.e.Dir
 	req.QA = &prompt.QAPolicy{ReadyGateLocal: d.ReadyGate == "qa-local", CIParallel: d.ParallelCI, QueueCandidate: d.QueueCI == "candidate"}
 	args := []string{strconv.Itoa(req.PR)}
-	if _, err := f.e.Gate.Do(ctx, "pr-mergeable", args, nil); provider.ExitCode(err) == 1 {
-		files, err := f.e.Gate.Do(ctx, "conflict-files", args, nil)
-		proven := err == nil && len(strings.TrimSpace(string(files))) != 0
-		if err != nil || proven {
-			sync, err := f.e.Landing.Apply(ctx, []landing.PlannedWrite{{Kind: landing.WriteSync, PR: req.PR}})
-			if err != nil || len(sync) != 1 || sync[0].Err != nil {
-				if proven {
-					// A conflict the mechanical sync cannot resolve: QA fails the PR on
-					// it and the developer's merge-base round resolves it. Holding here
-					// would only meet the same conflict on every run.
-					return bookkeeping.Step{}
-				}
-				return f.holdIssue(req.Issue, false, "conflict-check-unverified", loopError("conflict-check-unverified"))
-			}
+	mergeable, merr := f.e.Gate.Do(ctx, "pr-mergeable", args, nil)
+	if code := provider.ExitCode(merr); code != 0 {
+		// Only a confirmed CONFLICTING answer is a conflict: any other read
+		// failure holds the issue instead of writing its branch (#1765).
+		if code != 1 || strings.TrimSpace(string(mergeable)) != "CONFLICTING" {
+			return f.holdIssue(req.Issue, false, "conflict-check-unverified", loopError("conflict-check-unverified"))
+		}
+		files, ferr := f.e.Gate.Do(ctx, "conflict-files", args, nil)
+		if ferr != nil || len(strings.TrimSpace(string(files))) == 0 {
+			// The conflict is unproven: the conflict-files read cannot answer, so
+			// no base sync runs on its guess (#1765).
+			return f.holdIssue(req.Issue, false, "conflict-check-unverified", loopError("conflict-check-unverified"))
+		}
+		head, s := f.head(ctx, req.PR)
+		if s.Kind != "" {
+			return s
+		}
+		if run.Head != "" && head != run.Head {
+			// The conflict was proven against a head the run did not record: the
+			// sync would write a branch this run never reviewed (#1765).
+			return dispatchFailed("head-moved")
+		}
+		sync, err := f.e.Landing.Apply(ctx, []landing.PlannedWrite{{Kind: landing.WriteSync, PR: req.PR}})
+		if err != nil || len(sync) != 1 || sync[0].Err != nil {
+			// A conflict the mechanical sync cannot resolve: QA fails the PR on
+			// it and the developer's merge-base round resolves it. Holding here
+			// would only meet the same conflict on every run.
+			return bookkeeping.Step{}
 		}
 		// The synced head runs CI again: a sibling goes first (#1728).
 		if held := f.holdIssue(req.Issue, false, "base-synced", bookkeeping.Step{}); held.Kind != "" {
