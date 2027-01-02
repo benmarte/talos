@@ -44,9 +44,11 @@ func (f *foreground) showDecision(r bookkeeping.Result) {
 }
 
 // parkedWithDecision lets an untargeted run go on past an issue that was parked
-// with its decision; a targeted run keeps the stop line it had.
+// with its decision; a targeted run keeps the stop line it had. A retry
+// decision (environment, rate limit, quota) is a fault of the whole clone, not
+// of the issue: the run keeps its stop, as holdIssue says.
 func (f *foreground) parkedWithDecision(issue int, r bookkeeping.Result, s bookkeeping.Step) bookkeeping.Step {
-	if r.Decision == "" || s.Kind != bookkeeping.StepStop || s.Exit != 0 {
+	if r.Decision == "" || r.DecisionKind == bookkeeping.KindRetry || s.Kind != bookkeeping.StepStop || s.Exit != 0 {
 		return s
 	}
 	return f.holdIssue(issue, true, "blocker-decision", s)

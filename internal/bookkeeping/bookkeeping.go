@@ -601,7 +601,8 @@ type call struct {
 	unjudged bool
 
 	// decision is the run line of the decision kept for a blocked outcome.
-	decision string
+	decision     string
+	decisionKind DecisionKind
 
 	lines []Line
 	held  []Held

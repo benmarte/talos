@@ -275,6 +275,15 @@ func (k *Keeper) keepDecision(d Decision) bool {
 	return k.writeState(path, decisionFile+"."+num(d.Issue)+".*", append(raw, '\n')) == nil
 }
 
+// LiftDecision ends the decision kept for an issue when a stage starts before
+// any PR exists: routing dispatches only an issue the owner has unblocked, and
+// no fix-round gate runs for a validator, planner or first developer stage.
+func (k *Keeper) LiftDecision(issue int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.runCall(issue).lift(issue)
+}
+
 // lift ends the decision kept for an issue. It runs only when the owner's
 // unblock starts a round, so a resolved hold never labels a later blocker.
 func (c *call) lift(issue int) {
@@ -323,7 +332,7 @@ func (s *closing) decide() *Decision {
 
 // showDecision posts the decision once per target and reports it to the run.
 func (s *closing) showDecision(ctx context.Context, r *Decision) {
-	s.decision = r.Line()
+	s.decision, s.decisionKind = r.Line(), r.Kind
 	body := r.comment()
 	s.commentDecision(ctx, "comment-issue", true, s.d.Issue, r, body)
 	if s.d.PR > 0 {

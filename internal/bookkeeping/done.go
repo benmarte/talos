@@ -107,6 +107,9 @@ type Result struct {
 	// Decision is the run line of the decision kept for a blocked outcome.
 	Decision string
 
+	// DecisionKind is the kind of that decision.
+	DecisionKind DecisionKind
+
 	// Held are the writes whose outcome is not known.
 	Held []Held
 
@@ -308,7 +311,7 @@ func (k *Keeper) done(ctx context.Context, d Done) Result {
 		c.emit("next", next)
 	}
 	lines, line, code := c.finish(err)
-	r := Result{OK: err == nil, Stop: line, Held: c.held, Output: Render(lines), Exit: code, Decision: c.decision}
+	r := Result{OK: err == nil, Stop: line, Held: c.held, Output: Render(lines), Exit: code, Decision: c.decision, DecisionKind: c.decisionKind}
 	if r.OK {
 		r.Next, r.SpecCheck = next, slug
 		r.Spend, r.Warnings = value(lines, "spend"), c.warnings()

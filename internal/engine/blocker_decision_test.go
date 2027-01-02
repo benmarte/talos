@@ -248,7 +248,7 @@ func containsAny(list []string, want string) bool {
 
 func TestBlockerDecisionLifecycle(t *testing.T) {
 	t.Run("AC11 only the owner's unblock lifts the record", func(t *testing.T) {
-		_, k, store, _ := decisionWorld(t)
+		_, k, _, _ := decisionWorld(t)
 		run, o := blocked("qa", "BLOCKED", "BLOCKED: permission: denied", 7, 19, headA, "d1")
 		k.Record(t.Context(), run, o)
 		run, o = blocked("reviewer", "CHANGES", "CHANGES: x", 7, 19, headA, "d2")
@@ -256,13 +256,42 @@ func TestBlockerDecisionLifecycle(t *testing.T) {
 		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindHold {
 			t.Fatalf("hold did not survive a later outcome: %+v", rec)
 		}
-		// The owner's unblock removes the record; the next blocker is fresh.
-		if err := os.Remove(filepath.Join(filepath.Dir(store.Path()), "talos-decision.7")); err != nil {
-			t.Fatal(err)
+		// The owner's unblock (the gate clearing the label) lifts the record.
+		k.Gate(t.Context(), bookkeeping.GateAsk{Issue: 7, Stage: "validator"})
+		if _, ok := k.DecisionOf(7); ok {
+			t.Fatal("the gate's unblock kept the record")
 		}
 		k.Record(t.Context(), run, o)
 		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindFix {
 			t.Fatalf("fresh blocker = %+v", rec)
+		}
+	})
+
+	t.Run("AC11 a stage dispatched before any PR lifts the record", func(t *testing.T) {
+		_, k, _, _ := decisionWorld(t)
+		run, o := blocked("validator", "SECURITY_THREAT", "SECURITY_THREAT: x", 7, 0, "", "d1")
+		k.Record(t.Context(), run, o)
+		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindHold {
+			t.Fatalf("no hold kept: %+v", rec)
+		}
+		k.LiftDecision(8) // another issue's dispatch lifts nothing here
+		if _, ok := k.DecisionOf(7); !ok {
+			t.Fatal("another issue's dispatch lifted the hold")
+		}
+		k.LiftDecision(7)
+		run, o = blocked("validator", "ALREADY_FIXED", "ALREADY_FIXED: x", 7, 0, "", "d2")
+		k.Record(t.Context(), run, o)
+		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindEscalate || rec.Dispatch != "d2" {
+			t.Fatalf("fresh pre-PR blocker = %+v", rec)
+		}
+	})
+
+	t.Run("AC10 a retry decision keeps the stop in an untargeted run", func(t *testing.T) {
+		stop := loopStop("reason=environment")
+		r := bookkeeping.Result{OK: true, Decision: "issue=7 kind=retry reason=environment next=retry", DecisionKind: bookkeeping.KindRetry}
+		f, _ := holdFixture(0)
+		if s := f.parkedWithDecision(7, r, stop); s.Kind != bookkeeping.StepStop || len(f.held) != 0 {
+			t.Fatalf("a clone-wide stop was held: %+v %v", s, f.held)
 		}
 	})
 
