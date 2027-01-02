@@ -641,7 +641,11 @@ func TestApprovalSurvivesOnlyWaivedChanges(t *testing.T) {
 // (#1757 AC1): an unchanged proof keeps a QA approval alive, and the first
 // input that moves -- or that cannot be proven -- names itself so the verdict is
 // spent instead of carried forward.
-func TestAC1TrustedInputsChangedInput(t *testing.T) {
+func TestTrustedInputsChangedInput(t *testing.T) {
+	t.Run("AC1 an unchanged proof keeps the approval and a moved input names itself", trustedInputsChangedInput)
+}
+
+func trustedInputsChangedInput(t *testing.T) {
 	whole := TrustedInputs{Tree: "tree", Generation: "gen", Policy: "policy", Evidence: "evidence", Checks: "checks"}
 	if got := whole.ChangedInput(whole); got != "" {
 		t.Fatalf("an unchanged proof moved: %q", got)
@@ -679,7 +683,11 @@ func TestAC1TrustedInputsChangedInput(t *testing.T) {
 // leaves that content alone keeps the proof -- and the QA approval -- alive,
 // while a base dependency that changes the merged content of an owned file, or
 // a force-push to different owned content, moves it.
-func TestAC1TrustedInputsProofTree(t *testing.T) {
+func TestTrustedInputsProofTree(t *testing.T) {
+	t.Run("AC1 a base sync keeps the tree proof, a changed owned file or force-push moves it", trustedInputsProofTree)
+}
+
+func trustedInputsProofTree(t *testing.T) {
 	dir, git := repository(t)
 	commit := func(file, text string) string {
 		t.Helper()

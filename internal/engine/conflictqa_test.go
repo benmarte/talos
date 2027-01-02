@@ -153,7 +153,11 @@ func qaWorld(t *testing.T) (*conflictWorld, string, string, func(...string) stri
 // a second QA stage dispatch, because the trusted-inputs proof -- the merged
 // tree, spec generation, policy, evidence and required checks -- is unchanged
 // for the current revision, and records a concise reuse reason.
-func TestAC2BeforeQAReusesVerdictWhenProofHolds(t *testing.T) {
+func TestBeforeQAReusesVerdictWhenProofHolds(t *testing.T) {
+	t.Run("AC2 a synced head whose proof holds reuses the verdict and records why", beforeQAReusesVerdict)
+}
+
+func beforeQAReusesVerdict(t *testing.T) {
 	w, _, _, git := qaWorld(t)
 	// A base sync that spares the owned file leaves its merged content alone.
 	git("checkout", "-q", "main")
@@ -180,7 +184,11 @@ func TestAC2BeforeQAReusesVerdictWhenProofHolds(t *testing.T) {
 // AC3: a QA verdict is never reused -- and the QA stage is re-dispatched with a
 // concise reported reason -- when any trusted input changes or cannot be proven.
 // The run fails closed rather than carrying a stale verdict forward.
-func TestAC3BeforeQANeverReusesWhenProofBroken(t *testing.T) {
+func TestBeforeQANeverReusesWhenProofBroken(t *testing.T) {
+	t.Run("AC3 a broken or unprovable proof revalidates QA with a reason", beforeQANeverReuses)
+}
+
+func beforeQANeverReuses(t *testing.T) {
 	cases := []struct {
 		name  string
 		want  string
