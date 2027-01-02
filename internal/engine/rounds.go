@@ -755,8 +755,10 @@ func (f *foreground) executeStage(ctx context.Context, req prompt.Request, run b
 		if r.Spend != "" {
 			io.WriteString(f.opt.Stdout, bookkeeping.Render([]bookkeeping.Line{{Key: "spend", Value: r.Spend}}))
 		}
+		f.showDecision(r)
 		s := f.observe(ctx, f.keeper.Settle(recordCtx, run, o, r))
 		f.refreshMap(ctx, nil)
+		s = f.parkedWithDecision(run.Issue, r, s)
 		if f.opt.WaitRetry && s.Kind == bookkeeping.StepStop && s.Exit == 0 && s.Line == verifySlotWait && run.Role == router.StageDeveloper && run.PR == 0 && o.Verdict == "PR_OPENED" {
 			return f.wait(ctx, router.Action{Kind: router.Wait, Reason: "verify-slot", PR: o.PR, Issue: run.Issue, RetryAfter: 60})
 		}
