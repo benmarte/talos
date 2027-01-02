@@ -625,7 +625,11 @@ func (e *Engine) manualObservers(ctx context.Context, role string, issue, pr int
 				"TALOS_BASE_BRANCH="+e.Base, "TALOS_LANE="+lane, "TALOS_OBSERVER_STATE_DIR="+dir)
 			data, err := e.deliveryCommand(ctx, o.collect, env, o.timeout, nil)
 			if err == nil {
-				findings, err = parseFindings(data)
+				var dropped int
+				findings, dropped, err = parseFindings(data)
+				if w := droppedWarning(o.name, dropped); w != "" {
+					report.Warnings = append(report.Warnings, w)
+				}
 			}
 			valid = err == nil
 			findings = slices.DeleteFunc(findings, func(f observerFinding) bool { return slices.Contains(baseline, f.ID) })

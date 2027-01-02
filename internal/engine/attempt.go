@@ -388,7 +388,7 @@ func (l *stageLog) startObservers() error {
 				assignments.WriteString(line + "\n")
 			}
 		}
-		findings, err := l.collect(o)
+		findings, _, err := l.collect(o)
 		o.failed = err != nil
 		o.baseline = make(map[string]bool, len(findings))
 		for _, f := range findings {
@@ -439,40 +439,53 @@ type observerReport struct {
 	Findings []observerFinding `json:"findings"`
 }
 
-func parseFindings(raw []byte) ([]observerFinding, error) {
+// parseFindings also returns how many rows it dropped for a missing or invalid
+// id, severity or title.
+func parseFindings(raw []byte) ([]observerFinding, int, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) > 0 && raw[0] == '{' {
 		var doc struct{ Findings json.RawMessage }
 		if err := json.Unmarshal(raw, &doc); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		raw = doc.Findings
 	}
 	var rows []json.RawMessage
 	if err := json.Unmarshal(raw, &rows); err != nil || rows == nil {
-		return nil, errors.New("invalid observer output")
+		return nil, 0, errors.New("invalid observer output")
 	}
 	findings := make([]observerFinding, 0, len(rows))
+	dropped := 0
 	for _, row := range rows {
 		var item map[string]any
 		if err := json.Unmarshal(row, &item); err != nil {
+			dropped++
 			continue
 		}
 		text := func(k string) string { v, _ := item[k].(string); return v }
 		id, severity := text("id"), text("severity")
 		title, ok := item["title"].(string)
 		if !ok || id == "" || utf8.RuneCountInString(id) > 200 || severity != "error" && severity != "warning" && severity != "info" {
+			dropped++
 			continue
 		}
 		findings = append(findings, observerFinding{ID: id, Severity: severity, Title: title, Detail: text("detail"), Link: text("link")})
 	}
-	return findings, nil
+	return findings, dropped, nil
 }
 
-func (l *stageLog) collect(o *stageObserver) ([]observerFinding, error) {
+// droppedWarning is the warning for rows parseFindings discarded, or "".
+func droppedWarning(name string, dropped int) string {
+	if dropped == 0 {
+		return ""
+	}
+	return fmt.Sprintf("observer %s: %d finding(s) dropped (missing id, severity or title)", name, dropped)
+}
+
+func (l *stageLog) collect(o *stageObserver) ([]observerFinding, int, error) {
 	raw, err := l.command(l.ctx, o.collect, o.env, o.timeout, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return parseFindings(raw)
 }
@@ -500,21 +513,44 @@ func (l *stageLog) clean(text string, limit int) string {
 	return text
 }
 
+// section renders the comment form: title, id and link are HTML-escaped and
+// the detail sits in a code block.
 func (l *stageLog) section(report *observerReport, more int, warning string) string {
+	return l.render(report, more, warning, true)
+}
+
+var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// render builds the section; escape is false for the prompt block, which is
+// already fenced plain text.
+func (l *stageLog) render(report *observerReport, more int, warning string, escape bool) string {
+	esc := func(text string) string {
+		if escape {
+			return htmlEscaper.Replace(text)
+		}
+		return text
+	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "### Observer findings (stage: %s, observer: %s)\n", l.clean(report.Role, 40), l.clean(report.Observer, 40))
 	if warning != "" {
 		fmt.Fprintf(&body, "warning: %s\n", warning)
+	} else if len(report.Findings) == 0 {
+		body.WriteString("No new findings.\n")
 	}
 	for i := range report.Findings[:min(20, len(report.Findings))] {
 		f := &report.Findings[i]
 		f.ID, f.Severity, f.Title = l.clean(f.ID, 200), l.clean(f.Severity, 12), l.clean(f.Title, 200)
 		f.Detail, f.Link = l.clean(f.Detail, 2000), l.clean(f.Link, 500)
-		fmt.Fprintf(&body, "- **[%s] %s** (`%s`)\n", f.Severity, f.Title, f.ID)
-		for _, text := range []string{f.Detail, f.Link} {
-			if text != "" {
-				body.WriteString("  " + strings.ReplaceAll(text, "\n", "\n  ") + "\n")
+		fmt.Fprintf(&body, "- **[%s] %s** (`%s`)\n", f.Severity, esc(f.Title), esc(f.ID))
+		if f.Link != "" {
+			body.WriteString("  " + esc(f.Link) + "\n")
+		}
+		if f.Detail != "" {
+			fence := "```"
+			for strings.Contains(f.Detail, fence) {
+				fence += "`"
 			}
+			body.WriteString("  " + fence + "\n  " + strings.ReplaceAll(f.Detail, "\n", "\n  ") + "\n  " + fence + "\n")
 		}
 	}
 	if more > 0 {
@@ -543,7 +579,7 @@ func (l *stageLog) previousFindings() string {
 	if err := json.NewDecoder(io.LimitReader(f, 512<<10)).Decode(&report); err != nil || len(report.Findings) == 0 {
 		return ""
 	}
-	text := l.section(&report, 0, "")
+	text := l.render(&report, 0, "", false)
 	fence := "```"
 	for strings.Contains(text, fence) {
 		fence += "`"
@@ -587,7 +623,10 @@ func (l *stageLog) finish() error {
 	var last observerReport
 	failed := false
 	for _, o := range l.observers {
-		findings, err := l.collect(o)
+		findings, dropped, err := l.collect(o)
+		if w := droppedWarning(o.name, dropped); w != "" {
+			l.warn(w)
+		}
 		findings = slices.DeleteFunc(findings, func(f observerFinding) bool { return o.baseline[f.ID] })
 		warning := ""
 		if err != nil || o.failed {
