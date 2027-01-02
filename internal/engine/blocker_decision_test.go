@@ -19,6 +19,7 @@ import (
 type decisionHost struct {
 	comments map[string][]string // "issue 7" or "pr 19"
 	writes   []string
+	views    map[string]string // "view-pr 19" -> the JSON the provider returns
 	// kept is the record's path; keptFirst says it existed when a blocked label went on.
 	kept      string
 	keptFirst bool
@@ -58,7 +59,13 @@ func (h *decisionHost) serve(verb string, args []string, body []byte) ([]byte, e
 			}
 		}
 		h.writes = append(h.writes, verb+" "+strings.Join(args, " "))
-	case "view-issue":
+	case "view-issue", "view-pr":
+		if doc, ok := h.views[verb+" "+args[0]]; ok {
+			return []byte(doc), nil
+		}
+		if verb == "view-pr" {
+			return nil, nil
+		}
 		return []byte(`{"number":7,"state":"open","labels":[]}`), nil
 	}
 	return nil, nil
@@ -267,22 +274,37 @@ func TestBlockerDecisionLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("AC11 a stage dispatched before any PR lifts the record", func(t *testing.T) {
-		_, k, _, _ := decisionWorld(t)
-		run, o := blocked("validator", "SECURITY_THREAT", "SECURITY_THREAT: x", 7, 0, "", "d1")
+	t.Run("AC11 a verified owner unblock at a PR stage lifts the record", func(t *testing.T) {
+		h, k, _, _ := decisionWorld(t)
+		run, o := blocked("qa", "BLOCKED", "BLOCKED: permission: denied", 7, 19, headA, "d1")
 		k.Record(t.Context(), run, o)
 		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindHold {
 			t.Fatalf("no hold kept: %+v", rec)
 		}
-		k.LiftDecision(8) // another issue's dispatch lifts nothing here
-		if _, ok := k.DecisionOf(7); !ok {
-			t.Fatal("another issue's dispatch lifted the hold")
+		still := func(why string) {
+			t.Helper()
+			if _, ok := k.DecisionOf(7); !ok {
+				t.Fatalf("the hold was lifted: %s", why)
+			}
 		}
-		k.LiftDecision(7)
-		run, o = blocked("validator", "ALREADY_FIXED", "ALREADY_FIXED: x", 7, 0, "", "d2")
+		k.LiftDecision(t.Context(), 8, 0) // another issue's dispatch lifts nothing
+		still("another issue's dispatch")
+		// The PR is unreadable (no document) or still blocked: keep the hold.
+		k.LiftDecision(t.Context(), 7, 19)
+		still("unreadable PR")
+		h.views = map[string]string{"view-pr 19": `{"labels":["pipeline:blocked"]}`}
+		k.LiftDecision(t.Context(), 7, 19)
+		still("PR still blocked")
+		h.views = map[string]string{"view-pr 19": `{"labels":[]}`, "view-issue 7": `{"labels":["pipeline:blocked"]}`}
+		k.LiftDecision(t.Context(), 7, 19)
+		still("issue still blocked")
+		// The owner removed the labels by hand: a later blocker is its own.
+		h.views = map[string]string{"view-pr 19": `{"labels":[]}`}
+		k.LiftDecision(t.Context(), 7, 19)
+		run, o = blocked("qa", "BLOCKED", "BLOCKED: environment: docker down", 7, 19, headA, "d2")
 		k.Record(t.Context(), run, o)
-		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindEscalate || rec.Dispatch != "d2" {
-			t.Fatalf("fresh pre-PR blocker = %+v", rec)
+		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindRetry || rec.Reason != "environment" || rec.Dispatch != "d2" {
+			t.Fatalf("later PR-stage blocker = %+v", rec)
 		}
 	})
 

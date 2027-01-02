@@ -407,8 +407,8 @@ func (f *foreground) runStage(ctx context.Context, req prompt.Request, round *bo
 	if err := f.e.DispatchBudget(ctx, req.Issue); err != nil {
 		return executionStop(Execution{Request: req}, err)
 	}
-	if req.PR == 0 && req.Role != router.StageDocs {
-		f.keeper.LiftDecision(req.Issue) // dispatched, so the owner unblocked it
+	if req.Role != router.StageDocs {
+		f.keeper.LiftDecision(ctx, req.Issue, req.PR) // a verified owner unblock ends a stale hold
 	}
 	if req.Shape == prompt.SpecRepair {
 		// The PM renders against the issue. Keep the PR on run so Done can

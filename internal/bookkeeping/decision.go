@@ -275,13 +275,31 @@ func (k *Keeper) keepDecision(d Decision) bool {
 	return k.writeState(path, decisionFile+"."+num(d.Issue)+".*", append(raw, '\n')) == nil
 }
 
-// LiftDecision ends the decision kept for an issue when a stage starts before
-// any PR exists: routing dispatches only an issue the owner has unblocked, and
-// no fix-round gate runs for a validator, planner or first developer stage.
-func (k *Keeper) LiftDecision(issue int) {
+// LiftDecision ends the decision kept for an issue once the owner's unblock is
+// read back: the issue, and the pull request when there is one, are readable
+// and carry no blocked label. A failed or ambiguous read keeps the record, so
+// only a verified unblock lets a later blocker be classified fresh.
+func (k *Keeper) LiftDecision(ctx context.Context, issue, pr int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.runCall(issue).lift(issue)
+	if _, ok := k.stateFile(decisionFile, issue); !ok {
+		return
+	}
+	c := k.runCall(issue)
+	reads := [][]string{{"view-issue", num(issue)}}
+	if pr > 0 {
+		reads = append(reads, []string{"view-pr", num(pr)})
+	}
+	for _, read := range reads {
+		r, err := c.ask(ctx, read[0], read[1])
+		if err != nil || !r.ok() {
+			return
+		}
+		if labels, known := decodeLabels(r.out); !known || contains(labels, LabelBlocked) {
+			return
+		}
+	}
+	c.lift(issue)
 }
 
 // lift ends the decision kept for an issue. It runs only when the owner's
