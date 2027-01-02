@@ -837,17 +837,30 @@ func TestQARunFrozenTests(t *testing.T) {
 		lacks(t, "report", got.Stdout, "weakened")
 	})
 
-	t.Run("AC1 base drift with a red correction keeps the criterion's test", func(t *testing.T) {
-		pad := ".\n.\n.\n"
-		red := "stalesetup\n" + pad + "check\n"
-		r := correctedRepo(t, red, red+"#fixed\n", fixSHA+" Talos-Red-Correction: "+redSHA, greet)
-		r.commits[redSHA+"^"] = map[string]string{greet: "stalesetup\n" + pad}
-		r.commits[fixSHA+"^"] = map[string]string{greet: red}
-		r.commits[baseSHA][greet] = "freshsetup\n" + pad
-		got := qa(r.engine(greetSpec, nil), "")
-		lacks(t, "report", got.Stdout, "weakened")
-		lacks(t, "report", got.Stdout, "missing")
-	})
+	// The red copy cannot run, so the correction is accepted; the base drift then
+	// merges from the red commit's parent, never the correction's (#1788).
+	for _, tc := range []struct{ name, head, feature, verdict string }{
+		{"AC1 base drift with a red correction keeps the criterion's test", "freshsetup\n.\n.\n.\ncheck\n", "hello", "PASS"},
+		{"AC2 a loosened test under a red correction is still weakened", "weak", "done", "FAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pad := ".\n.\n.\n"
+			red := "stalesetup\n" + pad + "check\nbroken\n"
+			r := correctedRepo(t, red, "stalesetup\n"+pad+"check\n", fixSHA+" Talos-Red-Correction: "+redSHA, greet)
+			r.commits[headSHA] = map[string]string{greet: tc.head, "feature.txt": tc.feature}
+			r.commits[redSHA+"^"] = map[string]string{greet: "stalesetup\n" + pad}
+			r.commits[fixSHA+"^"] = map[string]string{greet: red}
+			r.commits[baseSHA][greet] = "freshsetup\n" + pad
+			got := qa(r.engine(greetSpec, nil), "")
+			has(t, "correction accepted", got.Stdout, "baseline corrected by cccccccc")
+			equal(t, "verdict", got.Verdict, tc.verdict)
+			if tc.verdict == "FAIL" {
+				has(t, "report", got.Stdout, "weakened")
+			} else {
+				lacks(t, "report", got.Stdout, "weakened")
+			}
+		})
+	}
 }
 
 func frozenLoosened(t *testing.T) {
