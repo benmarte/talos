@@ -1590,7 +1590,7 @@ var (
 	quietRE = regexp.MustCompile(`\A(?:` + strings.Join([]string{
 		"```[A-Za-z]*",
 		`AC\d+ red@` + redSHA + ` ` + greenAtHead,
-		`AC\d+ ` + greenAtHead + ` \(red: missing\)`,
+		`AC\d+ ` + greenAtHead + ` \(red: (?:missing|compile-only)\)`,
 		`AC\d+ guard green@head \(green at red@` + redSHA + `\)`,
 		`AC\d+ prose hand-checked`,
 		`AC\d+ PASS same red@` + redSHA + ` ` + greenAtHead,

@@ -81,6 +81,19 @@ func MapOutput(output []byte, want []string) []IDState {
 	return out
 }
 
+// compileOnlyRe is the line a targeted run adds for an id whose file did not
+// build: no assertion ran, so it is no red proof.
+var compileOnlyRe = regexp.MustCompile(`^compile-only[ \t]+(AC[0-9]+)(?:[^0-9]|$)`)
+
+func compileOnly(output []byte, id string) bool {
+	for _, line := range textLines(string(output)) {
+		if m := compileOnlyRe.FindStringSubmatch(line); m != nil && m[1] == id {
+			return true
+		}
+	}
+	return false
+}
+
 // ErrBadPattern is a pass or fail pattern that is no usable extended regex.
 var ErrBadPattern = errors.New("not a valid extended regex")
 
@@ -545,6 +558,8 @@ func BuildReport(in ReportInput) (Report, error) {
 		case r == StateFail:
 			add(c, VerdictProven, "red@"+in.RedSHA+" green@head"+column)
 			proven++
+		case compileOnly(in.Red, c.ID):
+			add(c, VerdictNoRed, "green@head"+column+" (red: compile-only)")
 		default:
 			add(c, VerdictNoRed, "green@head"+column+" (red: missing)")
 		}
@@ -848,7 +863,7 @@ var (
 		``,
 		`\x60\x60\x60[A-Za-z]*`,
 		`AC[0-9]+ red@` + reRed + ` ` + reGreen,
-		`AC[0-9]+ ` + reGreen + ` \(red: missing\)`,
+		`AC[0-9]+ ` + reGreen + ` \(red: (?:missing|compile-only)\)`,
 		`AC[0-9]+ guard green@head \(green at red@` + reRed + `\)`,
 		`AC[0-9]+ prose hand-checked`,
 		`AC[0-9]+ walk outstanding \(browser evidence\)`,

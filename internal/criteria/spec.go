@@ -700,6 +700,23 @@ func lineIDs(line string) map[string]bool {
 // multiFile names the first (test)/(same) criterion tied to two or more of the
 // Tests: paths, as `AC<n> names <k> Tests: files (...)`, else "".
 func multiFile(spec []byte, tests TestsLine) string {
+	for _, c := range criterionFiles(spec, tests) {
+		if len(c.Paths) > 1 {
+			return fmt.Sprintf("%s names %d Tests: files (%s)", c.ID, len(c.Paths), strings.Join(c.Paths, ", "))
+		}
+	}
+	return ""
+}
+
+// criterionFile is a (test)/(same) criterion and the Tests: paths it names,
+// none for a criterion that names no file.
+type criterionFile struct {
+	ID    string
+	Paths []string
+}
+
+func criterionFiles(spec []byte, tests TestsLine) []criterionFile {
+	var out []criterionFile
 	lines := splitlines(decodeText(spec))
 	block := map[int]bool{}
 	for _, i := range tests.Block {
@@ -740,11 +757,9 @@ func multiFile(spec []byte, tests TestsLine) string {
 				}
 			}
 		}
-		if len(hit) > 1 {
-			return fmt.Sprintf("%s names %d Tests: files (%s)", c.ID, len(hit), strings.Join(hit, ", "))
-		}
+		out = append(out, criterionFile{c.ID, hit})
 	}
-	return ""
+	return out
 }
 
 // The refusal slugs of spec-check.

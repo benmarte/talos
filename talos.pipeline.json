@@ -54,8 +54,8 @@
       {
         "match": "**/*_test.go",
         "run": "go test -count=1 -v ./{dir}",
-        "pass": "^\\s*--- PASS: .*/AC{n}_",
-        "fail": "^\\s*--- FAIL: .*/AC{n}_"
+        "pass": "^ *--- PASS: .*/AC{n}([_ ]|$)",
+        "fail": "^ *--- FAIL: .*/AC{n}([_ ]|$)"
       }
     ],
     "dev_tests": [

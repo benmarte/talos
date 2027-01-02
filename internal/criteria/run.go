@@ -364,6 +364,10 @@ type job struct {
 	// versions of the red commit's broken test files the red tree holds.
 	redFix      string
 	redFixFiles map[string]bool
+
+	// Unnamed ids already reported by two or more Tests: files: the ambiguity
+	// diagnostic prints once per id.
+	told map[string]bool
 }
 
 func (j *job) say(format string, a ...any)  { fmt.Fprintf(&j.out, format+"\n", a...) }
@@ -945,7 +949,99 @@ func quoteWord(s string) string {
 	return b.String()
 }
 
-func (j *job) runTargeted(entry *targeted, file string) ([]byte, int) {
+// targetedRun is one Tests: file's run by a verify.targeted_commands entry:
+// its raw output and the pass/fail results its own top-level tests reported.
+type targetedRun struct {
+	file   string
+	entry  *targeted
+	out    []byte
+	code   int
+	states []IDState
+	broken bool // a Go build or setup failure: no test of the file ran
+}
+
+var (
+	goTopRe    = regexp.MustCompile(`^[ \t]*--- (?:PASS|FAIL|SKIP): ([^/ \t]+)`)
+	goBrokenRe = regexp.MustCompile(`^FAIL[ \t]+[^ \t]+ \[(?:build|setup) failed\]`)
+)
+
+// ownLines drops the Go result lines of a top-level test the file does not
+// declare, so a sibling file of the same package is no evidence for this one.
+func (j *job) ownLines(file string, output []byte) []byte {
+	if !strings.HasSuffix(file, "_test.go") {
+		return output
+	}
+	declared := map[string]bool{}
+	if src, err := os.ReadFile(filepath.Join(j.top, file)); err == nil {
+		for _, line := range textLines(string(src)) {
+			if name := testFuncName(line); name != "" {
+				declared[name] = true
+			}
+		}
+	}
+	var kept []string
+	for _, line := range textLines(string(output)) {
+		if m := goTopRe.FindStringSubmatch(line); m != nil && !declared[m[1]] {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return []byte(strings.Join(kept, "\n"))
+}
+
+// credit appends the result lines of the targeted runs, each id only from the
+// file its criterion names. An id no criterion ties to a file is credited only
+// when exactly one file reports it. A build failure with no result for an id is
+// `compile-only`, never a red result.
+func (j *job) credit(runs []targetedRun) {
+	named := map[string][]string{}
+	for _, c := range criterionFiles(j.spec.Spec, j.spec.Tests) {
+		named[c.ID] = c.Paths
+	}
+	by := map[string][]string{}
+	for _, r := range runs {
+		for _, s := range r.states {
+			if s.State != StateMissing {
+				by[s.ID] = append(by[s.ID], r.file)
+			}
+		}
+	}
+	mine := func(id, file string) bool {
+		if paths := named[id]; len(paths) > 0 {
+			return slices.Contains(paths, file)
+		}
+		return len(by[id]) <= 1
+	}
+	for _, id := range j.spec.Table.TestIDs() {
+		if files := by[id]; len(named[id]) == 0 && len(files) > 1 && !j.told[id] {
+			if j.told == nil {
+				j.told = map[string]bool{}
+			}
+			j.told[id] = true
+			j.say("%s: %s is reported by %d Tests: files (%s); name its file in the criterion", j.verb, id, len(files), strings.Join(files, ", "))
+		}
+	}
+	for i := range runs {
+		r := &runs[i]
+		if len(r.out) > 0 && r.out[len(r.out)-1] != '\n' {
+			r.out = append(r.out, '\n')
+		}
+		for _, s := range r.states {
+			tag := fmt.Sprintf("%s (verify.targeted_commands entry %d)\n", s.ID, r.entry.index)
+			switch {
+			case !mine(s.ID, r.file):
+			case s.State == StatePass:
+				r.out = append(r.out, "  ok  "+tag...)
+			case s.State == StateFail:
+				r.out = append(r.out, "FAIL  "+tag...)
+			case r.broken:
+				r.out = append(r.out, "compile-only  "+tag...)
+			}
+		}
+	}
+}
+
+func (j *job) runTargeted(entry *targeted, file string) targetedRun {
 	base := baseName(file)
 	class := base
 	if i := strings.LastIndex(base, "."); i > 0 {
@@ -959,26 +1055,19 @@ func (j *job) runTargeted(entry *targeted, file string) ([]byte, int) {
 	line = strings.ReplaceAll(line, "{class}", quoteWord(class))
 	line = strings.ReplaceAll(line, "{dir}", quoteWord(dir))
 	res := j.exec(CommandTargeted, "bash", "-c", line)
-	out := append([]byte(nil), res.Output...)
-	if entry.pass+entry.fail == "" {
-		return out, res.ExitCode
-	}
-	states, err := MapPatterns(res.Output, j.spec.Table.TestIDs(), true, entry.pass, entry.fail)
-	if err != nil {
-		return out, res.ExitCode
-	}
-	if len(out) > 0 && out[len(out)-1] != '\n' {
-		out = append(out, '\n')
-	}
-	for _, s := range states {
-		switch s.State {
-		case StatePass:
-			out = append(out, fmt.Sprintf("  ok  %s (verify.targeted_commands entry %d)\n", s.ID, entry.index)...)
-		case StateFail:
-			out = append(out, fmt.Sprintf("FAIL  %s (verify.targeted_commands entry %d)\n", s.ID, entry.index)...)
+	run := targetedRun{file: file, entry: entry, out: append([]byte(nil), res.Output...), code: res.ExitCode}
+	for _, l := range textLines(string(res.Output)) {
+		if goBrokenRe.MatchString(l) {
+			run.broken = true
 		}
 	}
-	return out, res.ExitCode
+	if entry.pass+entry.fail == "" {
+		return run
+	}
+	if states, err := MapPatterns(j.ownLines(file, res.Output), j.spec.Table.TestIDs(), true, entry.pass, entry.fail); err == nil {
+		run.states = states
+	}
+	return run
 }
 
 // runTests is one run of test files: the environment first, then each file by
@@ -997,12 +1086,17 @@ func (j *job) runTests(files []string) ([]byte, int) {
 		}
 	}
 	var rest []string
+	var runs []targetedRun
 	for _, f := range files {
 		if entry := j.pick(f); entry != nil {
-			note(j.runTargeted(entry, f))
+			runs = append(runs, j.runTargeted(entry, f))
 		} else {
 			rest = append(rest, f)
 		}
+	}
+	j.credit(runs)
+	for _, r := range runs {
+		note(r.out, r.code)
 	}
 	if len(rest) == 0 {
 		return out, status
