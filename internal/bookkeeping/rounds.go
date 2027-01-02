@@ -2261,7 +2261,9 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 		DurationS: run.DurationS, Model: run.Model, Dispatch: run.ID, Driver: true,
 		FixRound: run.Shape == "fix-round", Fix: o.Fix, StampRecord: run.StampRecord, Resume: run.Resume,
 	}
-	if e, ok := Read(&Judgment{Verdict: o.Verdict, Head: run.Head}); ok {
+	if e, ok := preEvidence(run, o); ok {
+		d.Evidence = &e
+	} else if e, ok := Read(&Judgment{Verdict: o.Verdict, Head: run.Head}); ok {
 		d.Evidence = &e
 	}
 	d.Reason = blockReason(run.Role, o.Verdict, o.Message)
@@ -2283,6 +2285,18 @@ func (k *Keeper) Record(ctx context.Context, run StageRun, o Outcome) Result {
 		d.Shape = run.Shape
 	}
 	return k.done(ctx, d)
+}
+
+// preEvidence is the evidence of a stage that runs before any PR exists. It
+// stands on the trusted issue and dispatch identity the driver itself holds,
+// never on a head that does not exist yet. A stage with no dispatch id has
+// none, and PR stages keep their head check.
+func preEvidence(run StageRun, o Outcome) (Evidence, bool) {
+	if (run.Role != "validator" && run.Role != "planner") || run.Head != "" || run.PR > 0 ||
+		run.Issue < 1 || run.ID == "" || o.Verdict == "" {
+		return Evidence{}, false
+	}
+	return Evidence{Verdict: o.Verdict, Head: "issue-" + num(run.Issue) + "/dispatch-" + run.ID}, true
 }
 
 // Settle says what follows a recorded stage: the next pass, the end of the run,

@@ -713,7 +713,7 @@ func TestAC1ABlockerIsNamedNotCollapsed(t *testing.T) {
 			e            *Evidence
 			want         Disposition
 		}{
-			{"validator", "", &ev, DispResolved},
+			{"validator", "", &ev, DispEscalate},
 			{"validator", "", &Evidence{Verdict: "SECURITY_THREAT", Head: headA}, DispHold},
 			{"planner", "", &ev, DispDecompose},
 			{"developer", "provider-quota", &ev, DispRetry},
@@ -799,6 +799,32 @@ func TestAC1RecordNamesTheRealReason(t *testing.T) {
 				t.Errorf("notice %q lacks %q", got, tc.want)
 			}
 			if rec, ok := k.Disposition(42); !ok || !strings.Contains(rec.Line(), strings.SplitN(tc.want, " ", 2)[0]) {
+				t.Errorf("record %+v ok=%v lacks %q", rec, ok, tc.want)
+			}
+		})
+	}
+}
+
+// AC1 pre-PR stages stand on issue and dispatch identity: with no PR and no
+// head the validator and planner still reach their dispositions.
+func TestAC1PrePRStagesClassifyThroughRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, verdict, id, want string
+	}{
+		{"AC1 a validator security threat holds with PR=0", "validator", "SECURITY_THREAT", "d1", "disposition=hold"},
+		{"AC1 an already-fixed claim is never resolved", "validator", "ALREADY_FIXED", "d1", "disposition=escalate"},
+		{"AC1 a duplicate claim is never resolved", "validator", "DUPLICATE", "d1", "disposition=escalate"},
+		{"AC1 a planner block decomposes with PR=0", "planner", "BLOCKED", "d1", "disposition=decompose"},
+		{"AC1 no dispatch id is no evidence", "validator", "SECURITY_THREAT", "", "disposition=escalate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			k := w.keeper(t)
+			msg := []byte(tc.verdict + ": x")
+			k.Record(context.Background(), StageRun{Role: tc.role, Issue: 42, ID: tc.id, Message: msg},
+				Outcome{Verdict: tc.verdict, Message: msg})
+			rec, ok := k.Disposition(42)
+			if !ok || !strings.HasPrefix(rec.Line(), tc.want) {
 				t.Errorf("record %+v ok=%v lacks %q", rec, ok, tc.want)
 			}
 		})

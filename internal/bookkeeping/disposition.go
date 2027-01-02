@@ -87,11 +87,11 @@ func Classify(role, reason string, e *Evidence) Disposition {
 	switch role {
 	case "validator":
 		switch e.Verdict {
-		case "ALREADY_FIXED", "DUPLICATE":
-			return DispResolved
 		case "SECURITY_THREAT":
 			return DispHold // a security decision is the owner's alone
 		}
+		// ALREADY_FIXED and DUPLICATE are a model's claim, not proof of
+		// resolution: the owner confirms, and nothing closes on them.
 		return DispEscalate
 	case "planner":
 		return DispDecompose

@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- feat(run): a blocked notice now names a disposition — resolved, retry, fix, decompose, escalate or hold. The reason comes from the stage's own opening line (a QA verify timeout, a rate limit or an environment failure reads as retry, an unusable spec as escalate, a failed change as a developer fix), a blocker with no head to stand on escalates, and the record is kept in the git common directory where an owner hold is never overwritten. The notice only reports: nothing retries, closes or lifts a hold yet (#1789, delivery 1 of 3).
+- feat(run): a blocked notice now names a disposition — retry, fix, decompose, escalate or hold. The reason comes from the stage's own opening line (a QA verify timeout, a rate limit or an environment failure reads as retry, an unusable spec as escalate, a failed change as a developer fix), a blocker with no head to stand on escalates, and the record is kept in the git common directory where an owner hold is never overwritten. The notice only reports: nothing retries, closes or lifts a hold yet (#1789, delivery 1 of 3).
 
 ## [0.30.0] - 2026-12-29
 - fix(qa): retry busy Docker cleanup once after green end-to-end tests. An environment-only failure can now send the same commit back to QA instead of asking the developer for an empty fix.
