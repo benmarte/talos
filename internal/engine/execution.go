@@ -724,7 +724,7 @@ func (e *Engine) execute(ctx context.Context, req prompt.Request, detached bool,
 	// Deferred first, so it runs after the save below and sees what became of the work.
 	var spec lanes.SpecID
 	var at lanes.BriefPosition
-	defer func() { x.writeBrief(ctx, e.Warn, e.Base, spec, at, err) }()
+	defer func() { x.writeBrief(ctx, e.Base, spec, at, err) }()
 	defer func() {
 		if err != nil && x.work != nil {
 			if saveErr := x.saveWork(ctx); saveErr != nil {

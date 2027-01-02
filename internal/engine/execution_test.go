@@ -285,7 +285,7 @@ func TestDeveloperBriefAtStageEnd(t *testing.T) {
 	brief := func(x Execution, ctx context.Context) (lanes.Handoff, string) {
 		t.Helper()
 		x.work, x.Request = e.Lanes, prompt.Request{Role: "developer", Issue: 9}
-		x.writeBrief(ctx, nil, "main", spec, at, errors.New("stage developer: runner exited 1"))
+		x.writeBrief(ctx, "main", spec, at, errors.New("stage developer: runner exited 1"))
 		return e.Lanes.ReadBrief(t.Context(), 9, lanes.BriefNow{})
 	}
 	t.Run("AC4 a turn-limit stop leaves its facts and the saved work", func(t *testing.T) {
@@ -325,7 +325,7 @@ func TestDeveloperBriefAtStageEnd(t *testing.T) {
 		}
 		before, _ := e.Lanes.ReadBrief(t.Context(), 9, lanes.BriefNow{})
 		x := Execution{work: e.Lanes, Request: prompt.Request{Role: "docs", Issue: 9}, Result: runner.Result{ExitCode: 1}}
-		x.writeBrief(t.Context(), nil, "main", spec, at, errors.New("x"))
+		x.writeBrief(t.Context(), "main", spec, at, errors.New("x"))
 		after, _ := e.Lanes.ReadBrief(t.Context(), 9, lanes.BriefNow{})
 		if after.Time != before.Time || after.Stop != before.Stop {
 			t.Error("a docs stage wrote a brief")

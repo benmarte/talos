@@ -70,12 +70,11 @@ func (x *Execution) wipIdentity() lanes.WIPID {
 // context of its own, bounded by briefReserve, so a cancelled stage still writes
 // it, and it makes no VCS call. A brief that is rejected leaves the previous one.
 // Turns are the runner's own count, never a count of attempts.
-func (x *Execution) writeBrief(ctx context.Context, warn func(string), base string, spec lanes.SpecID, at lanes.BriefPosition, stageErr error) {
+func (x *Execution) writeBrief(ctx context.Context, base string, spec lanes.SpecID, at lanes.BriefPosition, stageErr error) {
 	if x.work == nil || x.Request.Role != router.StageDeveloper {
 		return
 	}
 	if base == "" || spec.Hash == "" {
-		decisionWarning(warn, "warn reason=brief-unwritten why=no-spec-identity issue="+strconv.Itoa(x.Request.Issue))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), briefReserve)
@@ -86,10 +85,9 @@ func (x *Execution) writeBrief(ctx context.Context, warn func(string), base stri
 	} else if stageErr != nil || x.Result.ExitCode != 0 {
 		in.Stop = "failed rc=" + strconv.Itoa(x.Result.ExitCode)
 	}
-	if err := x.work.WriteBrief(ctx, x.Request.Issue, in); err != nil {
-		decisionWarning(warn, "warn reason=brief-unwritten why=rejected issue="+strconv.Itoa(x.Request.Issue))
-		decisionWarning(warn, "warn reason=brief-detail msg="+driverLine(err.Error()))
-	}
+	// Best effort and silent: a brief that cannot be written leaves the previous
+	// one, and a stage's report is not the place to say so.
+	_ = x.work.WriteBrief(ctx, x.Request.Issue, in)
 }
 
 // BriefText is the brief of the issue that fits this run, as plain lines, or "".
