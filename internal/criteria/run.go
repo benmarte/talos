@@ -127,8 +127,11 @@ const (
 	ExitNoRunner    = 3
 	ExitSpec        = 4
 	ExitEnvironment = 5
-	ExitNoSlot      = 76
-	exitCancelled   = 130
+	// ExitNothingToRevise is revise-spec finding every finding already applied or
+	// aimed at a walk: no revised spec, and nothing wrong.
+	ExitNothingToRevise = 6
+	ExitNoSlot          = 76
+	exitCancelled       = 130
 )
 
 var configDefaults = map[string]string{
@@ -1346,9 +1349,12 @@ func (q *qaRun) body(torn bool) int {
 	prose := table.Count(KindProse)
 	if !q.spec.Tests.Found() {
 		for _, c := range table.Criteria {
-			q.say("%s prose hand-checked", c.ID)
-			q.result.Report.Criteria = append(q.result.Report.Criteria,
-				CriterionResult{c.ID, c.Kind, VerdictHandChecks, c.ID + " prose hand-checked"})
+			v, line := VerdictHandChecks, c.ID+" prose hand-checked"
+			if c.Kind == KindWalk {
+				v, line = VerdictWalk, c.ID+" walk outstanding (browser evidence)"
+			}
+			q.say("%s", line)
+			q.result.Report.Criteria = append(q.result.Report.Criteria, CriterionResult{c.ID, c.Kind, v, line})
 		}
 		q.unverifiable(prose)
 		q.verdict("PASS", "prose only")

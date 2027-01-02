@@ -125,6 +125,7 @@ var routes = []route{
 	{path: "/add", post: true, who: admins, local: true},
 	{path: "/forget", post: true, who: admins, local: true},
 	{path: "/stop-lane", post: true, who: admins, local: true},
+	{path: "/release/dismiss", post: true, who: admins, local: true},
 	{path: "/shutdown", post: true, who: admins, form: true, local: true},
 	{path: "/api/session", who: admins, quiet: true, local: true},
 	{path: "/api/runs", who: admins, quiet: true, local: true},

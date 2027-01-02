@@ -398,6 +398,8 @@ func (d *dashboard) serveRoute(w http.ResponseWriter, r *http.Request, rt *route
 		d.editor.ServeHTTP(w, r)
 	case path == "/stop-lane":
 		d.stopLane(w, r)
+	case path == "/release/dismiss":
+		d.dismissRelease(w, r)
 	case path == "/add", path == "/forget", strings.HasPrefix(path, "/api/projects/"):
 		d.changeProjects(w, r)
 	case path == "/api/projects", path == "/api/maps":
