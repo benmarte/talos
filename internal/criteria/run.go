@@ -362,7 +362,8 @@ type job struct {
 	redFix      string
 	redFixFiles map[string]bool
 
-	// Ids already reported as named by two Tests: files: one line each.
+	// Unnamed ids already reported by two or more Tests: files: the ambiguity
+	// diagnostic prints once per id.
 	told map[string]bool
 }
 
