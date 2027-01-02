@@ -71,7 +71,7 @@ func retiredQFixture(t *testing.T) Options {
 	// The origin remote names the issue links; the title cache names #103.
 	put(t, filepath.Join(o.Root, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:acme/widget.git\n")
 	run := filepath.Join(filepath.Dir(o.Home), "run")
-	put(t, filepath.Join(run, "talos", "meta", "acme_repo.issue.103"), "Cache the widget list\n")
+	put(t, filepath.Join(run, "talos", "meta", "acme%2Frepo.issue.103"), "Cache the widget list\n")
 	o.Env = append(o.Env, "XDG_RUNTIME_DIR="+run)
 	return o
 }
@@ -215,7 +215,7 @@ func TestRetiredQ_UntrustedMarkupIsText(t *testing.T) {
 	put(t, filepath.Join(o.State, "events.jsonl"), retiredQEvents+`{"ts":"2026-12-06T14:00:00Z","event":"blocked","issue":105,"summary":"<b>summary-mark"}`)
 	put(t, filepath.Join(o.State, "state.json"), `{"collect":{"blocked":[["issue",105]]}}`)
 	for _, id := range []string{"103", "105"} {
-		put(t, filepath.Join(filepath.Dir(o.Home), "run", "talos", "meta", "acme_repo.issue."+id), "<b>title-mark-"+id+"\n")
+		put(t, filepath.Join(filepath.Dir(o.Home), "run", "talos", "meta", "acme%2Frepo.issue."+id), "<b>title-mark-"+id+"\n")
 	}
 	o.Entries = map[string]Entry{o.Only: {Root: o.Root, File: "acme-repo.html"}}
 	o.Only = ""

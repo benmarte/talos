@@ -107,7 +107,7 @@ func (w *titleWorld) payload() string {
 }
 
 func (w *titleWorld) cached(kind, num string) string {
-	return filepath.Join(w.home, ".cache/talos/meta/acme_widget."+kind+"."+num)
+	return filepath.Join(w.home, ".cache/talos/meta/acme%2Fwidget."+kind+"."+num)
 }
 
 func (w *titleWorld) forget() { os.RemoveAll(filepath.Join(w.home, ".cache")) }

@@ -17,4 +17,12 @@
     t.innerHTML=html;t.classList.add("show");clearTimeout(toastT);
     toastT=setTimeout(function(){t.classList.remove("show");},3200);
   };
+  document.addEventListener("click",function(e){
+    var b=e.target.closest&&e.target.closest("button.release-dismiss");
+    if(!b)return;
+    var n=b.closest(".release-notice");
+    fetch("/release/dismiss",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":document.body.dataset.csrf||""},
+      body:JSON.stringify({release:n.dataset.release}),redirect:"manual",signal:AbortSignal.timeout(10000)})
+      .then(function(r){if(r.ok)n.remove();}).catch(function(){});
+  });
 })();

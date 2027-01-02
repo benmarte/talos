@@ -72,3 +72,22 @@ func TestStampedBinaryOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseIdentity(t *testing.T) {
+	for _, tc := range []struct{ name, rel, rev, mod, want string }{
+		{"AC5 clean stamped release", "v0.30.0", rev, "false", "v0.30.0"},
+		{"AC5 clean stamped prerelease", "v0.31.0-rc.1", rev, "false", "v0.31.0-rc.1"},
+		{"AC5 dirty tree has none", "v0.30.0", rev, "true", ""},
+		{"AC5 unknown tree state has none", "v0.30.0", rev, "", ""},
+		{"AC5 development build has none", "", rev, "false", ""},
+		{"AC5 malformed release has none", "0.30.0", rev, "false", ""},
+		{"AC5 injected release has none", "v0.30.0; rm -rf", rev, "false", ""},
+		{"AC5 no revision has none", "v0.30.0", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := identity(tc.rel, tc.rev, tc.mod); got != tc.want {
+				t.Errorf("identity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

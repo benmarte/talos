@@ -3,6 +3,7 @@ package mission
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -415,19 +416,66 @@ func (d *Deck) laneCounts() (live, held, free int) {
 	return held + len(d.loose), held, max(0, d.maxLanes-held)
 }
 
+// Group only the display order. The original lane index pairs each card with
+// its driver and Stop controls, even when two repositories have the same issue.
+func (d *Deck) laneCards(cards *strings.Builder) {
+	if d.opt.Only != "" || len(d.lanes)+len(d.loose) < 2 {
+		for i, l := range d.lanes {
+			cards.WriteString(d.laneHTML(l, i+1, d.drivers[i]))
+		}
+		for _, l := range d.loose {
+			cards.WriteString(d.looseHTML(l))
+		}
+		return
+	}
+
+	type group struct {
+		held, loose []int
+	}
+	groups := make(map[string]*group)
+	get := func(slug string) *group {
+		if groups[slug] == nil {
+			groups[slug] = &group{}
+		}
+		return groups[slug]
+	}
+	for i, l := range d.lanes {
+		g := get(l.p.slug)
+		g.held = append(g.held, i)
+	}
+	for i, l := range d.loose {
+		g := get(l.p.slug)
+		g.loose = append(g.loose, i)
+	}
+	for _, slug := range slices.Sorted(maps.Keys(groups)) {
+		g := groups[slug]
+		if len(groups) > 1 {
+			count := plural(len(g.held), "lane")
+			if len(g.loose) > 0 {
+				count += " · " + plural(len(g.loose), "run") + " without a lane"
+			}
+			fmt.Fprintf(cards, `<div class="mc-lane-group" role="group" aria-label="%[1]s"><h3>%[1]s <small>%[2]s</small></h3>`, esc(slug), count)
+		}
+		for _, i := range g.held {
+			cards.WriteString(d.laneHTML(d.lanes[i], i+1, d.drivers[i]))
+		}
+		for _, i := range g.loose {
+			cards.WriteString(d.looseHTML(d.loose[i]))
+		}
+		if len(groups) > 1 {
+			cards.WriteString(`</div>`)
+		}
+	}
+}
+
 func (d *Deck) lanesHTML() string {
 	var cards strings.Builder
-	for j, l := range d.lanes {
-		cards.WriteString(d.laneHTML(l, j+1, d.drivers[j]))
-	}
-	for _, l := range d.loose {
-		cards.WriteString(d.looseHTML(l))
-	}
+	d.laneCards(&cards)
 	live, held, free := d.laneCounts()
 	if free > 0 {
 		fmt.Fprintf(&cards, `<p class="mc-lane-free" data-lane="free"><b>%s free</b> <span>New issues start here by themselves.</span></p>`, plural(free, "lane"))
 	}
-	note := show(d.opt.Live, strconv.Itoa(live)+" live · ") + fmt.Sprintf("%d of %d lanes held · %d free", held, d.maxLanes, free)
+	note := show(d.opt.Live, strconv.Itoa(live)+" live · ") + fmt.Sprintf("%d of %d lanes held", held, d.maxLanes)
 	foot := show(strings.Contains(cards.String(), `data-figure="tokens"`), `<p class="mc-foot">Tokens count finished stages; the running stage reports when it ends.</p>`)
 	return part("lanes", "mc-panel wide", head("Lanes", note)+d.status()+`<div class="mc-lanes">`+cards.String()+`</div>`+foot)
 }

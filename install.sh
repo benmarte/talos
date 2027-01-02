@@ -74,6 +74,13 @@ if [ -n "$top" ] && [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$(cd "$SRC" && pwd
     modified=false
     [ -z "$status" ] || modified=true
     ldflags="-X github.com/benmarte/talos/internal/buildinfo.revision=$rev -X github.com/benmarte/talos/internal/buildinfo.modified=$modified"
+    # A clean checkout whose HEAD is exactly a vX.Y.Z tag is that release; any
+    # other checkout stays a development build, never guessed to be a version.
+    if [ "$modified" = false ] \
+      && tag="$(git --no-optional-locks -C "$SRC" describe --exact-match --tags --match 'v[0-9]*' HEAD 2>/dev/null)" \
+      && [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      ldflags="$ldflags -X github.com/benmarte/talos/internal/buildinfo.release=$tag"
+    fi
   fi
 fi
 
