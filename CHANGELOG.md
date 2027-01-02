@@ -4,6 +4,12 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - feat(run): a blocked notice now names a disposition — retry, fix, decompose, escalate or hold. The reason comes from the stage's own opening line (a QA verify timeout, a rate limit or an environment failure reads as retry, an unusable spec as escalate, a failed change as a developer fix), a blocker with no head to stand on escalates, and the record is kept in the git common directory where an owner hold is never overwritten. The notice only reports: nothing retries, closes or lifts a hold yet (#1789, delivery 1 of 3).
+- fix(qa): `talos criteria qa-run` no longer reports a criterion `weakened` when the red commit's test file fails at the head only because the base branch changed its shared setup or unrelated tests after the red commit; a genuinely loosened test is still flagged.
+- feat(dashboard): on phones, Fleet has a compact toolbar above the tabs. Open the account menu to change the theme.
+- feat(dashboard): Fleet groups lanes by repository and shows how many lanes each project holds. Runs waiting without a lane stay with their project.
+- fix(criteria): a `(covered: ...)` test title that holds a comma goes in backticks and is read as one name, alone or mixed with plain entries (an ambiguous quoting is refused), and a `(walk)` criterion is its own kind that red-check never flips and revise-spec never rewrites, so a replayed or walk-only finding no longer stops the run.
+- fix(qa): a QA stage can run `qa-run` again, such as the documented `--ack-changed` rerun, without `unsafe or unwritable results file`: each call publishes its own result in a private per-dispatch directory and the driver reads only the latest call's.
+- feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29
 - fix(qa): retry busy Docker cleanup once after green end-to-end tests. An environment-only failure can now send the same commit back to QA instead of asking the developer for an empty fix.

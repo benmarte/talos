@@ -235,6 +235,9 @@ func (d *dashboard) document(w http.ResponseWriter, r *http.Request, body string
 			}
 		}
 	}
+	if d.info.Writable && !remote {
+		body = d.withRelease(r, body)
+	}
 	if v := visitOf(r); v != nil {
 		body = awayPage(body, v)
 		if v.who != nil {
