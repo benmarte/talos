@@ -90,7 +90,10 @@ func (f *foreground) dispatch(ctx context.Context, result router.Result) bookkee
 		return loopError("state-unavailable")
 	}
 	req := prompt.Request{Role: a.Stage, Issue: a.Issue, PR: a.PR, Shape: prompt.Shape(a.Shape)}
-	if a.Stage == router.StageValidator {
+	// The validator and the first PM prompt read the linked CI evidence from the
+	// issue body routing already read (#1762); the PM's other shapes are gated
+	// out in the prompt package.
+	if a.Stage == router.StageValidator || a.Stage == router.StagePM {
 		if body, ok := result.Evidence.Bodies[a.Issue]; ok {
 			req.IssueText = []byte(body)
 		}

@@ -2194,7 +2194,7 @@ func (r *run) excerpt() (out, why string) {
 			l.lines = failureLines(l.log, l.share)
 		}
 		if len(l.lines) > 0 {
-			b.WriteString("job " + l.name + " (run " + l.run + "):\n" + strings.Join(l.lines, "\n") + "\n")
+			b.WriteString("job " + r.jobName(l.name) + " (run " + l.run + "):\n" + strings.Join(l.lines, "\n") + "\n")
 		}
 	}
 	return b.String(), ""
@@ -2209,6 +2209,7 @@ const (
 	runMeta     = 1 << 20  // a run or job listing answer
 	runLogRead  = 32 << 20 // the most of one job's log that is read
 	runLogKeep  = 1 << 20  // the end of it that is searched
+	runJobPage  = 100      // one page of the run's jobs (#1762)
 )
 
 // runLog reads the end of one job's log, at most runLogRead bytes in all: the
@@ -2292,27 +2293,51 @@ func (r *run) runExcerpt() (string, string) {
 	if !res.ok {
 		return "", unread(res, "run "+runID)
 	}
-	doc, _ := decodeJSON(res.body)
-	if id, _ := intOf(field(doc, "id")); strconv.FormatInt(id, 10) != runID ||
-		!strings.EqualFold(text(field(field(doc, "repository"), "full_name")), r.repository()) {
+	// An answer that cannot be decoded, or that carries no run id, is an
+	// incomplete lookup: it says nothing about the run's home, so it is never
+	// read as "not a run of this repository" (#1762).
+	doc, err := decodeJSON(res.body)
+	id, hasID := intOf(field(doc, "id"))
+	full, state := text(field(field(doc, "repository"), "full_name")), text(field(doc, "status"))
+	if err != nil || !hasID || full == "" || state == "" {
+		return "", "the answer for run " + runID + " could not be read"
+	}
+	if strconv.FormatInt(id, 10) != runID || !strings.EqualFold(full, r.repository()) {
 		return "", "run " + runID + " is not a run of this repository"
 	}
-	if text(field(doc, "status")) != "completed" {
+	if state != "completed" {
 		return "", "run " + runID + " has not finished"
 	}
 	conclusion := text(field(doc, "conclusion"))
 	// One page of the run's latest jobs: a run with more is read in part.
-	listed := r.send(query{method: http.MethodGet, path: r.api + "/actions/runs/" + runID + "/jobs?filter=latest&per_page=100", limit: runMeta})
+	listed := r.send(query{method: http.MethodGet, path: r.api + "/actions/runs/" + runID + "/jobs?filter=latest&per_page=" + strconv.Itoa(runJobPage), limit: runMeta})
 	if listed.tooLarge {
 		return "", "the job list of run " + runID + " is too large"
 	}
 	if !listed.ok {
 		return "", unread(listed, "the jobs of run "+runID)
 	}
-	jobsDoc, _ := decodeJSON(listed.body)
+	// An undecodable job list is an incomplete lookup, never "no failed job"
+	// (#1762); a run whose job count exceeds one page is read in part, and the
+	// part says so (#1762).
+	jobsDoc, err := decodeJSON(listed.body)
+	if err != nil {
+		return "", "the job list of run " + runID + " could not be read"
+	}
+	total, hasTotal := intOf(field(jobsDoc, "total_count"))
+	jobList, isList := field(jobsDoc, "jobs").([]any)
+	if !hasTotal || !isList {
+		return "", "the job list of run " + runID + " could not be read"
+	}
+	partial := total > runJobPage
 	var logs []*jobLog
 	why := "run " + runID + " has no failed job (conclusion " + safeWord(conclusion) + "); that is not proof the reported failure is gone"
-	for _, j := range listOf(field(jobsDoc, "jobs")) {
+	if partial {
+		why = "run " + runID + " has " + strconv.FormatInt(total, 10) + " jobs and this read covers only the first " + strconv.Itoa(runJobPage) +
+			"; none of those failed (conclusion " + safeWord(conclusion) + "); that is not proof the reported failure is gone"
+	}
+	found := false
+	for _, j := range jobList {
 		id, _ := intOf(field(j, "id"))
 		job := failedJob{name: text(field(j, "name")), run: runID, job: strconv.FormatInt(id, 10)}
 		if jobID != "" && job.job != jobID {
@@ -2321,6 +2346,7 @@ func (r *run) runExcerpt() (string, string) {
 		if run, _ := intOf(field(j, "run_id")); strconv.FormatInt(run, 10) != runID {
 			continue
 		}
+		found = true
 		switch text(field(j, "conclusion")) {
 		case "failure", "timed_out", "startup_failure":
 		default:
@@ -2342,7 +2368,14 @@ func (r *run) runExcerpt() (string, string) {
 		logs = append(logs, &jobLog{failedJob: job, log: r.s.redact(log), lines: lines})
 	}
 	if jobID != "" && len(logs) == 0 && strings.HasPrefix(why, "run ") {
-		why = "job " + jobID + " is not a failed job of run " + runID
+		switch {
+		case found:
+			why = "job " + jobID + " is not a failed job of run " + runID
+		case partial:
+			why = "job " + jobID + " is not among the first " + strconv.Itoa(runJobPage) + " jobs of run " + runID + "; the rest were not read"
+		default:
+			why = "job " + jobID + " is not among the jobs listed for the latest attempt of run " + runID + "; that says nothing about it"
+		}
 	}
 	if len(logs) == 0 {
 		return "", why
@@ -2353,14 +2386,25 @@ func (r *run) runExcerpt() (string, string) {
 	}
 	var b strings.Builder
 	b.WriteString("run " + runID + " conclusion=" + safeWord(conclusion) + " head=" + safeWord(firstRunes(text(field(doc, "head_sha")), 12)) + "\n")
+	if partial {
+		b.WriteString("partial: run " + runID + " has " + strconv.FormatInt(total, 10) + " jobs; only the first " + strconv.Itoa(runJobPage) + " were read\n")
+	}
 	for _, l := range logs {
-		b.WriteString("job " + logQuote.Replace(firstRunes(controls.ReplaceAllString(l.name, ""), 100)) + " (" + l.job + "):\n" + strings.Join(l.lines, "\n") + "\n")
+		b.WriteString("job " + r.jobName(l.name) + " (" + l.job + "):\n" + strings.Join(l.lines, "\n") + "\n")
 	}
 	out := b.String()
 	if len(out) > runBytes {
 		out = strings.ToValidUTF8(out[:runBytes], "") + "\n[excerpt cut at " + strconv.Itoa(runBytes) + " bytes]\n"
 	}
 	return out, ""
+}
+
+// jobName is a job's own name as an excerpt prints it: the credential masking
+// the log lines get, the control characters and the fence shapes a name may
+// carry removed, and the length bounded (#1762). Redaction runs before the cut,
+// so a credential cannot survive its own partial form.
+func (r *run) jobName(name string) string {
+	return logQuote.Replace(firstRunes(redactLine(controls.ReplaceAllString(r.s.redact(strings.ReplaceAll(name, "\t", " ")), "")), 100))
 }
 
 func idDigits(s string) bool { return len(s) > 0 && len(s) <= 20 && allDigits(s) && s[0] != '0' }
