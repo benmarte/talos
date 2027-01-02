@@ -1284,14 +1284,44 @@ var (
 	goTestRe     = regexp.MustCompile(`^[` + spaceClass + `]*func[` + spaceClass + `]+(Test[` + wordClass + `]*)[` + spaceClass + `]*\(`)
 )
 
+// nameKeys are the fields whose quoted value is a test name.
+var nameKeys = map[string]bool{"name": true, "desc": true, "description": true, "title": true, "label": true, "case": true, "test": true, "id": true}
+
+// isDataString reports whether the quote at line[at] opens a value assigned to
+// a variable or held in a field that is not a test-name field (`want := "AC1"`,
+// `Evidence: "AC1"`, `got == "AC1"`): fixture text, not a label. A match that
+// does not start with a quote is never data.
+func isDataString(line string, at int) bool {
+	if c := line[at]; c != '"' && c != '\'' {
+		return false
+	}
+	before := strings.TrimRightFunc(line[:at], unicode.IsSpace)
+	n := len(before)
+	if n == 0 || (before[n-1] != '=' && before[n-1] != ':') {
+		return false
+	}
+	if n >= 2 && strings.IndexByte("=:!<>", before[n-2]) >= 0 {
+		return true // :=, ==, !=: never a name key
+	}
+	key := strings.TrimRight(strings.TrimRightFunc(before[:n-1], unicode.IsSpace), "\"'`")
+	end := len(key)
+	for end > 0 && isWordByte(key[end-1]) {
+		end--
+	}
+	return !nameKeys[strings.ToLower(key[end:])]
+}
+
 // labelledIDs are the ids that start a label on the lines, in order, once each:
 // the id comes first in a quoted string or right after ok/FAIL.
 func labelledIDs(lines []string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, line := range lines {
-		for _, m := range scopeLabelRe.FindAllString(line, -1) {
-			if id := acIDRe.FindString(m); !seen[id] {
+		for _, loc := range scopeLabelRe.FindAllStringIndex(line, -1) {
+			if isDataString(line, loc[0]) {
+				continue
+			}
+			if id := acIDRe.FindString(line[loc[0]:loc[1]]); !seen[id] {
 				seen[id] = true
 				out = append(out, id)
 			}
@@ -1318,6 +1348,9 @@ func caseSelectors(mode string, ids []string, scope map[int]bool, source []byte)
 		}
 		for _, m := range caseLabelRe.FindAllStringSubmatchIndex(line, -1) {
 			if m[1] < len(line) && isWordByte(line[m[1]]) {
+				continue
+			}
+			if isDataString(line, m[0]) {
 				continue
 			}
 			if c := line[m[0]]; c != '"' && c != '\'' {
