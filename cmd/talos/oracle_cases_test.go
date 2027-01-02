@@ -74,6 +74,8 @@ var (
 // given with it and only on the side that has it. Anything else still fails.
 var oracleRiskChecklist = regexp.MustCompile(`(?m)\n?^Risk checklist \(at most [^\n]*\n(?:- R[0-9]+-[0-9a-f]{4} [^\n]*\n)*`)
 
+var oracleCoverageRefusal = regexp.MustCompile(`(?m)^Each Coverage field is one path:N[^\n]*\n`)
+
 func known(call string, want, got *oracleResult) {
 	// The scripts tell the log of one merge twice: once as a person's and once
 	// as the orchestrator's. Here there is one event for one merge.
@@ -97,6 +99,9 @@ func known(call string, want, got *oracleResult) {
 	if strings.HasPrefix(call, "prompt developer") {
 		got.stdout = oracleRiskChecklist.ReplaceAllString(got.stdout, "")
 	}
+	// A review prompt tells the reviewer what to do when post-approval refuses a
+	// Coverage field (#1777), which the scripts never said.
+	got.stdout = oracleCoverageRefusal.ReplaceAllString(got.stdout, "")
 	// The scripts log a block lifted by hand for every label verb of their own
 	// fix round, though nobody lifted one. Only a person's call is logged here.
 	if strings.HasPrefix(call, "gate fix-round") {
