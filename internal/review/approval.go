@@ -1115,8 +1115,16 @@ func (g *Gate) PostApproval(ctx context.Context, req ApprovalRequest) (PostResul
 		return res, err
 	}
 	res.Head = sha
-	if !req.RecoverOnly && judged.Head != "" && isReviewRole(req.Role) && !Coverage(string(body), sha) {
-		return res, refuse(1, "talos: the approval body (--body-file -) needs exactly one line:\n%s\npipeline-vcs: post-approval: missing or stale review coverage", CoverageFormat(sha))
+	if !req.RecoverOnly && judged.Head != "" && isReviewRole(req.Role) {
+		if field, reason := CoverageProblem(string(body), sha); field != "" {
+			example := ""
+			if slices.Contains(coverageNames, field) {
+				example = "; e.g. " + field + "=src/a.go:12-30 checked"
+			}
+			return res, refuse(1, "talos: post-approval: Coverage %s: %s%s\n"+
+				"talos: this is malformed review evidence, not an environment or sign-in fault: fix that field and run post-approval again, at most two more times; if it is still refused, end with BLOCKED: coverage: %s\n"+
+				"talos: the approval body (--body-file -) needs exactly one line:\n%s\npipeline-vcs: post-approval: missing or stale review coverage", field, reason, example, field, CoverageFormat(sha))
+		}
 	}
 	gated := !req.RecoverOnly && (req.Role == "qa" || req.Role == "docs")
 	parallel := false

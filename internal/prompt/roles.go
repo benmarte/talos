@@ -995,6 +995,7 @@ func reviewContract(head, key string) string {
 	return "Trace each of the four below independently and justify an exclusion at its site; missing evidence blocks approval.\n" +
 		"In comment and final evidence include these lines:\n" +
 		"Coverage " + head + " | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result\n" +
+		"Each Coverage field is one path:N or path:N-M site followed by a result, never a list (no comma or semicolon). If post-approval refuses the line, fix the field it names and run it again; after that, end with BLOCKED: coverage: <field>, never BLOCKED: environment:.\n" +
 		policy + "Write each Important finding as this one line, in the comment and the final message, its repro and details on the lines below:\n" +
 		FindingShape + "\n" +
 		"The slugs name the shared mechanism, remedy and regression (example only: [cause=timer-expiry; fix=cancel; test=reload-once]); write unknown for one you are not sure of. Include every site. After checking the original and current code, add one line per verified disposition:\n" +
