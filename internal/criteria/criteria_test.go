@@ -818,6 +818,25 @@ func TestQARunProvesRedThenGreen(t *testing.T) {
 }
 
 func TestQARunFrozenTests(t *testing.T) {
+	t.Run("AC2 a loosened criterion test is still weakened", func(t *testing.T) { frozenLoosened(t) })
+
+	r := newRepo(t, map[string]string{greet: "check old"}, map[string]string{greet: "check", "feature.txt": "hello"})
+	got := qa(r.engine(greetSpec, nil), "")
+	has(t, "an older case", got.Stdout, "note: frozen run: exited 1 with every criterion passing; older cases that failed (test output, data):\n  greet reads the old config\n")
+	equal(t, "an older case", got.Verdict, "PASS")
+
+	t.Run("AC1 base drift in the same test file is not weakened", func(t *testing.T) {
+		pad := ".\n.\n.\n"
+		r := newRepo(t, map[string]string{greet: "stalesetup\n" + pad + "check\n"}, map[string]string{greet: "freshsetup\n" + pad + "check\n", "feature.txt": "hello"})
+		r.commits[baseSHA][greet] = "stalesetup\n" + pad
+		r.commits["origin/main"] = map[string]string{greet: "freshsetup\n" + pad}
+		got := qa(r.engine(greetSpec, nil), "")
+		equal(t, "verdict", got.Verdict, "PASS")
+		lacks(t, "report", got.Stdout, "weakened")
+	})
+}
+
+func frozenLoosened(t *testing.T) {
 	r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: "weak", "feature.txt": "done"})
 	got := qa(r.engine(greetSpec, nil), "")
 	has(t, "a loosened test", got.Stdout, "note: frozen run: tests/test-greet.sh differs from red commit 11111111\nAC1 FAIL weakened (red-commit test fails at head)\n")
@@ -835,22 +854,6 @@ func TestQARunFrozenTests(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.dir, ".talos/qa-run-9")); !os.IsNotExist(err) {
 		t.Error("a passing run left the earlier raw output")
 	}
-
-	t.Run("AC1 base drift in the same test file is not weakened", func(t *testing.T) {
-		pad := ".\n.\n.\n"
-		r := newRepo(t, map[string]string{greet: "stalesetup\n" + pad + "check\n"}, map[string]string{greet: "freshsetup\n" + pad + "check\n", "feature.txt": "hello"})
-		r.commits[baseSHA][greet] = "stalesetup\n" + pad
-		r.commits["origin/main"] = map[string]string{greet: "freshsetup\n" + pad}
-		got := qa(r.engine(greetSpec, nil), "")
-		equal(t, "verdict", got.Verdict, "PASS")
-		lacks(t, "report", got.Stdout, "weakened")
-	})
-
-	// An older case the red copy still holds fails on the new code: named, not judged.
-	r = newRepo(t, map[string]string{greet: "check old"}, map[string]string{greet: "check", "feature.txt": "hello"})
-	got = qa(r.engine(greetSpec, nil), "")
-	has(t, "an older case", got.Stdout, "note: frozen run: exited 1 with every criterion passing; older cases that failed (test output, data):\n  greet reads the old config\n")
-	equal(t, "an older case", got.Verdict, "PASS")
 }
 
 func TestQARunFallbackRedTree(t *testing.T) {

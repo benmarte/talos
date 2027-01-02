@@ -1633,6 +1633,9 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 		}
 	}
 	if swapped {
+		for _, p := range changed {
+			q.rebaseFrozen(p)
+		}
 		q.arm(q.red)
 		q.outputs["frozen"], frozenStatus = q.runTests(changed)
 		q.disarm()
@@ -1648,6 +1651,58 @@ func (q *qaRun) redRun(present []string) (note string, changed []string, frozenS
 		return stop(q.failRun("could not check out the red commit's test files for the frozen run"))
 	}
 	return note, changed, frozenStatus, redOfFrozen, 0, true
+}
+
+// rebaseFrozen brings the base branch's own changes to a test file into the
+// red commit's copy already checked out for the frozen run: a three-way merge
+// of the merge-base's text, the red copy and the base branch's tip. Without it
+// a shared setup the base changed after the red commit fails the red copy at
+// the head and the criterion reads as weakened. Only the base's drift comes in:
+// the criterion's own test stays as the red commit wrote it, so a loosening
+// still shows. A file the merge cannot settle is left as the red commit wrote it.
+func (q *qaRun) rebaseFrozen(path string) {
+	if q.mergeBase == "" || !q.exists(q.mergeBase, path) {
+		return
+	}
+	tip := ""
+	for _, ref := range []string{"origin/" + q.baseRef, q.baseRef} {
+		if q.exists(ref, path) {
+			tip = ref
+			break
+		}
+	}
+	if tip == "" {
+		return
+	}
+	ours, err := os.ReadFile(filepath.Join(q.top, path))
+	if err != nil {
+		return
+	}
+	base := q.git("show", q.mergeBase+":"+path).Stdout
+	theirs := q.git("show", tip+":"+path).Stdout
+	if bytes.Equal(base, theirs) {
+		return
+	}
+	dir, err := os.MkdirTemp(q.TempDir, "talos-drift.")
+	if err != nil || dir == "" {
+		return
+	}
+	defer os.RemoveAll(dir)
+	files := []struct {
+		name string
+		text []byte
+	}{{"ours", ours}, {"base", base}, {"theirs", theirs}}
+	args := []string{"merge-file", "-p"}
+	for _, f := range files {
+		file := filepath.Join(dir, f.name)
+		if os.WriteFile(file, f.text, 0o600) != nil {
+			return
+		}
+		args = append(args, file)
+	}
+	if res := q.git(args...); res.ExitCode == 0 {
+		_ = os.WriteFile(filepath.Join(q.top, path), res.Stdout, 0o644)
+	}
 }
 
 // judgement is everything the runs left to judge.
