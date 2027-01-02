@@ -1366,6 +1366,25 @@ func (q *qaRun) currentRef() string {
 	return q.gitText("rev-parse", "HEAD")
 }
 
+// prBranchHeld reports whether a worktree other than this checkout holds the
+// PR's branch.
+func (q *qaRun) prBranchHeld() bool {
+	ref, err := q.do(q.ctx, "pr-head-ref", q.req.PR)
+	name := strings.TrimRight(string(ref), "\n")
+	if err != nil || name == "" || strings.HasPrefix(name, "-") {
+		return false
+	}
+	path := ""
+	for _, line := range strings.Split(q.gitText("worktree", "list", "--porcelain"), "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = p
+		} else if b, ok := strings.CutPrefix(line, "branch refs/heads/"); ok && b == name && path != q.top {
+			return true
+		}
+	}
+	return false
+}
+
 // checkout puts the PR head in the checkout. When another worktree holds the PR
 // branch it runs detached at the PR's head SHA instead.
 func (q *qaRun) checkout() (int, bool) {
@@ -1373,7 +1392,9 @@ func (q *qaRun) checkout() (int, bool) {
 	if err == nil {
 		return 0, true
 	}
-	if heldRe.MatchString(err.Error()) {
+	// A provider reports a held branch as git's text or as a bare exit status,
+	// so the worktree list decides when the text is missing.
+	if heldRe.MatchString(err.Error()) || q.prBranchHeld() {
 		out, headErr := q.do(q.ctx, "pr-head", q.req.PR)
 		sha := strings.TrimRight(string(out), "\n")
 		if headErr == nil && shaRe.MatchString(sha) {

@@ -15,8 +15,8 @@ import (
 	"testing"
 )
 
-// Everything here runs on fakes: no git, no provider, no project command. The
-// expected lines are the ones Talos v0.29.0's own shell tests assert.
+// Tests fake the provider and project commands. The held-branch fixture also
+// uses local git. Expected lines follow Talos v0.29.0's own shell tests.
 
 const (
 	specHead = "**PM spec:** greeting\n\n**Acceptance criteria**\n"
@@ -1570,4 +1570,112 @@ func TestQARunTargetedEvidenceRealGo(t *testing.T) {
 		has(t, "compile-only", got, "AC1 green@head (red: compile-only)\n")
 		lacks(t, "red proof", got, "AC1 red@")
 	})
+}
+
+// #1787 AC2: a Talos worktree of an earlier stage still holds the PR branch, so
+// `checkout-pr` cannot fetch into it. The provider's failure carries no git text
+// (only an exit status), so the held branch is read from the worktree list and
+// qa-run detaches at the PR head instead of ending "could not check out the PR".
+func TestQARunChecksOutWhenAWorktreeHoldsThePRBranch1787(t *testing.T) {
+	t.Run("AC2 local worktree with bare provider exit", func(t *testing.T) {
+		repo := t.TempDir()
+		owner := filepath.Join(t.TempDir(), "owner")
+		for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"} {
+			t.Setenv(key, "")
+			os.Unsetenv(key)
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		git := func(dir string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("git %v in %s: %v", args, dir, err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		git(repo, "init", "-q", "-b", "main")
+		git(repo, "config", "user.name", "QA")
+		git(repo, "config", "user.email", "qa@example.invalid")
+		git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+		git(repo, "worktree", "add", "-q", "-b", "feat/greet", owner)
+		git(owner, "commit", "-q", "--allow-empty", "-m", "feature")
+		head := git(owner, "rev-parse", "HEAD")
+
+		e := &Engine{
+			Dir: repo,
+			Client: &fakeClient{replies: map[string]reply{
+				"checkout-pr 9": {err: exitError(1)},
+				"pr-head-ref 9": {out: "feat/greet\n"},
+				"pr-head 9":     {out: head + "\n"},
+			}},
+			Git: func(ctx context.Context, dir string, args []string) (GitResult, error) {
+				cmd := exec.CommandContext(ctx, "git", args...)
+				cmd.Dir = dir
+				out, err := cmd.Output()
+				if exit, ok := err.(*exec.ExitError); ok {
+					return GitResult{Stdout: out, Stderr: exit.Stderr, ExitCode: exit.ExitCode()}, nil
+				}
+				return GitResult{Stdout: out}, err
+			},
+		}
+		// Inspect the checkout before qa-run restores its starting branch.
+		q := &qaRun{
+			job: &job{Engine: e, ctx: context.Background(), verb: "qa-run"},
+			req: QARunRequest{PR: "9"},
+		}
+		if !q.enter() {
+			t.Fatal("could not enter local repository")
+		}
+		if code, ok := q.checkout(); !ok || code != ExitOK {
+			t.Fatalf("qa-run checkout failed: %s", q.transcript(code).Stdout)
+		}
+		equal(t, "QA branch", git(repo, "branch", "--show-current"), "")
+		equal(t, "QA head", git(repo, "rev-parse", "HEAD"), head)
+		equal(t, "owner branch", git(owner, "branch", "--show-current"), "feat/greet")
+	})
+
+	const held = "worktree /elsewhere\nHEAD " + headSHA + "\nbranch refs/heads/feat/greet\n"
+	for _, tc := range []struct {
+		name   string
+		err    error
+		list   string
+		detach bool
+	}{
+		{"AC2 a bare exit status", exitError(1), held, true},
+		{"AC2 git's own message", errors.New("fatal: refusing to fetch into branch 'refs/heads/feat/greet' checked out at '/elsewhere'"), held, true},
+		{"AC2 no worktree holds it", exitError(1), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRepo(t, map[string]string{greet: "check"}, map[string]string{greet: "check", "feature.txt": "hello"})
+			e := r.engine(greetSpec, nil)
+			e.Client.(*fakeClient).replies["checkout-pr 9"] = reply{err: tc.err}
+			e.Client.(*fakeClient).replies["pr-head-ref 9"] = reply{out: "feat/greet\n"}
+			r.hook = func(call string) *GitResult {
+				if call == "worktree list --porcelain" {
+					return &GitResult{Stdout: []byte(tc.list)}
+				}
+				// Back to the detached head after the red run, as git checkout <sha> does.
+				if call == "checkout -q "+headSHA {
+					r.put(r.dir, headSHA)
+					return &GitResult{}
+				}
+				if call == "fetch -q origin feat/greet" {
+					return &GitResult{}
+				}
+				return nil
+			}
+			got := qa(e, "")
+			if !tc.detach {
+				has(t, "blocked", got.Stdout, "qa-run: verdict FAIL could not check out the PR\n")
+				equal(t, "exit", got.ExitCode, ExitFail)
+				return
+			}
+			has(t, "detached", got.Stdout, "qa-run: PR #9's branch is held by another worktree; running detached at 22222222\n")
+			has(t, "red then green", got.Stdout, strings.Fields(okGreet)[1]+" red@11111111 green@head\n")
+			equal(t, "exit", got.ExitCode, ExitOK)
+		})
+	}
 }

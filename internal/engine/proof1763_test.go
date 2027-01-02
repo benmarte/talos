@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,6 +78,63 @@ func TestQAProofDirectoryIsRunOwned1763(t *testing.T) {
 		if strings.HasPrefix(kv, "TALOS_PROOF_DIR=") {
 			t.Fatalf("developer env: %q", kv)
 		}
+	}
+}
+
+// #1787 AC4: QA also gets a scratch directory of its own dispatch, outside the
+// checkout, as TALOS_QA_SCRATCH. No other role sees it, and an inherited value
+// never reaches a stage.
+func TestQAHasAScratchDirectoryOutsideTheCheckout1787(t *testing.T) {
+	const inherited = "TALOS_QA_SCRATCH=/elsewhere"
+	for _, role := range []string{"developer", "reviewer", "security", "docs", "pm"} {
+		x := &Execution{Request: prompt.Request{Role: role, Issue: 7}}
+		for _, kv := range x.stageEnv([]string{inherited}, t.TempDir(), "talos") {
+			if strings.HasPrefix(kv, "TALOS_QA_SCRATCH=") {
+				t.Errorf("AC4 %s env: %q", role, kv)
+			}
+		}
+	}
+	for _, excluded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("AC4 ignored=%v", excluded), func(t *testing.T) {
+			dir, env, git := processCheckout(t)
+			if excluded {
+				engineFile(t, dir, ".git/info/exclude", ".talos/\n")
+			}
+			origin := t.TempDir()
+			git("init", "-q", "--bare", "--template=", origin)
+			git("remote", "add", "origin", origin)
+			e := sealedFixture(t, dir, env, git, `{"runner":"custom","runner_cmd":"/bin/sh -c 'cat >/dev/null; printf scratch=%s \"$TALOS_QA_SCRATCH\"'"}`, "")
+			e.Env = append(e.Env, inherited)
+			git("push", "-q", "origin", "main")
+			head := git("rev-parse", "HEAD")
+			nextGate(t, e, nextClient(func(verb string, args []string, _ []byte) ([]byte, error) {
+				switch verb {
+				case "pr-head":
+					return []byte(head), nil
+				case "read-comments":
+					return []byte("[]"), nil
+				case "view-issue":
+					return []byte(migrationIssue), nil
+				}
+				return nil, fmt.Errorf("unexpected QA read %s %v", verb, args)
+			}))
+			x, err := e.Execute(t.Context(), prompt.Request{Role: "qa", Issue: 7, PR: 12}, false, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.TrimPrefix(strings.TrimSpace(string(x.Message)), "scratch=")
+			if !filepath.IsAbs(got) || "TALOS_QA_SCRATCH="+got == inherited {
+				t.Fatalf("QA did not receive its own scratch directory: %q", x.Message)
+			}
+			rel, err := filepath.Rel(git("rev-parse", "--show-toplevel"), got)
+			if err != nil || (filepath.IsLocal(rel) && !strings.HasPrefix(rel, ".git"+string(filepath.Separator))) {
+				t.Fatalf("scratch %q is inside the working tree: %q %v", got, rel, err)
+			}
+			info, err := os.Stat(got)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("excluded=%v: not made: %v %v", excluded, info, err)
+			}
+		})
 	}
 }
 
