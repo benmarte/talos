@@ -1236,6 +1236,25 @@ func goFail(top, sub string) string {
 
 const goBuildFailed = "# mod/internal/dashboard\nundefined: releaseWait\nFAIL\tmod/internal/dashboard [build failed]\n"
 
+// repoTargetedCommands is the verify.targeted_commands list of the repo's own
+// talos.pipeline.json, so the fixture runs the entry QA really selects.
+func repoTargetedCommands(t *testing.T) []any {
+	t.Helper()
+	raw, err := os.ReadFile("../../talos.pipeline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Verify struct {
+			Targeted []any `json:"targeted_commands"`
+		} `json:"verify"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil || len(cfg.Verify.Targeted) == 0 {
+		t.Fatalf("talos.pipeline.json verify.targeted_commands: %v (%d entries)", err, len(cfg.Verify.Targeted))
+	}
+	return cfg.Verify.Targeted
+}
+
 // targetedQA runs qa-run on a two-package Go fixture whose Tests: files are run
 // by the documented go entry; play answers each package's `go test -v`.
 func targetedQA(t *testing.T, criteria string, play func(dir, pkg string) string) QARun {
@@ -1248,10 +1267,7 @@ func targetedQA(t *testing.T, criteria string, play func(dir, pkg string) string
 	r := newRepo(t, files, map[string]string{dashTest: files[dashTest], sideTest: files[sideTest], orderTest: files[orderTest], "feature.txt": "hello"})
 	r.touched = dashTest + "\n" + sideTest + "\n" + orderTest + "\n"
 	e := r.engine(specHead+criteria+"\n**Tests:** `"+dashTest+"` `"+orderTest+"`\n", map[string]any{
-		"verify.targeted_commands": []any{map[string]any{
-			"match": "**/*_test.go", "run": "go test -count=1 -v ./{dir}",
-			"pass": `^ *--- PASS: .*/AC{n}_`, "fail": `^ *--- FAIL: .*/AC{n}_`,
-		}},
+		"verify.targeted_commands": repoTargetedCommands(t),
 	})
 	e.Run = func(ctx context.Context, cmd Command) (CommandResult, error) {
 		if cmd.Kind != CommandTargeted {

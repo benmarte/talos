@@ -360,8 +360,10 @@ type job struct {
 	// The baseline correction in use (#1761): a later tests-only commit whose
 	// versions of the red commit's broken test files the red tree holds.
 	redFix      string
-	told        map[string]bool // ids already reported as ambiguous
 	redFixFiles map[string]bool
+
+	// Ids already reported as named by two Tests: files: one line each.
+	told map[string]bool
 }
 
 func (j *job) say(format string, a ...any)  { fmt.Fprintf(&j.out, format+"\n", a...) }
