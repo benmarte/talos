@@ -1384,13 +1384,15 @@ func (f *foreground) beforeQA(ctx context.Context, d Decisions, req *prompt.Requ
 // An unreadable proof is a change, so the verdict is never reused on a claim it
 // cannot trust. An empty step means QA runs again once the synced head's CI has.
 func (f *foreground) afterBaseSync(ctx context.Context, req *prompt.Request) bookkeeping.Step {
-	// The new head's required checks are part of the proof: wait for them first.
-	if !f.e.Gate.RequiredChecksSettled(ctx, req.PR) {
-		fmt.Fprintf(f.opt.Stdout, "info reason=qa-reuse-pending pr=%d detail=required-checks\n", req.PR)
-		return bookkeeping.Step{}
-	}
+	// No verdict means nothing to reuse: never hold the lane on the new head's CI.
 	changed := "proof-unreadable"
 	if verdictHead, err := f.e.Gate.ApprovalHead(ctx, req.PR, "qa"); err == nil {
+		// The new head's required checks are part of the proof: wait for them,
+		// but only when a verdict exists to reuse.
+		if verdictHead != "" && !f.e.Gate.RequiredChecksSettled(ctx, req.PR) {
+			fmt.Fprintf(f.opt.Stdout, "info reason=qa-reuse-pending pr=%d detail=required-checks\n", req.PR)
+			return bookkeeping.Step{}
+		}
 		if changed, err = f.e.Gate.QAInputsChanged(ctx, req.PR, verdictHead); err != nil {
 			changed = "proof-unreadable"
 		}

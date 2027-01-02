@@ -44,6 +44,7 @@ type conflictWorld struct {
 	checksErr   error
 	greenOnWait bool // a pending checks answer turns green once waited on
 	prReadErr   error
+	waits       int // pr-checks-required --wait calls
 
 	// Moved by the sync: comments that appear and a checks answer that turns.
 	syncComments  []string
@@ -81,6 +82,9 @@ func (w *conflictWorld) Do(_ context.Context, verb string, args []string, _ []by
 		out, err := json.Marshal(map[string]any{"comments": rows})
 		return out, err
 	case "pr-checks-required":
+		if slices.Contains(args, "--wait") {
+			w.waits++
+		}
 		if w.checksErr != nil {
 			if slices.Contains(args, "--wait") && w.greenOnWait {
 				w.checksErr = nil // CI finished while the driver waited on the new head
@@ -210,6 +214,16 @@ func beforeQAReusesVerdict(t *testing.T, pendingFirst bool) {
 // The run fails closed rather than carrying a stale verdict forward.
 func TestBeforeQANeverReusesWhenProofBroken(t *testing.T) {
 	t.Run("AC3 a broken or unprovable proof revalidates QA with a reason", beforeQANeverReuses)
+	t.Run("AC3 no QA verdict revalidates without waiting on CI", func(t *testing.T) {
+		w, _, _, _ := qaWorld(t)
+		w.comments, w.labels = nil, nil
+		f, out := conflictForeground(t, w, 7)
+		req := prompt.Request{Role: "qa", PR: 12, Issue: 7}
+		f.beforeQA(t.Context(), Decisions{}, &req, &bookkeeping.StageRun{})
+		if w.waits != 0 || !strings.Contains(out.String(), "reason=qa-revalidate") {
+			t.Errorf("waits = %d, out = %q; want no CI wait and a revalidate", w.waits, out.String())
+		}
+	})
 	t.Run("AC3 checks still pending after the wait never reuse the verdict", func(t *testing.T) {
 		w, _, _, _ := qaWorld(t)
 		w.checksErr = queueLandStatus(2)
