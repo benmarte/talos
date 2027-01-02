@@ -163,6 +163,27 @@ func manyOr(named, words []string) string {
 	return strings.Join(words, "/")
 }
 
+// TitleKey is the one filename key every title-cache reader and writer agrees
+// on for a repository slug: every byte outside [A-Za-z0-9_-] is percent
+// encoded, so slugs a plain substitution would merge (acme/api.v1 with
+// acme/api_v1) stay distinct, a nested slug keeps every component, and the
+// key is safe as a file name.
+func TitleKey(slug string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(slug))
+	for i := 0; i < len(slug); i++ {
+		if c := slug[i]; (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[slug[i]>>4])
+		b.WriteByte(hex[slug[i]&0xF])
+	}
+	return b.String()
+}
+
 func pathWords(path string) []string {
 	return strings.FieldsFunc(path, func(char rune) bool { return char == '/' })
 }

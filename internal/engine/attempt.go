@@ -213,7 +213,7 @@ func (l *stageLog) observe(event runner.Event) {
 		if a.Canceled || l.ctx.Err() != nil {
 			row, err := events.StageInterrupted(events.Interrupted{Role: l.req.Role, Issue: int64(l.req.Issue), PR: l.pr(),
 				AttemptIndex: int64(a.Index), Runner: string(a.Runner), DurationS: events.Count(int64(a.Elapsed / time.Second)),
-				PromptBytes: a.PromptBytes, WritesFile: event.WritesFile, QAResultsFile: envValue(l.env, "TALOS_QA_RESULTS")}, l.identity(), time.Now())
+				PromptBytes: a.PromptBytes, WritesFile: event.WritesFile, QAResultsFile: latestQAResultOf(envValue(l.env, "TALOS_QA_RESULTS"))}, l.identity(), time.Now())
 			if err == nil {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 2*time.Second)
 				defer cancel()
@@ -628,4 +628,14 @@ func (l *stageLog) finish() error {
 		return &prompt.Stop{Reason: "observer-error", Code: 1}
 	}
 	return l.ctx.Err()
+}
+
+// latestQAResultOf names the newest qa-run call's result in the results
+// directory, or "" when there is none.
+func latestQAResultOf(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	name, _ := latestQAResult(dir)
+	return name
 }

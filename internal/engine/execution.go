@@ -525,6 +525,35 @@ func writeStageFile(dir, name string, body []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+// readLatestQAResult reads the result of the highest claimed qa-run call. A
+// latest call that published nothing yields no result, never an earlier one.
+func readLatestQAResult(dir string) ([]byte, error) {
+	name, ok := latestQAResult(dir)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return readQAResults(name)
+}
+
+func latestQAResult(dir string) (string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	latest := 0
+	for _, entry := range entries {
+		if n, ok := strings.CutPrefix(entry.Name(), "call."); ok {
+			if v, err := strconv.Atoi(n); err == nil && v > latest {
+				latest = v
+			}
+		}
+	}
+	if latest == 0 {
+		return "", false
+	}
+	return filepath.Join(dir, "result."+strconv.Itoa(latest)), true
+}
+
 // The native criteria command may have produced a newer report, for example
 // after QA acknowledged a changed test. Never follow a stage-created symlink.
 func readQAResults(name string) ([]byte, error) {
@@ -820,6 +849,9 @@ func (e *Engine) launchStage(ctx context.Context, x Execution, plan stagePlan, l
 	var qaResults, waitDir string
 	if req.Role == router.StageQA {
 		qaResults = filepath.Join(install, "qa.results")
+		if err := os.Mkdir(qaResults, 0o700); err != nil {
+			return x, err
+		}
 		env = append(env, "TALOS_QA_RESULTS="+qaResults)
 	}
 	if slots, _ := strconv.Atoi(decisionKey(e.Config, "admission.verify_slots")); slots > 0 {
@@ -889,7 +921,7 @@ func (e *Engine) launchStage(ctx context.Context, x Execution, plan stagePlan, l
 		return x, cmp.Or(context.Cause(ctx), err, context.Canceled)
 	}
 	if qaResults != "" && err == nil && x.Result.ExitCode == 0 {
-		if data, readErr := readQAResults(qaResults); readErr == nil {
+		if data, readErr := readLatestQAResult(qaResults); readErr == nil {
 			x.QARun = data
 		} else if !errors.Is(readErr, os.ErrNotExist) {
 			x.Result.ExitCode, x.Result.Class, err = 1, runner.ClassTask, readErr

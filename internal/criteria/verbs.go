@@ -560,6 +560,9 @@ func (e *Engine) ReviseIssueSpec(ctx context.Context, issue string, findings []K
 	if err != nil {
 		return Transcript{Stderr: err.Error() + "\n", ExitCode: ExitFail}
 	}
+	if revised == "" {
+		return Transcript{Stderr: "revise-spec: nothing to revise\n", ExitCode: ExitNothingToRevise}
+	}
 	return Transcript{Stdout: revised}
 }
 

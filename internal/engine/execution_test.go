@@ -85,6 +85,45 @@ func TestExecutionQARejectsCheckoutLinks(t *testing.T) {
 	}
 }
 
+func TestExecutionReadsOnlyLatestQACall(t *testing.T) {
+	t.Run("AC2 only the latest call's result is read", latestQACall)
+}
+
+func latestQACall(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name, text string) {
+		t.Helper()
+		engineFile(t, dir, name, text)
+	}
+	put("call.1", "")
+	put("result.1", "AC2 first\n")
+	put("call.2", "")
+	put("result.2", "AC2 second\n")
+	if data, err := readLatestQAResult(dir); err != nil || string(data) != "AC2 second\n" {
+		t.Fatalf("AC2 latest result: %q %v", data, err)
+	}
+	put("call.3", "")
+	if data, err := readLatestQAResult(dir); !errors.Is(err, os.ErrNotExist) || data != nil {
+		t.Fatalf("AC2 unpublished latest call returned %q %v", data, err)
+	}
+	put("call.4", "")
+	if err := os.Symlink(filepath.Join(dir, "result.2"), filepath.Join(dir, "result.4")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLatestQAResult(dir); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("AC2 accepted a symlinked result: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "result.4")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "result.2"), filepath.Join(dir, "result.4")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLatestQAResult(dir); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("AC2 accepted a hard-linked result: %v", err)
+	}
+}
+
 func TestExecutionBaseProfileWinsOverPullRequest(t *testing.T) {
 	dir, env, git := processCheckout(t)
 	engineFile(t, dir, ".agents/talos/agents/reviewer.md", "base\n")

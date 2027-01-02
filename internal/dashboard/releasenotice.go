@@ -34,6 +34,7 @@ type buildIdentity struct{ ID, Release string }
 type releaseState struct {
 	mu      sync.Mutex
 	busy    bool
+	wg      sync.WaitGroup // the background check, for releaseWait
 	enabled bool
 	readAt  time.Time
 }
@@ -85,8 +86,10 @@ func (d *dashboard) releaseKick() {
 		return
 	}
 	s.busy = true
+	s.wg.Add(1)
 	s.mu.Unlock()
 	go func() {
+		defer s.wg.Done()
 		defer func() { s.mu.Lock(); s.busy = false; s.mu.Unlock() }()
 		ctx, cancel := context.WithTimeout(context.Background(), backgroundBudget)
 		defer cancel()
@@ -95,6 +98,10 @@ func (d *dashboard) releaseKick() {
 		}
 	}()
 }
+
+// releaseWait returns once the background check has finished. Only tests call
+// it: a page never waits.
+func (d *dashboard) releaseWait() { d.rel.wg.Wait() }
 
 func (d *dashboard) dismissedRelease() string {
 	var v struct {

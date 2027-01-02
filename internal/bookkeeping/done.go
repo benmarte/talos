@@ -534,12 +534,13 @@ func (s *closing) spec(ctx context.Context) error {
 
 var specRefusals = []string{
 	"tests-line-refused", "tests-line-missing", "tests-line-open",
-	"criterion-multi-file", "criteria-missing",
+	"criterion-multi-file", "criteria-missing", "covered-ambiguous",
 }
 
 const (
 	howMultiFile = "A criterion spanning test files stops red-check after a developer round, so no developer work has started. Each `(test)` or `(same)` criterion names exactly one test file, in its text and in any line that names only its id: split a behaviour that spans files into one criterion per file."
 	howCriteria  = "QA reads criteria only from checklist lines, so no developer work has started. A plain bullet is not one: each criterion line starts `- [ ] `, then its id and marker, as in `- [ ] AC1 (test) <criterion>`, `- [ ] AC2 (same: <why>) <criterion>` or `- [ ] AC3 (prose: <why>) <criterion>`."
+	howCovered   = "A `(covered: ...)` marker must name each test unambiguously, so no developer work has started. Put a title that holds a comma in backticks, one pair per title, and separate entries with commas. Balance the backticks and put no text between a closing backtick and the next comma."
 	howTests     = "QA cannot run this spec's tests, so no developer work has started. The test file paths go on the `**Tests:**` line itself, in backticks, or in a bullet list right under a bare `**Tests:**` label (the list ends at the first blank line). A path holds letters, digits and _ . / - ( ) [ ] only, and nothing else sits on that line but an optional name filter, also in backticks; a note goes on a line of its own, and a test file is named, never left open."
 )
 
@@ -624,6 +625,8 @@ func (s *closing) checkSpec(ctx context.Context) error {
 		how = howMultiFile
 	case "criteria-missing":
 		how = howCriteria
+	case "covered-ambiguous":
+		how = howCovered
 	}
 	if !s.say(ctx, "comment-issue", s.d.Issue, "**Spec check:** "+slug+": "+why+"\n\n"+how+
 		" PM: post the whole spec again as a new `**PM spec:**` comment with this fixed, then advance the label again.") {
