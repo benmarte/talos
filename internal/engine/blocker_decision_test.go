@@ -136,6 +136,23 @@ func TestBlockerDecisionRecorded(t *testing.T) {
 		}
 	})
 
+	t.Run("AC11 a validator hold carries the blocked label a restart cannot lift", func(t *testing.T) {
+		h, k, _, _ := decisionWorld(t)
+		h.views = map[string]string{"view-issue 7": `{"number":7,"state":"open","labels":[{"name":"pipeline:blocked"}]}`}
+		run, o := blocked("validator", "SECURITY_THREAT", "SECURITY_THREAT: x", 7, 0, "", "d2")
+		k.Record(t.Context(), run, o)
+		if rec, ok := k.DecisionOf(7); !ok || rec.Kind != bookkeeping.KindHold {
+			t.Fatalf("record = %+v ok=%v", rec, ok)
+		}
+		if h.count("label-issue 7 --add pipeline:blocked") == 0 {
+			t.Fatalf("a held issue has no blocked label: %v", h.writes)
+		}
+		k.LiftDecision(t.Context(), 7, 0)
+		if _, ok := k.DecisionOf(7); !ok {
+			t.Fatal("a restart with the label still on lifted the hold")
+		}
+	})
+
 	t.Run("AC5 a PR-stage block with no head escalates", func(t *testing.T) {
 		_, k, _, _ := decisionWorld(t)
 		run, o := blocked("reviewer", "CHANGES", "CHANGES: x", 7, 19, "", "d1")

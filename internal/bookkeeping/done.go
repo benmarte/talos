@@ -689,7 +689,9 @@ func (s *closing) announce(ctx context.Context, reasons []string) {
 	if event == "blocked" {
 		decided = s.decide() // kept before the label that parks the issue
 	}
-	if d.Verdict == "BLOCKED" {
+	if d.Verdict == "BLOCKED" || decided != nil {
+		// A kept decision is lifted only by a removed blocked label, so every
+		// parked decision carries one, a validator hold included.
 		s.blockLabels(ctx, d.Issue, d.PR)
 	}
 	ref := "#" + num(d.Issue)
