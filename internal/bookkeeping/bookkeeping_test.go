@@ -717,6 +717,8 @@ func TestAC1ABlockerIsNamedNotCollapsed(t *testing.T) {
 			{"validator", "", &Evidence{Verdict: "SECURITY_THREAT", Head: headA}, DispHold},
 			{"planner", "", &ev, DispDecompose},
 			{"developer", "provider-quota", &ev, DispRetry},
+			{"planner", "provider-quota", &ev, DispRetry},
+			{"validator", "provider-quota", &ev, DispRetry},
 			{"developer", "", &ev, DispFix},
 			{"reviewer", "", nil, DispEscalate},
 		}

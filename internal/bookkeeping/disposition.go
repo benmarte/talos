@@ -84,6 +84,9 @@ func Classify(role, reason string, e *Evidence) Disposition {
 	if e.Verdict == "CONFIRMED" {
 		return "" // not a blocker at all
 	}
+	if Transient(reason) {
+		return DispRetry // an environment block is retried whatever the role
+	}
 	switch role {
 	case "validator":
 		switch e.Verdict {
@@ -95,9 +98,6 @@ func Classify(role, reason string, e *Evidence) Disposition {
 		return DispEscalate
 	case "planner":
 		return DispDecompose
-	}
-	if Transient(reason) {
-		return DispRetry
 	}
 	if e.Verdict == "BLOCKED" {
 		// A BLOCKED verdict whose reason the driver does not read is a
