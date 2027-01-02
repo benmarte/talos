@@ -4,6 +4,11 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(run): the pre-QA conflict check acts on a conflict only when it is proven against the head the run recorded: an unread `conflict-files` read, or a `pr-mergeable` failure without a confirmed `CONFLICTING` answer, holds the issue `conflict-check-unverified` with no base sync, and a conflict proven against a moved head stops `head-moved` instead of writing the branch (#1765).
+- fix(qa): `talos criteria qa-run` no longer reports a criterion `weakened` when the red commit's test file fails at the head only because the base branch changed its shared setup or unrelated tests after the red commit; a genuinely loosened test is still flagged.
+- feat(dashboard): on phones, Fleet has a compact toolbar above the tabs. Open the account menu to change the theme.
+- feat(dashboard): Fleet groups lanes by repository and shows how many lanes each project holds. Runs waiting without a lane stay with their project.
+- fix(criteria): a `(covered: ...)` test title that holds a comma goes in backticks and is read as one name, alone or mixed with plain entries (an ambiguous quoting is refused), and a `(walk)` criterion is its own kind that red-check never flips and revise-spec never rewrites, so a replayed or walk-only finding no longer stops the run.
+- fix(qa): a QA stage can run `qa-run` again, such as the documented `--ack-changed` rerun, without `unsafe or unwritable results file`: each call publishes its own result in a private per-dispatch directory and the driver reads only the latest call's.
 - feat(dashboard): an authorized dashboard shows a dismissible notice when a newer stable Talos release exists, checked once a day in the background (`dashboard.release_check: false` turns it off), and `install.sh` run from a clean checkout at a `vX.Y.Z` tag now stamps that release.
 
 ## [0.30.0] - 2026-12-29

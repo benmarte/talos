@@ -38,9 +38,11 @@ var lanesCSS string
 //go:embed below.css
 var belowCSS string
 
-// MissionCSS is v0.29.0's sheet, unchanged, with native's Lanes panel after it and
-// what keeps the tables of the earlier layout inside a phone's width.
-var MissionCSS = missionCSS + strings.TrimSuffix(lanesCSS, "\n") + strings.TrimSuffix(belowCSS, "\n")
+//go:embed header.css
+var headerCSS string
+
+// MissionCSS is shared by served pages and saved project dashboards.
+var MissionCSS = missionCSS + lanesCSS + belowCSS + headerCSS
 
 //go:embed served.css
 var ServedCSS string
@@ -129,10 +131,12 @@ func Tabs(items ...Tab) string {
 			out.WriteString(` aria-current="page"`)
 		}
 		out.WriteByte('>')
+		label := html.EscapeString(item.Label)
 		if key == "global" || key == "settings" {
 			out.WriteString(Gear)
+			label = `<span class="wide-label">` + label + `</span>`
 		}
-		out.WriteString(html.EscapeString(item.Label) + `</` + tag + `>`)
+		out.WriteString(label + `</` + tag + `>`)
 	}
 	out.WriteString(`</nav>`)
 	return out.String()

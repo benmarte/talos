@@ -37,7 +37,7 @@ func TestLaneIdentityAndRemoteIsolation(t *testing.T){
  o:=fixture(t);stamp:="2026-12-07T11:15:00Z";tree:=o.Root+"-lane-7"
  put(t,filepath.Join(o.State,"lanes","one.json"),fmt.Sprintf(`{"issue":9,"role":"qa","pid":%d,"worktree":%q,"ts":%q,"stage_start":%q}`,os.Getpid(),tree,stamp,stamp))
  o.Shared=[]SharedLane{{Repo:o.Only,Worktree:tree,Issue:9,Stage:"qa",PID:os.Getpid(),StartedAt:stamp,UpdatedAt:stamp,Profile:"local-only"}}
- local:=Build(t.Context(),o).Dashboard();if strings.Count(local,`class="mc-lane c-`)!=1||!strings.Contains(local,"1 live · 1 of 4 lanes held · 3 free")||!strings.Contains(local,`data-state="held"`)||strings.Contains(local,"local-only")||strings.Contains(local,tree){t.Error("a shared dispatch is the same local lane, said once, without claiming work and without its path")}
+ local:=Build(t.Context(),o).Dashboard();if strings.Count(local,`class="mc-lane c-`)!=1||!strings.Contains(local,"1 live · 1 of 4 lanes held")||!strings.Contains(local,`data-state="held"`)||strings.Contains(local,"local-only")||strings.Contains(local,tree){t.Error("a shared dispatch is the same local lane, said once, without claiming work and without its path")}
  put(t,filepath.Join(o.State,"events.jsonl"),`{"event":"blocked","issue":8,"summary":"See /private/logs/driver for details"}`)
  o.Entries=map[string]Entry{o.Only:{Root:o.Root,File:"acme-repo.html"}};o.Only="";o.Writable=true;o.Remote=true
  remote:=Build(t.Context(),o).Fleet("");for _,secret:=range []string{o.Root,"/private/logs","local-only","/project/","data-forget=","<form","/shutdown","data-stop=","Runs start in a terminal"}{if strings.Contains(remote,secret){t.Errorf("remote page disclosed %q",secret)}}
