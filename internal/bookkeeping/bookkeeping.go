@@ -600,6 +600,10 @@ type call struct {
 	// unjudged marks a stage that got no verify slot: nothing was recorded.
 	unjudged bool
 
+	// decision is the run line of the decision kept for a blocked outcome.
+	decision     string
+	decisionKind DecisionKind
+
 	lines []Line
 	held  []Held
 }
@@ -747,7 +751,7 @@ func Render(lines []Line) string {
 		}
 		sep := "="
 		switch l.Key {
-		case "stop", "warn", "note", "wait":
+		case "stop", "warn", "note", "wait", "decision":
 			sep = " "
 		}
 		out = append(out, l.Key+sep+val)
@@ -1050,6 +1054,12 @@ func (c *call) say(ctx context.Context, verb string, id int, text string) bool {
 
 // posted looks for a comment with exactly this text by the account that posts.
 func (c *call) posted(ctx context.Context, issue bool, id int, text string) (there, read bool) {
+	want := strings.Join(bodyLines(text), "\n")
+	return c.postedWhere(ctx, issue, id, func(body string) bool { return strings.Join(bodyLines(body), "\n") == want })
+}
+
+// postedWhere looks for a comment by the account that posts which match accepts.
+func (c *call) postedWhere(ctx context.Context, issue bool, id int, match func(body string) bool) (there, read bool) {
 	me := c.vcs(ctx, "current-user")
 	login := strings.TrimSpace(me.first())
 	if !me.ok() || login == "" {
@@ -1067,9 +1077,8 @@ func (c *call) posted(ctx context.Context, issue bool, id int, text string) (the
 	if !ok {
 		return false, false
 	}
-	want := strings.Join(bodyLines(text), "\n")
 	for _, m := range list {
-		if m.text && m.login == login && strings.Join(bodyLines(m.body), "\n") == want {
+		if m.text && m.login == login && match(m.body) {
 			return true, true
 		}
 	}

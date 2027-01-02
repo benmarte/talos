@@ -35,6 +35,25 @@ func (f *foreground) holdIssue(issue int, durable bool, reason string, s bookkee
 	return loopNext()
 }
 
+// showDecision prints the decision kept for a blocked outcome, ahead of any
+// stop line the outcome ends the run with.
+func (f *foreground) showDecision(r bookkeeping.Result) {
+	if r.Decision != "" {
+		fmt.Fprint(f.opt.Stdout, bookkeeping.Render([]bookkeeping.Line{{Key: "decision", Value: r.Decision}}))
+	}
+}
+
+// parkedWithDecision lets an untargeted run go on past an issue that was parked
+// with its decision; a targeted run keeps the stop line it had. A retry
+// decision (environment, rate limit, quota) is a fault of the whole clone, not
+// of the issue: the run keeps its stop, as holdIssue says.
+func (f *foreground) parkedWithDecision(issue int, r bookkeeping.Result, s bookkeeping.Step) bookkeeping.Step {
+	if r.Decision == "" || r.DecisionKind == bookkeeping.KindRetry || s.Kind != bookkeeping.StepStop || s.Exit != 0 {
+		return s
+	}
+	return f.holdIssue(issue, true, "blocker-decision", s)
+}
+
 // hold records the hold and says so; false in a targeted run.
 func (f *foreground) hold(issue int, durable bool, reason string) bool {
 	if f.opt.Issue != 0 || issue <= 0 {
