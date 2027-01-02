@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(qa): reuse the driver’s completed `qa-run` in CI mode while keeping explicitly required targeted tests. A duplicate 600-second timeout with successful driver evidence no longer costs a developer round. QA can check out a held PR branch detached and use `TALOS_QA_SCRATCH` for temporary files.
+- fix(run): the pre-QA conflict check acts on a conflict only when it is proven against the head the run recorded: an unread `conflict-files` read, or a `pr-mergeable` failure without a confirmed `CONFLICTING` answer, holds the issue `conflict-check-unverified` with no base sync, and a conflict proven against a moved head stops `head-moved` instead of writing the branch (#1765).
 - fix(run): a claude stage that ends on Claude Code's `error_max_turns` result now stops as `dispatch-failed ... reason=turn-limit` with the reported turns, the `--max-turns` limit, runner, model, attempt and elapsed time, recorded in the stage events and `run --handoff` with the recovery step, instead of a bare `agent-failed rc=1`.
 - fix(qa): `talos criteria qa-run` no longer reports a criterion `weakened` when the red commit's test file fails at the head only because the base branch changed its shared setup or unrelated tests after the red commit; a genuinely loosened test is still flagged.
 - feat(dashboard): on phones, Fleet has a compact toolbar above the tabs. Open the account menu to change the theme.
