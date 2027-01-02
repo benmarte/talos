@@ -515,6 +515,11 @@ func (l *stageLog) clean(text string, limit int) string {
 
 // section renders the comment form: title, id and link are HTML-escaped and
 // the detail sits in a code block.
+// joinWarnings joins the non-empty warnings for one observer section.
+func joinWarnings(warnings ...string) string {
+	return strings.Join(slices.DeleteFunc(slices.Clone(warnings), func(w string) bool { return w == "" }), "; ")
+}
+
 func (l *stageLog) section(report *observerReport, more int, warning string) string {
 	return l.render(report, more, warning, true)
 }
@@ -624,8 +629,9 @@ func (l *stageLog) finish() error {
 	failed := false
 	for _, o := range l.observers {
 		findings, dropped, err := l.collect(o)
-		if w := droppedWarning(o.name, dropped); w != "" {
-			l.warn(w)
+		dropWarn := droppedWarning(o.name, dropped)
+		if dropWarn != "" {
+			l.warn(dropWarn)
 		}
 		findings = slices.DeleteFunc(findings, func(f observerFinding) bool { return o.baseline[f.ID] })
 		warning := ""
@@ -642,7 +648,7 @@ func (l *stageLog) finish() error {
 		n := min(len(findings), 20)
 		report := observerReport{Observer: o.name, Role: l.req.Role, Findings: findings[:n]}
 		sections.WriteString("<!-- talos:observer-findings -->\n")
-		sections.WriteString(l.section(&report, len(findings)-n, warning))
+		sections.WriteString(l.section(&report, len(findings)-n, joinWarnings(dropWarn, warning)))
 		if len(findings) > 0 || err == nil && !o.failed {
 			l.report(filepath.Join(l.state, l.req.Role, "results", o.name+".json"), report)
 			last = report

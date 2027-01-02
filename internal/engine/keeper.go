@@ -610,6 +610,7 @@ func (e *Engine) manualObservers(ctx context.Context, role string, issue, pr int
 			trust.RC != nil && *trust.RC == 0 && observerRecord(state, name+".state/baseline.json", false, &baseline) &&
 			baseline != nil && slices.Equal(baseline, trust.Baseline)
 		var findings []observerFinding
+		dropWarn := ""
 		if valid {
 			warnings, err := state.Lstat(name + ".state/warnings")
 			valid = errors.Is(err, fs.ErrNotExist) || err == nil && warnings.Mode().IsRegular() && warnings.Size() == 0
@@ -627,8 +628,8 @@ func (e *Engine) manualObservers(ctx context.Context, role string, issue, pr int
 			if err == nil {
 				var dropped int
 				findings, dropped, err = parseFindings(data)
-				if w := droppedWarning(o.name, dropped); w != "" {
-					report.Warnings = append(report.Warnings, w)
+				if dropWarn = droppedWarning(o.name, dropped); dropWarn != "" {
+					report.Warnings = append(report.Warnings, dropWarn)
 				}
 			}
 			valid = err == nil
@@ -657,7 +658,7 @@ func (e *Engine) manualObservers(ctx context.Context, role string, issue, pr int
 		}
 		result := observerReport{Role: role, Observer: o.name, Findings: findings[:min(len(findings), 20)]}
 		section.WriteString("<!-- talos:observer-findings -->\n")
-		section.WriteString(logger.section(&result, len(findings)-len(result.Findings), warning))
+		section.WriteString(logger.section(&result, len(findings)-len(result.Findings), joinWarnings(dropWarn, warning)))
 		if valid {
 			logger.report(filepath.Join(logger.state, role, "results", o.name+".json"), result)
 			logger.report(filepath.Join(logger.state, "last.json"), result)

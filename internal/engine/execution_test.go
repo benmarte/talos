@@ -212,6 +212,14 @@ func TestExecutionObserverSectionRendering(t *testing.T) {
 		if droppedWarning("sentry", 0) != "" {
 			t.Fatal("warned with nothing dropped")
 		}
+		// a dropped-only observer must carry the warning into its section, not claim clean
+		body := log.section(report(), 0, joinWarnings(droppedWarning("sentry", 1), ""))
+		if !strings.Contains(body, "1 finding(s) dropped") || strings.Contains(body, "No new findings.") {
+			t.Fatalf("dropped-only section: %q", body)
+		}
+		if got := joinWarnings("a", "", "b"); got != "a; b" {
+			t.Fatalf("joined %q", got)
+		}
 	})
 	t.Run("AC5 prompt block keeps raw detail", func(t *testing.T) {
 		state := t.TempDir()
