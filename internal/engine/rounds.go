@@ -1097,6 +1097,45 @@ func workUnsaved(x *Execution) bookkeeping.Step {
 	return loopError(reason)
 }
 
+// turnLimitReason is the failure of a stage whose last attempt ran out of
+// turns: the reported count and the configured limit, each left out or
+// "unknown" when the runner did not say, never copied from the other.
+func turnLimitReason(r runner.Result) (string, bool) {
+	if len(r.Attempts) == 0 {
+		return "", false
+	}
+	a := r.Attempts[len(r.Attempts)-1]
+	if a.Detail != "turn-limit" || a.Class != runner.ClassTask {
+		return "", false
+	}
+	reason := fmt.Sprintf("turn-limit rc=%d runner=%s", r.ExitCode, a.Runner)
+	if a.Model != "" {
+		reason += " model=" + a.Model
+	}
+	turns := "unknown"
+	if a.Turns != nil {
+		turns = strconv.FormatInt(*a.Turns, 10)
+	}
+	reason += fmt.Sprintf(" attempt=%d elapsed_s=%d turns=%s", a.Index, int64(a.Elapsed/time.Second), turns)
+	if a.TurnLimit != nil {
+		reason += fmt.Sprintf(" limit=%d", *a.TurnLimit)
+	}
+	return reason, true
+}
+
+// turnLimitFacts keeps the key=value words of a turn-limit failure that the
+// handoff may show; the last-failed path and the ref are left out.
+func turnLimitFacts(failure string) string {
+	var facts []string
+	for _, word := range strings.Fields(failure) {
+		key, _, _ := strings.Cut(word, "=")
+		if slices.Contains([]string{"rc", "runner", "model", "attempt", "elapsed_s", "turns", "limit"}, key) {
+			facts = append(facts, word)
+		}
+	}
+	return strings.Join(facts, " ")
+}
+
 func executionStop(x Execution, err error) bookkeeping.Step {
 	r := x.Result
 	switch {
@@ -1132,8 +1171,15 @@ func executionStop(x Execution, err error) bookkeeping.Step {
 		}
 		if r.ExitCode != 0 {
 			reason := fmt.Sprintf("agent-failed rc=%d", r.ExitCode)
+			limit, limited := turnLimitReason(r)
+			if limited {
+				reason = limit
+			}
 			if r.FailedOutput != "" {
 				reason += " " + driverLine(r.FailedOutput)
+			}
+			if limited && x.saved.State == lanes.SaveDone && x.saved.Ref != "" {
+				reason += " ref=" + driverLine(x.saved.Ref)
 			}
 			return dispatchFailed(reason)
 		}

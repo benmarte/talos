@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -281,6 +282,52 @@ func TestExecutionAccountsForAttemptBeforeFinal(t *testing.T) {
 	usage := issueUsage(rows, 17, true)
 	if usage.used.Int64() != 12 || usage.unrecorded != 0 {
 		t.Fatalf("wrong charge: %s (unknown %d)", &usage.used, usage.unrecorded)
+	}
+}
+
+func TestExecutionRecordsTurnLimitCause(t *testing.T) {
+	t.Run("AC4 a turn-limit row keeps its cause", func(t *testing.T) { executionRecordsTurnLimitCause(t) })
+}
+
+func executionRecordsTurnLimitCause(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "attempts.jsonl")
+	e := openEngine(t, t.TempDir(), `{"vcs":{"provider":"file"},"events":{"path":"`+path+`"}}`, nil)
+	turns, limit := int64(91), int64(90)
+	log := stageLog{ctx: t.Context(), e: e, env: []string{"PIPELINE_RUN_ID=unit"}, dir: e.Dir,
+		req: prompt.Request{Role: "developer", Issue: 17, Dispatch: prompt.Dispatch{ID: "4-51"}}}
+	log.observe(runner.Event{Kind: runner.EventAttempt, Attempt: runner.Attempt{Index: 1, Launched: true, Runner: runner.Claude,
+		Model: "m-1", ExitCode: 1, Class: runner.ClassTask, Detail: "turn-limit", Turns: &turns, TurnLimit: &limit,
+		Elapsed: 42 * time.Second, Usage: runner.Usage{Tokens: events.Count(12)}}})
+	log.observe(runner.Event{Kind: runner.EventLaunch, Attempt: runner.Attempt{Index: 2, Runner: runner.Claude}})
+	log.observe(runner.Event{Kind: runner.EventAttempt, Attempt: runner.Attempt{Index: 2, Launched: true, Runner: runner.Claude,
+		ExitCode: 1, Class: runner.ClassTask, Detail: "timeout", Elapsed: 5 * time.Second}})
+	log.complete(runner.Result{ExitCode: 1, Elapsed: time.Minute})
+	rows, _, err := events.Read(path)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows: %+v / %v", rows, err)
+	}
+	raw, err := json.Marshal(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"failure":"turn-limit"`, `"turns":91`, `"turn_limit":90`, `"runner":"claude"`, `"model":"m-1"`,
+		`"attempt_index":1`, `"duration_s":42`, `"tokens":12`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("AC4 row lacks %s: %s", want, raw)
+		}
+	}
+	for _, unknown := range []string{"input_tokens", "cache_read_tokens", "prompt", "argv"} {
+		if strings.Contains(string(raw), unknown) {
+			t.Errorf("AC4 row carries %s: %s", unknown, raw)
+		}
+	}
+	for _, later := range rows[1:] {
+		if text, _ := json.Marshal(later); strings.Contains(string(text), "turn-limit") || strings.Contains(string(text), `"turns"`) {
+			t.Errorf("AC4 a later row inherited the cause: %s", text)
+		}
+	}
+	if again, _ := json.Marshal(rows[0]); string(again) != string(raw) {
+		t.Errorf("AC4 the earlier row changed")
 	}
 }
 

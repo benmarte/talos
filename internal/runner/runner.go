@@ -539,6 +539,10 @@ type Attempt struct {
 	// the runner actually started; nil means no launch, so unknown, never zero.
 	// Only the size is kept, never the text or a digest of it.
 	PromptBytes *int64
+	// Turns is the turn count that a turn-limit attempt reported, and
+	// TurnLimit the --max-turns it was given; each is nil when unknown, and
+	// neither is ever copied from the other.
+	Turns, TurnLimit *int64
 }
 
 // Result is a finished stage.
@@ -977,6 +981,7 @@ type launched struct {
 	Attempt
 	stdout, stderr string // files
 	raw            []byte // the end of a failed claude attempt's JSON
+	turnLimit      *TurnLimit // set when that JSON is a turn-limit result
 	writesFile     string
 	tail           *tailBuffer // a detached, unbuffered attempt's stderr end
 }
@@ -1103,6 +1108,12 @@ func (s *stage) attempt(c Connection, pool string, g *writeGuard, buffered bool)
 		a.Class, a.Detail = ClassTask, ""
 	default:
 		a.Class, a.Detail = Classify(c.Runner, a.ExitCode, readTail(a.stderr), readTail(a.stdout))
+		if a.Class == ClassTask && a.Detail == "" && a.turnLimit != nil {
+			a.Detail, a.Usage, a.Turns = "turn-limit", a.turnLimit.Usage, a.turnLimit.Turns
+			if n, err := strconv.ParseInt(flagValue(c.Args, "--max-turns"), 10, 64); err == nil && n > 0 {
+				a.TurnLimit = &n
+			}
+		}
 	}
 	if buffered {
 		replay(s.req.Stderr, a.stderr)
@@ -1287,6 +1298,9 @@ func (s *stage) printResult(a *launched, path string, stdout io.Writer) {
 				a.Usage = usage
 				_, _ = io.WriteString(stdout, message+"\n")
 				return
+			}
+			if limit, ok := ParseClaudeTurnLimit(raw); ok && a.ExitCode != 0 {
+				a.turnLimit = &limit
 			}
 		}
 	}
