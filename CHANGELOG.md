@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(prompt): the first PM prompt now carries the same bounded, redacted `Linked CI evidence` block the validator receives when the issue body links an Actions run of this repository, so the spec is written from the failing test's own lines; links to other repositories are named and never read, an unread excerpt is stated as unavailable, and the log text stays inside its data fence (#1762).
 - fix(review): when `talos vcs post-approval` refuses a Coverage line, it now names the bad field (`head`, `row`, `behavior`, `callers`, `boundary` or `edges`), a short reason and a valid example, without echoing the reviewer's text, and says it is malformed evidence, not an environment fault. A comma or semicolon list in a field is still refused, now with that reason.
 - fix(qa): reuse the driver’s completed `qa-run` in CI mode while keeping explicitly required targeted tests. A duplicate 600-second timeout with successful driver evidence no longer costs a developer round. QA can check out a held PR branch detached and use `TALOS_QA_SCRATCH` for temporary files.
 - fix(run): the pre-QA conflict check acts on a conflict only when it is proven against the head the run recorded: an unread `conflict-files` read, or a `pr-mergeable` failure without a confirmed `CONFLICTING` answer, holds the issue `conflict-check-unverified` with no base sync, and a conflict proven against a moved head stops `head-moved` instead of writing the branch (#1765).

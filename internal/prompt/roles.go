@@ -316,17 +316,53 @@ func (j *job) excerptOf(target string) string {
 }
 
 // actionsRun is a link to one GitHub Actions run, and maybe one of its jobs.
-var actionsRun = regexp.MustCompile(`https://github\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})/actions/runs/([1-9][0-9]{0,19})(?:/(?:job|jobs)/([1-9][0-9]{0,19}))?`)
+// The id groups capture id-shaped text, whole or not: completeID rejects a
+// partial id below, so runs/5draft is no link at all (#1762). RE2 has no
+// lookahead, so the check lives in code after the looser capture.
+var actionsRun = regexp.MustCompile("https://github\\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})/actions/runs/([^/?#\\s)>\\]\"'`<]*)(?:/(?:job|jobs)/([^/?#\\s)>\\]\"'`<]*))?")
+
+// idSegment is a captured path segment without the sentence punctuation and
+// Markdown emphasis or table delimiters that may trail a link in prose.
+func idSegment(s string) string { return strings.TrimRight(s, ".,;:!*_~|") }
+
+// completeID is true for a whole GitHub Actions run or job id: 1 to 20 digits
+// with no leading zero, the shape the provider answers with.
+func completeID(s string) bool {
+	if len(s) == 0 || len(s) > 20 || s[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 const linkedRuns = 2
 
 // linkedCI is a bounded, redacted failure excerpt of each Actions run of this
 // repository that the issue body links to (#1754), as routing read the body:
 // an issue without such a link costs no read at all. The driver reads it through
-// the read-only provider verb, so the validator needs no CLI or shell access.
-// A link to another repository is named, never read.
+// the read-only provider verb, so the validator and the PM need no CLI or shell
+// access (#1762). A link to another repository is named, never read; a link
+// whose id is not whole is no link at all; and a repository that could not be
+// resolved leaves every link's home unknown, which is said, never guessed
+// (#1762).
 func (j *job) linkedCI() string {
-	links := actionsRun.FindAllStringSubmatch(string(j.req.IssueText), 20)
+	var links [][]string
+	// Invalid candidates are skipped without spending the budget: only valid
+	// links count against the 20 kept.
+	for _, m := range actionsRun.FindAllStringSubmatch(string(j.req.IssueText), -1) {
+		m[3], m[4] = idSegment(m[3]), idSegment(m[4])
+		// A job path that is present but malformed rejects the whole link.
+		hasJob := strings.Contains(m[0][strings.Index(m[0], "/runs/"):], "/job")
+		if completeID(m[3]) && (!hasJob || completeID(m[4])) {
+			if links = append(links, m); len(links) == 20 {
+				break
+			}
+		}
+	}
 	if len(links) == 0 {
 		return ""
 	}
@@ -334,10 +370,13 @@ func (j *job) linkedCI() string {
 	if err != nil {
 		slug = ""
 	}
+	slug = strings.TrimSpace(slug)
 	var parts []string
 	seen := map[string]bool{}
 	for _, m := range links {
-		key := m[3] + "/" + m[4]
+		// The key is scoped to the repository and case-folded: the same run
+		// number in two repositories is two runs (#1762).
+		key := strings.ToLower(m[1]) + "/" + strings.ToLower(m[2]) + "/" + m[3] + "/" + m[4]
 		if seen[key] {
 			continue
 		}
@@ -346,7 +385,11 @@ func (j *job) linkedCI() string {
 			parts = append(parts, "further links were not read")
 			break
 		}
-		if slug == "" || !strings.EqualFold(m[1]+"/"+m[2], strings.TrimSpace(slug)) {
+		if slug == "" {
+			parts = append(parts, "run "+m[3]+": not read (this repository could not be resolved, so whether this run belongs to it is unknown)")
+			continue
+		}
+		if !strings.EqualFold(m[1]+"/"+m[2], slug) {
 			parts = append(parts, "run "+m[3]+": not read (it is not a run of this repository)")
 			continue
 		}
@@ -916,7 +959,7 @@ func (j *job) finish(guide string) (string, error) {
 	if j.designMode != "" && j.designMode != "prompt" && j.design != "" {
 		b.WriteString("\n" + j.design)
 	}
-	if role == "validator" && shape == First {
+	if (role == "validator" || role == "pm") && shape == First {
 		b.WriteString(j.linkedCI())
 	}
 	if role == "developer" && shape == First {
