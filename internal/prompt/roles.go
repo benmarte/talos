@@ -321,9 +321,9 @@ func (j *job) excerptOf(target string) string {
 // lookahead, so the check lives in code after the looser capture.
 var actionsRun = regexp.MustCompile("https://github\\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})/actions/runs/([^/?#\\s)>\\]\"'`<]*)(?:/(?:job|jobs)/([^/?#\\s)>\\]\"'`<]*))?")
 
-// idSegment is a captured path segment without the sentence punctuation that
-// may trail a link in prose.
-func idSegment(s string) string { return strings.TrimRight(s, ".,;:!") }
+// idSegment is a captured path segment without the sentence punctuation and
+// Markdown emphasis or table delimiters that may trail a link in prose.
+func idSegment(s string) string { return strings.TrimRight(s, ".,;:!*_~|") }
 
 // completeID is true for a whole GitHub Actions run or job id: 1 to 20 digits
 // with no leading zero, the shape the provider answers with.

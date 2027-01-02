@@ -1655,6 +1655,18 @@ func TestValidatorLinkedCIEvidence(t *testing.T) {
 		}
 	})
 
+	t.Run("emphasized-ci-link Markdown delimiters around a link keep it", func(t *testing.T) {
+		b := newBench(t)
+		b.client.answers["resolve-repo"] = say("acme/widget\n")
+		b.client.answers["ci-failure-excerpt"] = say("--- FAIL: TestNightly\n")
+		text := string(b.render(t, Request{Role: "pm", Issue: 468, IssueText: []byte(
+			"**https://github.com/acme/widget/actions/runs/5** and _https://github.com/acme/widget/actions/runs/5/job/42_")}).Prompt)
+		has(t, text, "--- FAIL: TestNightly")
+		if n := b.client.count("ci-failure-excerpt"); n < 1 {
+			t.Errorf("the emphasized link was dropped: %d reads", n)
+		}
+	})
+
 	t.Run("placeholders-before-run invalid links do not use the link budget", func(t *testing.T) {
 		b := newBench(t)
 		b.client.answers["resolve-repo"] = say("acme/widget\n")
