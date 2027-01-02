@@ -108,19 +108,37 @@ func (g *Gate) ApprovalHead(ctx context.Context, pr int, role string) (string, e
 // generation, policy, evidence and required checks -- is unchanged, meaning the
 // verdict may be reused. A missing verdict head, an unreadable proof or a moved
 // input all name themselves; none carries a stale verdict forward.
-func (g *Gate) QAInputsChanged(ctx context.Context, pr int, verdictHead string) (string, error) {
+//
+// before is the proof read while the verdict still stood, ahead of the base sync:
+// its spec generation, policy, evidence and checks are the verdict's, and the tree
+// is re-read at verdictHead. The current proof is compared against that record,
+// never against itself, so a later change to any input names itself.
+func (g *Gate) QAInputsChanged(ctx context.Context, pr int, verdictHead string, before TrustedInputs) (string, error) {
 	if !shaRE.MatchString(verdictHead) {
 		return "verdict head", nil
 	}
-	verdict, err := g.InputsProof(ctx, pr, verdictHead)
+	snap, err := g.Snapshot(ctx, pr)
 	if err != nil {
 		return "", fmt.Errorf("trusted-inputs proof at the verdict head: %w", err)
 	}
+	snap.Head = verdictHead
+	verdict := before
+	verdict.Tree = g.treeProof(ctx, snap)
 	current, err := g.InputsProof(ctx, pr, "")
 	if err != nil {
 		return "", fmt.Errorf("trusted-inputs proof at the current head: %w", err)
 	}
 	return current.ChangedInput(verdict), nil
+}
+
+// TreeUnchanged reports whether the merged content of the pull request's own
+// files at the snapshot's head equals that at sha, proven from local Git. An
+// unreadable tree is never unchanged.
+func (g *Gate) TreeUnchanged(ctx context.Context, snap Snapshot, sha string) bool {
+	at := snap
+	at.Head = sha
+	then, now := g.treeProof(ctx, at), g.treeProof(ctx, snap)
+	return then != "" && then == now
 }
 
 // treeProof is the merged content of the files the pull request changes: a
@@ -207,10 +225,11 @@ func (g *Gate) evidenceProof(ctx context.Context, pr int, snap Snapshot) string 
 	return hexDigest([]byte(strings.Join(parts, "\n")))
 }
 
-// checksProof is the required-checks state at the head.
+// checksProof is the required-checks state at the head. Only green is proof: a
+// pending, missing or failed read is empty, so it never keeps a verdict alive.
 func (g *Gate) checksProof(ctx context.Context, pr int) string {
 	kind, names := g.readCI(ctx, pr, -1)
-	if kind == "" {
+	if kind != ciGreen {
 		return ""
 	}
 	return hexDigest([]byte(kind + "\n" + names))

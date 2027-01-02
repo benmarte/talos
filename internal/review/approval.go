@@ -506,6 +506,11 @@ func (g *Gate) checkSnapshot(ctx context.Context, snap Snapshot, active []string
 			if stale.Reason, usable = delta.judge(ctx, c.Role, c.sha, policy); stale.Reason == "" {
 				continue
 			}
+			// A QA verdict whose own files hold the same merged content at the
+			// head is carried across a base sync (#1757).
+			if c.Role == "qa" && usable && g.TreeUnchanged(ctx, snap, c.sha) {
+				continue
+			}
 			if !usable {
 				stale.SHA = ""
 			}

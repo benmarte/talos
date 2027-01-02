@@ -42,6 +42,10 @@ type conflictWorld struct {
 	checks  []byte
 	checksErr error
 	prReadErr error
+
+	// Moved by the sync: comments that appear and a checks answer that turns.
+	syncComments  []string
+	syncChecksErr error
 }
 
 func (w *conflictWorld) Do(_ context.Context, verb string, _ []string, _ []byte) ([]byte, error) {
@@ -81,14 +85,23 @@ func (w *conflictWorld) Do(_ context.Context, verb string, _ []string, _ []byte)
 		if w.checks != nil {
 			return w.checks, nil
 		}
-		return nil, queueLandStatus(2)
+		return nil, nil
 	}
 	return nil, fmt.Errorf("unexpected verb %s", verb)
 }
 
 func (w *conflictWorld) CommonDir(context.Context) (string, error) { return w.dir, nil }
 
-func (w *conflictWorld) SyncBase(context.Context, int) error { w.syncs++; return w.syncErr }
+// SyncBase applies what moves while the sync runs: inputs changed after the
+// verdict but before the proof is read again.
+func (w *conflictWorld) SyncBase(context.Context, int) error {
+	w.syncs++
+	w.comments = append(w.comments, w.syncComments...)
+	if w.syncChecksErr != nil {
+		w.checksErr = w.syncChecksErr
+	}
+	return w.syncErr
+}
 
 func conflictForeground(t *testing.T, w *conflictWorld, issue int) (*foreground, *bytes.Buffer) {
 	t.Helper()
@@ -217,9 +230,16 @@ func beforeQANeverReuses(t *testing.T) {
 		},
 		{
 			name: "a changed spec generation",
-			want: "proof-unreadable", // a new spec stamp the proof cannot verify fails closed
+			want: "verdict-head", // the new generation no longer judges the old marker
 			apply: func(t *testing.T, w *conflictWorld, _ func(...string) string) {
-				w.comments = append(w.comments, "spec: generation=2\n<!-- talos:spec -->")
+				w.syncComments = []string{"spec: generation=0123456789abcdef0123456789abcdef\n<!-- talos:spec -->"}
+			},
+		},
+		{
+			name: "required checks that went red on the synced head",
+			want: "required-checks",
+			apply: func(t *testing.T, w *conflictWorld, _ func(...string) string) {
+				w.syncChecksErr = errors.New("pr-checks-required: failed: test")
 			},
 		},
 		{
